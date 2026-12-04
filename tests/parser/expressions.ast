@@ -1,0 +1,123 @@
+CompilationUnit tests/parser/expressions.cl
+  Class Expressions @1:1
+    Method exprs : void @2:5
+      Block @2:18
+        ExprStmt @3:9
+          Assign @3:9
+            Name x @3:9
+            Binary '-' @3:13
+              Binary '+' @3:13
+                Int 1 @3:13
+                Binary '*' @3:17
+                  Int 2 @3:17
+                  Int 3 @3:21
+              Binary '%' @3:25
+                Binary '/' @3:25
+                  Int 4 @3:25
+                  Int 5 @3:29
+                Int 6 @3:33
+        ExprStmt @4:9
+          Assign @4:9
+            Name x @4:9
+            Binary '-' @4:13
+              Binary '-' @4:13
+                Name a @4:13
+                Name b @4:17
+              Name c @4:21
+        ExprStmt @5:9
+          Assign @5:9
+            Name x @5:9
+            Binary '*' @5:13
+              Binary '+' @5:14
+                Name a @5:14
+                Name b @5:18
+              Name c @5:23
+        ExprStmt @6:9
+          Assign @6:9
+            Name x @6:9
+            Binary '||' @6:13
+              Binary '&&' @6:13
+                Unary '!' @6:13
+                  Name done @6:14
+                Binary '<' @6:22
+                  Name a @6:22
+                  Name b @6:26
+              Binary '&&' @6:31
+                Binary '>=' @6:31
+                  Name c @6:31
+                  Name d @6:36
+                Binary '!=' @6:41
+                  Name e @6:41
+                  Name f @6:46
+        ExprStmt @7:9
+          Assign @7:9
+            Name x @7:9
+            Binary '+' @7:13
+              Unary '-' @7:13
+                Name y @7:14
+              Unary '-' @7:18
+                Name z @7:20
+        ExprStmt @8:9
+          Assign @8:9
+            Name a @8:9
+            Assign @8:13
+              Name b @8:13
+              Name c @8:17
+        ExprStmt @9:9
+          Assign @9:9
+            Name x @9:9
+            Call @9:13
+              Member c @9:13
+                Member b @9:13
+                  Name a @9:13
+              Int 1 @9:19
+              String "two" @9:22
+              Char '3' @9:29
+              Float 4.5 @9:34
+              Bool true @9:39
+              Bool false @9:45
+              Null @9:52
+        ExprStmt @10:9
+          Assign @10:9
+            Name x @10:9
+            Index @10:13
+              Name items @10:13
+              Binary '+' @10:19
+                Name i @10:19
+                Int 1 @10:23
+        ExprStmt @11:9
+          Assign @11:9
+            Name x @11:9
+            New List<String> @11:13
+        ExprStmt @12:9
+          Assign @12:9
+            Name x @12:9
+            New Pair<String, List<Int>> @12:13
+              Name k @12:41
+              Name v @12:44
+        ExprStmt @13:9
+          Assign @13:9
+            Name x @13:9
+            ClassLit @13:13
+              Name Foo @13:13
+        ExprStmt @14:9
+          Assign @14:9
+            Name x @14:9
+            ClassLit @14:13
+              Member Foo @14:13
+                Name pkg @14:13
+        ExprStmt @15:9
+          Call @15:9
+            Member info @15:9
+              Name log @15:9
+            Binary '+' @15:18
+              String "value: " @15:18
+              Member field @15:30
+                Call @15:30
+                  Call @15:30
+                    Name compute @15:30
+                    Name a @15:38
+                  Name b @15:41
+        ExprStmt @16:9
+          Call @16:9
+            Name run @16:9

@@ -1,0 +1,4 @@
+tests/parser/errors/unclosed_block.cl:5:1: error: expected '}' to close block, found end of file
+    5 | 
+      | ^
+coil: 1 error

@@ -1,0 +1,7 @@
+tests/parser/errors/modifiers.cl:2:12: error: duplicate modifier 'public'
+    2 |     public public void f() {}
+      |            ^~~~~~
+tests/parser/errors/modifiers.cl:3:12: error: conflicting access modifier 'private'
+    3 |     public private Int x;
+      |            ^~~~~~~
+coil: 2 errors

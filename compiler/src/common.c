@@ -82,6 +82,13 @@ char *arena_strndup(Arena *arena, const char *s, size_t len) {
     return p;
 }
 
+void *arena_memdup(Arena *arena, const void *p, size_t n) {
+    if (n == 0) return NULL;
+    void *q = arena_alloc(arena, n);
+    memcpy(q, p, n);
+    return q;
+}
+
 char *arena_strdup(Arena *arena, const char *s) {
     return arena_strndup(arena, s, strlen(s));
 }

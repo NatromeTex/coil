@@ -1,0 +1,4 @@
+tests/parser/errors/import_after_class.cl:2:1: error: imports must come before class declarations
+    2 | import coil.Logger;
+      | ^~~~~~
+coil: 1 error

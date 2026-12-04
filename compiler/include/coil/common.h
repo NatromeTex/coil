@@ -40,6 +40,8 @@ typedef struct {
 void *arena_alloc(Arena *arena, size_t size);
 char *arena_strdup(Arena *arena, const char *s);
 char *arena_strndup(Arena *arena, const char *s, size_t len);
+/* Copies n bytes into the arena. Returns NULL when n is 0. */
+void *arena_memdup(Arena *arena, const void *p, size_t n);
 void arena_free(Arena *arena);
 
 /* Growable array. Declare with `typedef Vec(T) TVec;` and zero-initialise. */

@@ -1,0 +1,4 @@
+tests/parser/errors/missing_header_semi.cl:1:10: error: expected ';' after entry declaration, found 'import'
+    1 | entry a.B
+      |          ^
+coil: 1 error

@@ -1,0 +1,4 @@
+tests/parser/errors/deep_nesting.cl:259:1: error: nesting too deep
+  259 | (
+      | ^
+coil: 1 error

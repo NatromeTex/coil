@@ -1,0 +1,4 @@
+tests/parser/errors/else_without_if.cl:3:9: error: 'else' without a matching 'if'
+    3 |         else { g(); }
+      |         ^~~~
+coil: 1 error

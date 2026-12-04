@@ -1,0 +1,4 @@
+tests/parser/errors/class_lit_on_call.cl:3:13: error: '.class' must follow a class name
+    3 |         x = f().class;
+      |             ^~~
+coil: 1 error

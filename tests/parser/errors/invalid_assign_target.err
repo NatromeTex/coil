@@ -1,0 +1,4 @@
+tests/parser/errors/invalid_assign_target.cl:3:13: error: invalid assignment target
+    3 |         f() = 3;
+      |             ^
+coil: 1 error

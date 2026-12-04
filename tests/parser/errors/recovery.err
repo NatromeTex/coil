@@ -1,0 +1,7 @@
+tests/parser/errors/recovery.cl:3:17: error: expected expression, found ';'
+    3 |         Int x = ;
+      |                 ^
+tests/parser/errors/recovery.cl:5:17: error: expected expression, found ';'
+    5 |         y = y + ;
+      |                 ^
+coil: 2 errors

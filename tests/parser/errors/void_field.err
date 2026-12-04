@@ -1,0 +1,4 @@
+tests/parser/errors/void_field.cl:2:10: error: field 'x' cannot have type 'void'
+    2 |     void x;
+      |          ^
+coil: 1 error

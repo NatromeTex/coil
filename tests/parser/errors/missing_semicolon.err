@@ -1,0 +1,4 @@
+tests/parser/errors/missing_semicolon.cl:3:18: error: expected ';' after variable declaration, found identifier 'x'
+    3 |         Int x = 1
+      |                  ^
+coil: 1 error

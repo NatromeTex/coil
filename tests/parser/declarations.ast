@@ -1,0 +1,33 @@
+CompilationUnit tests/parser/declarations.cl
+  Module app.web @1:1
+  Import coil.Logger @3:1
+  Import coil.web.RouteMapping @4:1
+  Class Controller [public final] @6:1
+    Annotation Logger @6:1
+    Annotation RouteMapping @7:1
+      Arg value @7:15
+        Member BASE @7:23
+          Name Routes @7:23
+      Arg method @7:36
+        String "GET" @7:45
+    Field LIMIT : Int [private static final] @9:5
+      Int 10 @9:38
+    Field name : String [protected] @10:5
+    Field counter : Int @11:5
+      Binary '*' @11:19
+        Name LIMIT @11:19
+        Int 2 @11:27
+    Method list : void [public static] @13:5
+      Annotation Get @13:5
+        Arg @13:10
+          String "/items" @13:10
+      Param id : Int @14:29
+        Annotation Path @14:29
+      Param query : String [final] @14:43
+      Block @14:63
+    Method names : List<String> @17:5
+      Annotation Marker @17:5
+      Block @18:26
+        Return @19:9
+          New List<String> @19:16
+  Class Second @23:1

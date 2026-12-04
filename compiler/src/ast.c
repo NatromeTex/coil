@@ -1,0 +1,251 @@
+#include "coil/ast.h"
+
+typedef struct {
+    FILE *out;
+    const SourceFile *src;
+} Dumper;
+
+static void indent(Dumper *d, int depth) {
+    for (int i = 0; i < depth; i++) fputs("  ", d->out);
+}
+
+static void end_line(Dumper *d, Span span) {
+    SrcLoc loc = source_loc(d->src, span.offset);
+    fprintf(d->out, " @%u:%u\n", loc.line, loc.col);
+}
+
+static void print_qualname(Dumper *d, const QualName *q) {
+    for (size_t i = 0; i < q->count; i++) {
+        fprintf(d->out, "%s" SV_FMT, i ? "." : "", SV_ARG(q->parts[i]));
+    }
+    if (q->count == 0) fputs("<error>", d->out);
+}
+
+static void print_type(Dumper *d, const TypeRef *t) {
+    if (!t) {
+        fputs("void", d->out);
+        return;
+    }
+    print_qualname(d, &t->name);
+    if (t->arg_count) {
+        fputc('<', d->out);
+        for (size_t i = 0; i < t->arg_count; i++) {
+            if (i) fputs(", ", d->out);
+            print_type(d, t->args[i]);
+        }
+        fputc('>', d->out);
+    }
+}
+
+static void print_modifiers(Dumper *d, unsigned mods) {
+    static const struct {
+        unsigned bit;
+        const char *name;
+    } names[] = {
+        {MOD_PUBLIC, "public"},       {MOD_PRIVATE, "private"}, {MOD_PROTECTED, "protected"},
+        {MOD_STATIC, "static"},       {MOD_FINAL, "final"},
+    };
+    if (!mods) return;
+    fputs(" [", d->out);
+    bool first = true;
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (mods & names[i].bit) {
+            fprintf(d->out, "%s%s", first ? "" : " ", names[i].name);
+            first = false;
+        }
+    }
+    fputc(']', d->out);
+}
+
+static void dump_expr(Dumper *d, const Expr *e, int depth);
+static void dump_stmt(Dumper *d, const Stmt *s, int depth);
+
+static void label(Dumper *d, const char *text, Span span, int depth) {
+    indent(d, depth);
+    fputs(text, d->out);
+    end_line(d, span);
+}
+
+static void dump_exprs(Dumper *d, const ExprList *list, int depth) {
+    for (size_t i = 0; i < list->count; i++) dump_expr(d, list->items[i], depth);
+}
+
+static void dump_expr(Dumper *d, const Expr *e, int depth) {
+    FILE *out = d->out;
+    indent(d, depth);
+    switch (e->kind) {
+    case EXPR_ERROR: fputs("Error", out); break;
+    case EXPR_INT: fprintf(out, "Int " SV_FMT, SV_ARG(e->as.literal)); break;
+    case EXPR_FLOAT: fprintf(out, "Float " SV_FMT, SV_ARG(e->as.literal)); break;
+    case EXPR_STRING: fprintf(out, "String " SV_FMT, SV_ARG(e->as.literal)); break;
+    case EXPR_CHAR: fprintf(out, "Char " SV_FMT, SV_ARG(e->as.literal)); break;
+    case EXPR_BOOL: fprintf(out, "Bool %s", e->as.boolean ? "true" : "false"); break;
+    case EXPR_NULL: fputs("Null", out); break;
+    case EXPR_NAME: fprintf(out, "Name " SV_FMT, SV_ARG(e->as.name)); break;
+    case EXPR_MEMBER: fprintf(out, "Member " SV_FMT, SV_ARG(e->as.member.name)); break;
+    case EXPR_CLASS_LIT: fputs("ClassLit", out); break;
+    case EXPR_CALL: fputs("Call", out); break;
+    case EXPR_INDEX: fputs("Index", out); break;
+    case EXPR_NEW:
+        fputs("New ", out);
+        print_type(d, e->as.new_obj.type);
+        break;
+    case EXPR_UNARY: fprintf(out, "Unary %s", token_kind_desc(e->as.unary.op)); break;
+    case EXPR_BINARY: fprintf(out, "Binary %s", token_kind_desc(e->as.binary.op)); break;
+    case EXPR_ASSIGN: fputs("Assign", out); break;
+    }
+    end_line(d, e->span);
+
+    switch (e->kind) {
+    case EXPR_MEMBER: dump_expr(d, e->as.member.object, depth + 1); break;
+    case EXPR_CLASS_LIT: dump_expr(d, e->as.class_lit.type, depth + 1); break;
+    case EXPR_CALL:
+        dump_expr(d, e->as.call.callee, depth + 1);
+        dump_exprs(d, &e->as.call.args, depth + 1);
+        break;
+    case EXPR_INDEX:
+        dump_expr(d, e->as.index.object, depth + 1);
+        dump_expr(d, e->as.index.index, depth + 1);
+        break;
+    case EXPR_NEW: dump_exprs(d, &e->as.new_obj.args, depth + 1); break;
+    case EXPR_UNARY: dump_expr(d, e->as.unary.operand, depth + 1); break;
+    case EXPR_BINARY:
+        dump_expr(d, e->as.binary.lhs, depth + 1);
+        dump_expr(d, e->as.binary.rhs, depth + 1);
+        break;
+    case EXPR_ASSIGN:
+        dump_expr(d, e->as.assign.target, depth + 1);
+        dump_expr(d, e->as.assign.value, depth + 1);
+        break;
+    default: break;
+    }
+}
+
+static void dump_stmt(Dumper *d, const Stmt *s, int depth) {
+    FILE *out = d->out;
+    indent(d, depth);
+    switch (s->kind) {
+    case STMT_BLOCK:
+        fputs("Block", out);
+        end_line(d, s->span);
+        for (size_t i = 0; i < s->as.block.count; i++) dump_stmt(d, s->as.block.items[i], depth + 1);
+        break;
+    case STMT_VAR:
+        fprintf(out, "Var " SV_FMT " : ", SV_ARG(s->as.var.name));
+        print_type(d, s->as.var.type);
+        if (s->as.var.is_final) fputs(" [final]", out);
+        end_line(d, s->span);
+        if (s->as.var.init) dump_expr(d, s->as.var.init, depth + 1);
+        break;
+    case STMT_EXPR:
+        fputs("ExprStmt", out);
+        end_line(d, s->span);
+        dump_expr(d, s->as.expr, depth + 1);
+        break;
+    case STMT_IF:
+        fputs("If", out);
+        end_line(d, s->span);
+        dump_expr(d, s->as.if_.cond, depth + 1);
+        dump_stmt(d, s->as.if_.then_branch, depth + 1);
+        if (s->as.if_.else_branch) {
+            label(d, "Else", s->as.if_.else_branch->span, depth + 1);
+            dump_stmt(d, s->as.if_.else_branch, depth + 2);
+        }
+        break;
+    case STMT_WHILE:
+        fputs("While", out);
+        end_line(d, s->span);
+        dump_expr(d, s->as.while_.cond, depth + 1);
+        dump_stmt(d, s->as.while_.body, depth + 1);
+        break;
+    case STMT_FOR:
+        fputs("For", out);
+        end_line(d, s->span);
+        if (s->as.for_.init) {
+            label(d, "Init", s->as.for_.init->span, depth + 1);
+            dump_stmt(d, s->as.for_.init, depth + 2);
+        }
+        if (s->as.for_.cond) {
+            label(d, "Cond", s->as.for_.cond->span, depth + 1);
+            dump_expr(d, s->as.for_.cond, depth + 2);
+        }
+        if (s->as.for_.update) {
+            label(d, "Update", s->as.for_.update->span, depth + 1);
+            dump_expr(d, s->as.for_.update, depth + 2);
+        }
+        dump_stmt(d, s->as.for_.body, depth + 1);
+        break;
+    case STMT_RETURN:
+        fputs("Return", out);
+        end_line(d, s->span);
+        if (s->as.ret) dump_expr(d, s->as.ret, depth + 1);
+        break;
+    }
+}
+
+static void dump_annotations(Dumper *d, const Annotation *a, size_t count, int depth) {
+    for (size_t i = 0; i < count; i++) {
+        indent(d, depth);
+        fputs("Annotation ", d->out);
+        print_qualname(d, &a[i].name);
+        end_line(d, a[i].span);
+        for (size_t j = 0; j < a[i].arg_count; j++) {
+            const AnnotationArg *arg = &a[i].args[j];
+            indent(d, depth + 1);
+            fputs("Arg", d->out);
+            if (arg->name.len) fprintf(d->out, " " SV_FMT, SV_ARG(arg->name));
+            end_line(d, arg->span);
+            dump_expr(d, arg->value, depth + 2);
+        }
+    }
+}
+
+static void dump_member(Dumper *d, const Member *m, int depth) {
+    indent(d, depth);
+    fprintf(d->out, "%s " SV_FMT " : ", m->kind == MEMBER_METHOD ? "Method" : "Field",
+            SV_ARG(m->name));
+    print_type(d, m->type);
+    print_modifiers(d, m->modifiers);
+    end_line(d, m->span);
+    dump_annotations(d, m->annotations, m->annotation_count, depth + 1);
+    if (m->kind == MEMBER_FIELD) {
+        if (m->init) dump_expr(d, m->init, depth + 1);
+        return;
+    }
+    for (size_t i = 0; i < m->param_count; i++) {
+        const Param *prm = &m->params[i];
+        indent(d, depth + 1);
+        fprintf(d->out, "Param " SV_FMT " : ", SV_ARG(prm->name));
+        print_type(d, prm->type);
+        if (prm->is_final) fputs(" [final]", d->out);
+        end_line(d, prm->span);
+        dump_annotations(d, prm->annotations, prm->annotation_count, depth + 2);
+    }
+    if (m->body) dump_stmt(d, m->body, depth + 1);
+}
+
+void ast_dump(FILE *out, const CompilationUnit *unit) {
+    Dumper d = {out, unit->src};
+    fprintf(out, "CompilationUnit %s\n", unit->src->path);
+    if (unit->header_kind != HEADER_NONE) {
+        indent(&d, 1);
+        fputs(unit->header_kind == HEADER_ENTRY ? "Entry " : "Module ", out);
+        print_qualname(&d, &unit->header);
+        end_line(&d, unit->header_span);
+    }
+    for (size_t i = 0; i < unit->import_count; i++) {
+        indent(&d, 1);
+        fputs("Import ", out);
+        print_qualname(&d, &unit->imports[i].name);
+        end_line(&d, unit->imports[i].span);
+    }
+    for (size_t i = 0; i < unit->class_count; i++) {
+        const ClassDecl *c = &unit->classes[i];
+        indent(&d, 1);
+        fprintf(out, "Class " SV_FMT, SV_ARG(c->name));
+        print_modifiers(&d, c->modifiers);
+        end_line(&d, c->span);
+        dump_annotations(&d, c->annotations, c->annotation_count, 2);
+        for (size_t j = 0; j < c->member_count; j++) dump_member(&d, &c->members[j], 2);
+    }
+}

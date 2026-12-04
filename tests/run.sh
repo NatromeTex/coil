@@ -44,7 +44,23 @@ for src in tests/lexer/errors/*.cl; do
     compare "$src" "${src%.cl}.err" "$tmp"
 done
 
-# Smoke: every example app lexes cleanly.
+# Parser: valid inputs dump a syntax tree with no diagnostics.
+for src in tests/parser/*.cl; do
+    "$COIL" parse "$src" >"$tmp" 2>&1
+    code=$?
+    [ "$code" -eq 0 ] || bad "$src exited $code"
+    compare "$src" "${src%.cl}.ast" "$tmp"
+done
+
+# Parser: syntax errors (with recovery) must match, exit 1.
+for src in tests/parser/errors/*.cl; do
+    "$COIL" parse "$src" 2>"$tmp" >/dev/null
+    code=$?
+    [ "$code" -eq 1 ] || bad "$src exited $code (expected 1)"
+    compare "$src" "${src%.cl}.err" "$tmp"
+done
+
+# Smoke: every example app parses cleanly.
 for app in examples/*/; do
     if "$COIL" build "$app" >/dev/null 2>"$tmp"; then ok; else bad "build $app"; cat "$tmp"; fi
 done

@@ -1,0 +1,4 @@
+tests/parser/errors/not_a_statement.cl:3:9: error: expression result is unused; not a statement
+    3 |         a + b;
+      |         ^~~~~
+coil: 1 error
