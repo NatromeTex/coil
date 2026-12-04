@@ -1,0 +1,10 @@
+tests/lexer/errors/bad_char_literal.cl:1:10: error: empty character literal
+    1 | Char a = '';
+      |          ^~
+tests/lexer/errors/bad_char_literal.cl:2:10: error: character literal must contain exactly one character
+    2 | Char b = 'ab';
+      |          ^~~~
+tests/lexer/errors/bad_char_literal.cl:3:10: error: unterminated character literal
+    3 | Char c = 'x
+      |          ^
+coil: 3 errors

@@ -1,0 +1,4 @@
+1:1 KW_MODULE 'module'
+1:8 IDENT 'bom'
+1:11 SEMI ';'
+2:1 EOF ''

@@ -1,0 +1,7 @@
+tests/lexer/errors/invalid_escape.cl:1:17: error: invalid escape sequence '\q'
+    1 | String s = "bad \q escape";
+      |                 ^~
+tests/lexer/errors/invalid_escape.cl:2:11: error: invalid escape sequence '\x'
+    2 | Char c = '\x';
+      |           ^~
+coil: 2 errors

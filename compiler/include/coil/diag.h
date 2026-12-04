@@ -1,0 +1,34 @@
+#ifndef COIL_DIAG_H
+#define COIL_DIAG_H
+
+#include <stdio.h>
+
+#include "coil/common.h"
+#include "coil/source.h"
+
+typedef enum {
+    DIAG_ERROR,
+    DIAG_WARNING,
+    DIAG_NOTE,
+} DiagLevel;
+
+typedef struct {
+    FILE *out;
+    size_t errors;
+    size_t warnings;
+} Diag;
+
+void diag_init(Diag *diag, FILE *out);
+
+/* Reports at a source range:
+ *   path:line:col: error: message
+ *       3 |     String s = "abc
+ *         |                ^~~~
+ */
+void diag_at(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
+             const char *fmt, ...) COIL_PRINTF(6, 7);
+
+/* Reports without a location: "coil: error: message". */
+void diag_plain(Diag *diag, DiagLevel level, const char *fmt, ...) COIL_PRINTF(3, 4);
+
+#endif

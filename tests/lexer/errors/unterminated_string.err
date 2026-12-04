@@ -1,0 +1,4 @@
+tests/lexer/errors/unterminated_string.cl:1:12: error: unterminated string literal
+    1 | String s = "abc
+      |            ^
+coil: 1 error

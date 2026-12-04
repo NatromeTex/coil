@@ -1,0 +1,16 @@
+tests/lexer/errors/stray_char.cl:1:11: error: unexpected character '#'
+    1 | Int x = 1 # 2;
+      |           ^
+tests/lexer/errors/stray_char.cl:2:11: error: unexpected character '&' (did you mean '&&'?)
+    2 | Int y = a & b | c;
+      |           ^
+tests/lexer/errors/stray_char.cl:2:15: error: unexpected character '|' (did you mean '||'?)
+    2 | Int y = a & b | c;
+      |               ^
+tests/lexer/errors/stray_char.cl:3:10: error: unexpected character '$'
+    3 | 	Int z = $;
+      | 	        ^
+tests/lexer/errors/stray_char.cl:4:12: error: unexpected non-ASCII character '§'
+    4 | String w = §;
+      |            ^~
+coil: 5 errors

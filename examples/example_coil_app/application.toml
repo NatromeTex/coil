@@ -1,0 +1,17 @@
+version="0.1.0"
+
+[server]
+
+port=8080
+host="0.0.0.0"
+
+[database]
+
+ip="192.168.3.0"
+ports=[8000,8001]
+db_name="${env.db_name}"
+db_pass="${env.db_pass}"
+
+[compiler]
+
+std="C++17"

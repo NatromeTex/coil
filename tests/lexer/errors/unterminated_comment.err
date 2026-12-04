@@ -1,0 +1,4 @@
+tests/lexer/errors/unterminated_comment.cl:2:1: error: unterminated block comment
+    2 | /* never closed
+      | ^~
+coil: 1 error

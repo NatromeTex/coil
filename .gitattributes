@@ -1,0 +1,4 @@
+# Sources, scripts and golden files are built and diffed under WSL: keep LF.
+* text=auto eol=lf
+# Deliberately CRLF lexer input.
+tests/lexer/crlf.cl -text
