@@ -40,7 +40,7 @@ tests/sema/errors/generics/src/g/Main.cl:29:30: error: cannot infer type argumen
 tests/sema/errors/generics/src/g/Main.cl:30:34: error: no overload of 'of' accepts (String, Int, String); candidates: of(), of(K, V), of(K, V, K, V), ... (11 in all)
    30 |         Map<String, Int> m = Map.of("a", 1, "b");
       |                                  ^~
-tests/sema/errors/generics/src/g/Main.cl:32:15: error: sort() needs elements with a natural order (Int, Double, String, ...); 'g.Item' has none
+tests/sema/errors/generics/src/g/Main.cl:32:15: error: sort() needs elements with a natural order (Int, Double, String, Date, ...); 'g.Item' has none
    32 |         items.sort();
       |               ^~~~
 tests/sema/errors/generics/src/g/Main.cl:33:14: error: cannot call instance method 'size' through class 'List'

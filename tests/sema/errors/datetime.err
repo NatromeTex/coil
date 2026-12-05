@@ -1,0 +1,28 @@
+tests/sema/errors/datetime/src/g/Main.cl:10:22: error: 'Date' cannot be instantiated; use its static factory methods
+   10 |         Date a = new Date();
+      |                      ^~~~
+tests/sema/errors/datetime/src/g/Main.cl:11:18: error: cannot convert 'String' to 'Date'
+   11 |         Date b = "2026-12-05";
+      |                  ^~~~~~~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:12:23: error: method 'of(Int, Int, Int)' expects 3 arguments, found 2
+   12 |         Date c = Date.of(2026, 12);
+      |                       ^~
+tests/sema/errors/datetime/src/g/Main.cl:13:22: error: cannot convert 'Date' to 'DateTime'
+   13 |         DateTime t = Date.now();
+      |                      ^~~~~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:14:29: error: 'Date' has no method 'plusHours'
+   14 |         Date d = Date.now().plusHours(1);
+      |                             ^~~~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:15:31: error: no overload of 'between' accepts (Date, Date); candidates: between(Instant, Instant), between(DateTime, DateTime)
+   15 |         Duration e = Duration.between(Date.now(), Date.now());
+      |                               ^~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:16:17: error: cannot convert 'Duration' to 'Int'
+   16 |         Int f = Duration.ofDays(1);
+      |                 ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:17:9: error: cannot assign to final field 'ZERO'
+   17 |         Duration.ZERO = Duration.ofDays(2);
+      |         ^~~~~~~~~~~~~
+tests/sema/errors/datetime/src/g/Main.cl:19:12: error: sort() needs elements with a natural order (Int, Double, String, Date, ...); 'List<Int>' has none
+   19 |         ds.sort();
+      |            ^~~~
+coil: 9 errors

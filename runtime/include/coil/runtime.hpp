@@ -373,3 +373,4 @@ int run_main(F &&body) {
 #include <coil/util/collections.hpp>
 #include <coil/lang/builtins.hpp>
 #include <coil/util/helpers.hpp>
+#include <coil/util/time.hpp>

@@ -1074,8 +1074,8 @@ static Type check_call(Sema *S, Expr *e) {
     }
     if (target->library == LIB_UTIL && sv_eq_cstr(name, "sort") && r.targs) {
         Type el = r.targs[0];
-        if (el.kind == TY_OBJECT) {
-            error(S, nsp, "sort() needs elements with a natural order (Int, Double, String, ...); "
+        if (el.kind == TY_OBJECT && !(el.cls->library == LIB_UTIL && has_method(el.cls, sv_from_cstr("compareTo")))) {
+            error(S, nsp, "sort() needs elements with a natural order (Int, Double, String, Date, ...); "
                   "'%s' has none", type_name(el));
             return set_type(e, ty(TY_ERROR));
         }
@@ -1442,6 +1442,51 @@ static const char *const uuid_members[] = {
     "String toString()", "Int hashCode()", "Boolean equals(UUID)", "Int compareTo(UUID)", NULL,
 };
 
+/* java.time: LocalDate, LocalDateTime, Instant, Duration
+ * (runtime/include/coil/util/time.hpp). */
+static const char *const date_members[] = {
+    "static Date now()", "static Date of(Int, Int, Int)", "static Date parse(String)", "static Date ofEpochDay(Int)",
+    "Int getYear()", "Int getMonthValue()", "Int getDayOfMonth()", "Int getDayOfYear()", "String getDayOfWeek()",
+    "Int lengthOfMonth()", "Int lengthOfYear()", "Boolean isLeapYear()", "Int toEpochDay()",
+    "Date plusDays(Int)", "Date plusWeeks(Int)", "Date plusMonths(Int)", "Date plusYears(Int)", "Date minusDays(Int)", "Date minusWeeks(Int)", "Date minusMonths(Int)", "Date minusYears(Int)",
+    "DateTime atStartOfDay()", "DateTime atTime(Int, Int)", "DateTime atTime(Int, Int, Int)",
+    "Boolean isBefore(Date)", "Boolean isAfter(Date)", "Int compareTo(Date)", "String format(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(Date)", NULL,
+};
+static const char *const datetime_members[] = {
+    "static DateTime now()", "static DateTime of(Int, Int, Int, Int, Int)",
+    "static DateTime of(Int, Int, Int, Int, Int, Int)", "static DateTime of(Int, Int, Int, Int, Int, Int, Int)",
+    "static DateTime parse(String)",
+    "Int getYear()", "Int getMonthValue()", "Int getDayOfMonth()", "Int getDayOfYear()", "String getDayOfWeek()",
+    "Int getHour()", "Int getMinute()", "Int getSecond()", "Int getNano()",
+    "DateTime plusYears(Int)", "DateTime plusMonths(Int)", "DateTime plusWeeks(Int)", "DateTime plusDays(Int)", "DateTime plusHours(Int)", "DateTime plusMinutes(Int)", "DateTime plusSeconds(Int)", "DateTime plusNanos(Int)", "DateTime minusYears(Int)", "DateTime minusMonths(Int)", "DateTime minusWeeks(Int)", "DateTime minusDays(Int)", "DateTime minusHours(Int)", "DateTime minusMinutes(Int)", "DateTime minusSeconds(Int)", "DateTime minusNanos(Int)",
+    "DateTime plus(Duration)", "DateTime minus(Duration)", "Date toDate()",
+    "Boolean isBefore(DateTime)", "Boolean isAfter(DateTime)", "Int compareTo(DateTime)", "String format(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(DateTime)", NULL,
+};
+static const char *const instant_members[] = {
+    "static Instant now()", "static Instant ofEpochMilli(Int)", "static Instant ofEpochSecond(Int)",
+    "static Instant ofEpochSecond(Int, Int)", "static Instant parse(String)",
+    "Int toEpochMilli()", "Int getEpochSecond()", "Int getNano()",
+    "Instant plus(Duration)", "Instant minus(Duration)", "Instant plusSeconds(Int)", "Instant plusMillis(Int)",
+    "Instant plusNanos(Int)", "Instant minusSeconds(Int)", "Instant minusMillis(Int)", "Instant minusNanos(Int)",
+    "Boolean isBefore(Instant)", "Boolean isAfter(Instant)", "Int compareTo(Instant)",
+    "String toString()", "Int hashCode()", "Boolean equals(Instant)", NULL,
+};
+static const char *const instant_fields[] = {"Instant EPOCH", NULL};
+static const char *const duration_members[] = {
+    "static Duration ofDays(Int)", "static Duration ofHours(Int)", "static Duration ofMinutes(Int)",
+    "static Duration ofSeconds(Int)", "static Duration ofSeconds(Int, Int)", "static Duration ofMillis(Int)",
+    "static Duration ofNanos(Int)", "static Duration between(Instant, Instant)",
+    "static Duration between(DateTime, DateTime)",
+    "Int toDays()", "Int toHours()", "Int toMinutes()", "Int toSeconds()", "Int toMillis()", "Int toNanos()",
+    "Int getSeconds()", "Int getNano()",
+    "Duration plus(Duration)", "Duration minus(Duration)", "Duration multipliedBy(Int)", "Duration negated()",
+    "Duration abs()", "Boolean isZero()", "Boolean isNegative()",
+    "Int compareTo(Duration)", "String toString()", "Int hashCode()", "Boolean equals(Duration)", NULL,
+};
+static const char *const duration_fields[] = {"Duration ZERO", NULL};
+
 typedef struct {
     const char *display, *name, *qualified, *cpp;
     const char *tparams[2];
@@ -1467,6 +1512,13 @@ static const LibDef util_defs[] = {
      true, NULL},
     {"Random", "Random", "coil.util.Random", "::coil::util::Random", {0}, 0, NULL, false, random_members, false, NULL},
     {"UUID", "UUID", "coil.util.UUID", "::coil::util::UUID", {0}, 0, NULL, false, uuid_members, false, NULL},
+    {"Date", "Date", "coil.util.Date", "::coil::util::Date", {0}, 0, NULL, false, date_members, false, NULL},
+    {"DateTime", "DateTime", "coil.util.DateTime", "::coil::util::DateTime", {0}, 0, NULL, false, datetime_members,
+     false, NULL},
+    {"Instant", "Instant", "coil.util.Instant", "::coil::util::Instant", {0}, 0, NULL, false, instant_members, false,
+     instant_fields},
+    {"Duration", "Duration", "coil.util.Duration", "::coil::util::Duration", {0}, 0, NULL, false, duration_members,
+     false, duration_fields},
 };
 
 /* Methods of the builtin types (java.lang's String, Long, Double, ...). The
@@ -1662,7 +1714,8 @@ static FieldSym *sig_field(Sema *S, ClassSym *owner, const char *sig, size_t ind
 }
 
 static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind kind) {
-    ClassSym *cls[16];
+    ClassSym *cls[32];
+    if (n > 32) abort(); /* raise the bound */
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
         ClassSym *c = make_library_class(S, d->name, d->qualified, kind);

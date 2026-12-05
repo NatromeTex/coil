@@ -113,6 +113,13 @@ inline int jcmp(Boolean a, Boolean b) { return a == b ? 0 : a ? 1 : -1; }
 inline int jcmp(Char a, Char b) { return a < b ? -1 : a > b ? 1 : 0; }
 inline int jcmp(const String &a, const String &b) { return a.compare(b) < 0 ? -1 : a == b ? 0 : 1; }
 
+// Library classes with a natural order (Date, Instant, ...) define coil_cmp.
+template <class T, class = decltype(std::declval<const T &>().coil_cmp(std::declval<const T &>()))>
+inline int jcmp(const T &a, const T &b) {
+    Int c = a.coil_cmp(b);
+    return c < 0 ? -1 : c > 0 ? 1 : 0;
+}
+
 [[noreturn]] inline void index_error(Int index, std::size_t length) {
     throw Panic("IndexOutOfBoundsException: Index " + str(index) + " out of bounds for length " +
                 str(static_cast<Int>(length)));

@@ -1,0 +1,4 @@
+ INFO t.Main : ok: 2024-02-29
+--- stderr
+Exception in main: DateTimeParseException: Text '2023-02-29' could not be parsed: Invalid date 'February 29' as '2023' is not a leap year
+--- exit 1

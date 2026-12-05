@@ -1,7 +1,7 @@
 # Phase 3 — Objects, Generics & the `coil.util` Library
 
-**Status: 3a, 3b and 3c done (2026-12-05); 3d not started.** `wsl make test`: 88/88
-passing in both the release and `DEBUG=1` (ASan/UBSan) builds.
+**Status: Phase 3 done (3a–3d, 2026-12-05).** `wsl make test`: 91/91 passing in both
+the release and `DEBUG=1` (ASan/UBSan) builds.
 
 **Goal.** `03_generics` compiles and runs. Coil ships a standard utils library in the
 spirit of `java.util` and `java.time`: collections, dates and times, and common helpers.
@@ -290,6 +290,55 @@ throws `NumberFormatException`.
 - **Formatting.** `toString()` and `parse()` use ISO-8601. Invalid input throws
   `DateTimeParseException`.
 - **Later.** Zoned types (`ZonedDateTime`, `ZoneId`) come later.
+
+### 3d as built
+
+**Compiler.** `Date`, `DateTime`, `Instant` and `Duration` are four more signature tables
+in `sema.c`. The only other change: `sort()` now accepts library types with a natural
+order (`List<Date>`, `List<Duration>`, ...), as Java's `Comparable` does.
+
+**Runtime** (`runtime/include/coil/util/time.hpp`).
+- **Calendar arithmetic** is proleptic Gregorian on plain integers (Hinnant's
+  algorithms), because C++17 has no `std::chrono` calendar. Year range is
+  ±999,999,999, as in Java.
+- **Follows the JDK's algorithms:**
+  - month-end clamping (`Jan 31 + 1 month = Feb 29/28`)
+  - `LocalDateTime.plusWithOverflow` for time units
+  - exact `Duration` arithmetic (overflow throws `ArithmeticException`)
+  - `toString` forms (`14:03` without seconds, fractions in groups of 3, `PT8H6M12.345S`)
+  - hash codes and `compareTo` results (`LocalDate.compareTo` returns the field
+    difference, not -1/1)
+- **Checked against a JDK:** a Java mirror of `tests/run/datetime` and of every parse
+  and validation error produces identical output.
+
+**API, beyond the plan's table:**
+- `Date`: `ofEpochDay`, `toEpochDay`, `getDayOfYear`, `lengthOfMonth`/`lengthOfYear`,
+  `isLeapYear`, `atStartOfDay`, `atTime`, `compareTo`, `format`.
+- `DateTime`: `of` with 5, 6 or 7 fields (to the nanosecond), `getNano`, `plus`/`minus`
+  for every unit and for a `Duration`, `compareTo`.
+- `Instant`: `ofEpochSecond`, `getEpochSecond`, `getNano`, `plus`/`minus`
+  (`Duration`, seconds, millis, nanos), `EPOCH`.
+- `Duration`: `ofNanos`, `between` for both `Instant`s and `DateTime`s, `toNanos`,
+  `toSeconds`, `multipliedBy`, `negated`, `abs`, `isZero`, `isNegative`, `ZERO`.
+
+**Choices made:**
+- **`getDayOfWeek()` returns a String** (`"SATURDAY"`), because Coil has no enums yet.
+  It prints the same as Java's `DayOfWeek`.
+- **`format(pattern)`** supports the letters `y u M L d D E a H h k K m s S`, quoted
+  literals and `[ ]`, with English names. It is called on the value, which needs no
+  `DateTimeFormatter`. Other letters throw `IllegalArgumentException: Unknown pattern
+  letter`. A time letter on a `Date` throws `UnsupportedTemporalTypeException`.
+- **Parsing is ISO-8601 only:** `Date.parse("2026-12-05")`,
+  `DateTime.parse("2026-12-05T14:03[:07[.5]]")`, `Instant.parse("...T14:03:07Z")`.
+  Instants must end in `Z`; offsets and parsing with a pattern come with zoned types.
+- **`now()`** uses the system time zone for `Date`/`DateTime` and has microsecond
+  precision, as Java on Linux does.
+- **No constructors:** these classes are created through their static methods, like
+  `UUID`.
+
+**Tests.**
+- **Run tests:** `datetime` (all four classes, JDK-verified) and `date_parse`.
+- **Sema errors:** `sema/errors/datetime`.
 
 ## Implementation notes
 
