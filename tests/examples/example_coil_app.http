@@ -1,0 +1,6 @@
+wait initialised---
+GET /health/shallowCheck
+###
+GET /health/nope
+###
+POST /health/shallowCheck

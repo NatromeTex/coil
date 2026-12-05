@@ -1,0 +1,13 @@
+
+   ______      _ __
+  / ____/___  (_) /
+ / /   / __ \/ / /
+/ /___/ /_/ / / /
+\____/\____/_/_/
+ :: Coil ::                (v0.1.0)
+
+ INFO boot.BootApp : Starting BootApp v0.1.0 with PID <pid>
+ INFO boot.BootApp : Started BootApp in <t> seconds (process running for <t>)
+ INFO boot.BootApp : ---BootApp started; run() returned without blocking---
+--- stderr
+--- exit 0

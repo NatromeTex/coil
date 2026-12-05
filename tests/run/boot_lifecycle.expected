@@ -1,0 +1,36 @@
+DEBUG t.Main : debug before run is shown
+ INFO t.Main : class t.App | t.App | App | true
+ INFO t.Main : equals=true hash=true
+ INFO t.App : Starting App v1.2.3 with PID <pid>
+ INFO t.App : constructor: port=null created=1
+ INFO t.App : start: port=9090 host=0.0.0.0 url=http://0.0.0.0:9090/api
+ INFO t.App : start: ratio=0.75 ratioF=0.75 enabled=true
+ INFO t.App : start: tags=[a, b, c] size=3 ports=[8000, 8001]
+ INFO t.App : start: initial=Z empty=null emptyText='' fallback=42
+ INFO t.App : start: mixed=mode is from-env! envDefault=unset
+ INFO t.App : second @PostConstruct
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ INFO t.Main : ctx ApplicationContext[id=lifecycle, application=t.App, active=true] active=true id=lifecycle
+ INFO t.Main : startup date set: true
+ INFO t.Main : port=9090 url=http://0.0.0.0:9090/api
+ INFO t.Main : missing=null default=dflt
+ INFO t.Main : contains true false
+ INFO t.Main : mode=from-env nested=dotted
+ INFO t.Main : ports=8000,8001,8000 first=8000 third=8000
+ INFO t.Main : cli=yes,again plain=null
+ INFO t.Main : lenient: x=${nope} y=9090 z=def
+ INFO t.Main : strict: 0.0.0.0:9090
+ INFO t.Main : name=lifecycle version=1.2.3
+ INFO t.Main : env Environment[application=lifecycle] equal=true
+ INFO t.Worker : Starting Worker v1.2.3 with PID <pid>
+ INFO t.Worker : Worker started
+ INFO t.Worker : Started Worker in <t> seconds (process running for <t>)
+ INFO t.Main : copy == second: true; ctx == second: false
+ INFO t.Worker : Worker stopped
+ INFO t.Main : second active=false
+ INFO t.Main : exit code 0
+ WARN t.Quiet : Quiet warns
+ INFO t.Main : main ends; App closes after this
+ INFO t.App : App stopping
+--- stderr
+--- exit 0

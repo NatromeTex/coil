@@ -1,0 +1,7 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.B : B.init
+ INFO t.B : B.stop
+ERROR coil.boot.CoilApplication : Application run failed
+--- stderr
+Exception in main: UnsatisfiedDependencyException: Error creating bean with name 'main': Unsatisfied dependency expressed through field 'a': Error creating bean with name 'a': Unsatisfied dependency expressed through field 'c': Error creating bean with name 'c': Invocation of init method 'init' failed; NullPointerException: 's' is null
+--- exit 1

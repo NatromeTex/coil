@@ -1,0 +1,10 @@
+ INFO t.Main :    ______      _ __
+ INFO t.Main :   / ____/___  (_) /
+ INFO t.Main :  / /   / __ \/ / /
+ INFO t.Main : / /___/ /_/ / / /
+ INFO t.Main : \____/\____/_/_/
+ INFO t.Main :  :: Coil ::                (v0.1.0)
+ERROR coil.boot.CoilApplication : Application run failed
+--- stderr
+Exception in main: BeanCreationException: Error creating bean with name 'main': Injection of @Value field 'greeting' failed; IllegalArgumentException: Could not resolve placeholder 'missing.key' in value "${greeting:hello} ${missing.key}"
+--- exit 1

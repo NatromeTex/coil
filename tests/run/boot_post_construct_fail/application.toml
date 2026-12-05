@@ -1,0 +1,4 @@
+name = "pc-fail"
+
+[coil.main]
+banner-mode = "off"

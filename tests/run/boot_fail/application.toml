@@ -1,0 +1,7 @@
+name = "boot-fail"
+
+[coil.main]
+banner-mode = "off"
+
+[app]
+port = "not-a-number"

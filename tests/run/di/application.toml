@@ -1,0 +1,7 @@
+name = "di"
+
+[coil.main]
+banner-mode = "off"
+
+[repo]
+name = "users"

@@ -236,9 +236,10 @@ typedef struct {
 static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char **binary) {
     *binary = NULL;
     StrBuf cpp = {0};
-    codegen_cpp(&proj->program, &cpp);
-
     const char *name = project_name(ctx, proj);
+    CodegenApp app = {name, proj->config.version, proj->config.props, proj->config.prop_count};
+    codegen_cpp(&proj->program, &app, &cpp);
+
     char *build_dir = fs_join(proj->dir, "build");
     char *gen_dir = fs_join(build_dir, "gen");
     StrBuf file = {0};
@@ -277,6 +278,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     vec_push(&args, (char *)cxx);
     vec_push(&args, std_flag.data);
     vec_push(&args, "-O2");
+    vec_push(&args, "-pthread"); /* coil.boot's signal thread */
     vec_push(&args, inc_flag.data);
     for (char *tok = strtok(extra, " \t"); tok; tok = strtok(NULL, " \t")) vec_push(&args, tok);
     vec_push(&args, file.data);

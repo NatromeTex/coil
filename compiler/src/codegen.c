@@ -7,6 +7,7 @@
 typedef struct {
     StrBuf *out;
     const SourceFile *src; /* file of the code being emitted (messages) */
+    bool web;              /* classes get coil_json (coil.web) */
 } Gen;
 
 /* ---- Identifiers ---------------------------------------------------------- */
@@ -88,7 +89,7 @@ static void emit_class_name(Gen *g, const ClassSym *c) {
 static void open_namespace(Gen *g, const char *package) {
     sb_append(g->out, "namespace ");
     StrBuf ns = {0};
-    Gen tmp = {&ns, NULL};
+    Gen tmp = {&ns, NULL, false};
     emit_namespace(&tmp, package);
     sb_append(g->out, ns.data + 2); /* drop the leading "::" */
     sb_free(&ns);
@@ -233,6 +234,7 @@ static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
         sb_append(g->out, "this->");
     }
     emit_field_name(g, f);
+    if (f->autowired) sb_append(g->out, ".ref()"); /* the container's shared bean */
 }
 
 /* "..." Coil string literal -> ::coil::String("...", byte_count). */
@@ -610,8 +612,11 @@ static void emit_expr(Gen *g, const Expr *e) {
         emit_any(g, e->as.assign.value);
         sb_append(g->out, ")");
         break;
-    case EXPR_ERROR:
     case EXPR_CLASS_LIT:
+        emit_type(g, e->type); /* ::coil::lang::Class<X>() */
+        sb_append(g->out, "()");
+        break;
+    case EXPR_ERROR:
     case EXPR_INDEX:
         /* Rejected by sema. */
         sb_append(g->out, "/*unsupported*/");
@@ -790,6 +795,8 @@ static void emit_params(Gen *g, const MethodSym *m) {
 /* Implicit equals() has no C++ method: calls compare identities in place. */
 static bool has_cpp_method(const MethodSym *m) { return m->kind != MK_EQUALS; }
 
+static bool is_bean(const ClassSym *c) { return c->is_application || c->is_component; }
+
 static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     sb_append(g->out, "class ");
@@ -798,12 +805,39 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     if (c->logger) {
         sb_printf(g->out, "    static inline const ::coil::Logger log{\"%s\"};\n", c->qualified);
     }
+    if (is_bean(c) || c->class_lit_used) {
+        /* For Class<X> and coil.boot. */
+        sb_printf(g->out, "    static constexpr const char *coil_qualified = \"%s\";\n", c->qualified);
+        sb_printf(g->out, "    static constexpr const char *coil_simple = \"" SV_FMT "\";\n", SV_ARG(c->name));
+    }
+    if (is_bean(c)) {
+        sb_append(g->out, "    static ");
+        emit_ident(g, c->name);
+        sb_append(g->out, " coil_boot_new();\n"
+                          "    void coil_boot_inject(::coil::boot::Injector &coil_inject);\n"
+                          "    void coil_boot_init(const ::coil::String &coil_bean);\n"
+                          "    void coil_boot_destroy(const ::coil::String &coil_bean);\n");
+    }
+    if (c->is_application) sb_append(g->out, "    static void coil_boot_context(::coil::boot::Context &coil_ctx);\n");
+    for (size_t i = 0; i < c->method_count; i++) {
+        if (!c->methods[i]->route_path) continue;
+        sb_printf(g->out, "    static void coil_route%u(", c->methods[i]->route_index);
+        emit_ident(g, c->name);
+        sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x);\n");
+    }
+    if (g->web) sb_append(g->out, "    void coil_json(::coil::web::JsonWriter &coil_w);\n");
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         sb_append(g->out, "    ");
         if (is_static(f->modifiers)) sb_append(g->out, "static ");
         if (is_const_field(f)) sb_append(g->out, "const ");
-        emit_storage_type(g, f->type);
+        if (f->autowired) {
+            sb_append(g->out, "::coil::Shared<");
+            emit_type(g, f->type);
+            sb_append(g->out, ">");
+        } else {
+            emit_storage_type(g, f->type);
+        }
         sb_append(g->out, " ");
         emit_field_name(g, f);
         sb_append(g->out, ";\n");
@@ -928,7 +962,7 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
         const MethodSym *m = c->ctors[i];
         char name[32];
         StrBuf cls = {0};
-        Gen cg = {&cls, NULL};
+        Gen cg = {&cls, NULL, false};
         emit_ident(&cg, c->name);
 
         snprintf(name, sizeof name, "coil_new%u", m->overload);
@@ -954,6 +988,266 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
         sb_append(g->out, "}\n\n");
     }
     sb_append(g->out, "}\n\n");
+}
+
+/* A C string literal for arbitrary text. Octal escapes are always three
+ * digits, so a following digit never extends them. */
+static void emit_c_string(Gen *g, const char *s) {
+    sb_append(g->out, "\"");
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '"' || *p == '\\') {
+            char esc[2] = {'\\', (char)*p};
+            sb_append_n(g->out, esc, 2);
+        } else if (*p == '?') {
+            sb_append(g->out, "\\?");
+        } else if (*p < 0x20 || *p == 0x7F) {
+            sb_printf(g->out, "\\%03o", *p);
+        } else {
+            sb_append_n(g->out, (const char *)p, 1);
+        }
+    }
+    sb_append(g->out, "\"");
+}
+
+/* coil.boot hooks of an @Application class: create the bean, inject its
+ * @Value fields, call its @PostConstruct / @PreDestroy methods. */
+static void emit_boot_support(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    StrBuf cls = {0};
+    Gen cg = {&cls, NULL, false};
+    emit_ident(&cg, c->name);
+
+    emit_def_head(g, c, cls.data, "coil_boot_new", NULL);
+    sb_printf(g->out, "{\n    return %s::coil_new%u();\n}\n\n", cls.data, c->boot_ctor->overload);
+    sb_free(&cls);
+
+    sb_append(g->out, "void ");
+    emit_ident(g, c->name);
+    sb_append(g->out, "::coil_boot_inject([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (f->autowired) {
+            sb_printf(g->out, "    coil_inject.autowire(\"" SV_FMT "\", this->", SV_ARG(f->name));
+            emit_field_name(g, f);
+            sb_append(g->out, ");\n");
+            continue;
+        }
+        if (!f->value_text) continue;
+        sb_printf(g->out, "    coil_inject.field(\"" SV_FMT "\", ", SV_ARG(f->name));
+        emit_c_string(g, f->value_text);
+        sb_append(g->out, ", this->");
+        emit_field_name(g, f);
+        sb_append(g->out, ");\n");
+    }
+    sb_append(g->out, "}\n\n");
+
+    for (int pass = 0; pass < 2; pass++) {
+        sb_append(g->out, "void ");
+        emit_ident(g, c->name);
+        sb_printf(g->out, "::coil_boot_%s([[maybe_unused]] const ::coil::String &coil_bean) {\n",
+                  pass ? "destroy" : "init");
+        for (size_t i = 0; i < c->method_count; i++) {
+            const MethodSym *m = c->methods[i];
+            if (!(pass ? m->pre_destroy : m->post_construct)) continue;
+            sb_printf(g->out, "    ::coil::boot::%s(coil_bean, \"" SV_FMT "\", [&] { this->",
+                      pass ? "destroy_call" : "init_call", SV_ARG(m->name));
+            emit_method_name(g, m);
+            sb_append(g->out, "(); });\n");
+        }
+        sb_append(g->out, "}\n\n");
+    }
+    sb_append(g->out, "}\n\n");
+}
+
+/* An @Application's context: its beans in registration order, then the
+ * handler methods of its controllers. */
+static void emit_boot_context(Gen *g, const ClassSym *app) {
+    open_namespace(g, app->package);
+    sb_append(g->out, "void ");
+    emit_ident(g, app->name);
+    sb_append(g->out, "::coil_boot_context(::coil::boot::Context &coil_ctx) {\n");
+    for (size_t i = 0; i < app->bean_count; i++) {
+        sb_append(g->out, "    coil_ctx.define<");
+        emit_class_name(g, app->beans[i]);
+        sb_append(g->out, ">(");
+        emit_c_string(g, app->beans[i]->bean_name);
+        sb_append(g->out, ");\n");
+    }
+    for (size_t i = 0; i < app->bean_count; i++) {
+        const ClassSym *b = app->beans[i];
+        for (size_t k = 0; b->is_controller && k < b->method_count; k++) {
+            const MethodSym *m = b->methods[k];
+            if (!m->route_path) continue;
+            sb_append(g->out, "    coil_ctx.route<");
+            emit_class_name(g, b);
+            sb_printf(g->out, ">(%s%s%s, ", m->http_method ? "\"" : "", m->http_method ? m->http_method : "nullptr",
+                      m->http_method ? "\"" : "");
+            emit_c_string(g, m->route_path);
+            sb_append(g->out, ", ");
+            if (m->produces) {
+                emit_c_string(g, m->produces);
+            } else {
+                sb_append(g->out, "nullptr");
+            }
+            sb_printf(g->out, ", \"%s." SV_FMT "\", &", b->qualified, SV_ARG(m->name));
+            emit_class_name(g, b);
+            sb_printf(g->out, "::coil_route%u);\n", m->route_index);
+        }
+    }
+    sb_append(g->out, "}\n}\n\n");
+}
+
+/* A handler method's adapter: gets its arguments from the request, calls
+ * it on the controller bean and writes what it returns. */
+static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
+    sb_printf(g->out, "void ");
+    emit_ident(g, c->name);
+    sb_printf(g->out, "::coil_route%u([[maybe_unused]] ", m->route_index);
+    emit_ident(g, c->name);
+    sb_append(g->out, " &coil_bean, [[maybe_unused]] ::coil::web::Exchange &coil_x) {\n");
+    for (size_t k = 0; k < m->param_count; k++) {
+        const HandlerParam *hp = &m->hparams[k];
+        sb_printf(g->out, "    auto coil_a%zu = coil_x.", k);
+        switch (hp->kind) {
+        case HP_REQUEST: sb_append(g->out, "request()"); break;
+        case HP_BODY: sb_printf(g->out, "body(%s)", hp->required ? "true" : "false"); break;
+        case HP_PATH:
+        case HP_PARAM:
+        case HP_HEADER:
+            sb_append(g->out, hp->kind == HP_PATH ? "path_var<" : hp->kind == HP_PARAM ? "param<" : "header<");
+            emit_type(g, m->params[k]);
+            sb_append(g->out, ">(");
+            emit_c_string(g, hp->name);
+            sb_append(g->out, ", ");
+            emit_c_string(g, type_name(m->params[k]));
+            if (hp->kind != HP_PATH) {
+                sb_printf(g->out, ", %s, ", hp->required ? "true" : "false");
+                if (hp->default_value) {
+                    emit_c_string(g, hp->default_value);
+                } else {
+                    sb_append(g->out, "nullptr");
+                }
+            }
+            sb_append(g->out, ")");
+            break;
+        }
+        sb_append(g->out, ";\n");
+    }
+    StrBuf call = {0};
+    Gen cg = *g;
+    cg.out = &call;
+    sb_append(&call, "coil_bean.");
+    emit_method_name(&cg, m);
+    sb_append(&call, "(");
+    for (size_t k = 0; k < m->param_count; k++) sb_printf(&call, "%scoil_a%zu", k ? ", " : "", k);
+    sb_append(&call, ")");
+    if (m->ret.kind == TY_VOID) {
+        sb_printf(g->out, "    %s;\n    coil_x.reply_void();\n}\n\n", call.data);
+    } else {
+        sb_printf(g->out, "    coil_x.reply(%s);\n}\n\n", call.data);
+    }
+    sb_free(&call);
+}
+
+/* Jackson's property name for a getter: getUserName -> userName, getURL -> url. */
+static const char *json_getter_property(const MethodSym *m, char *buf, size_t cap) {
+    if (m->kind != MK_USER && m->kind != MK_GETTER) return NULL;
+    if (m->param_count || m->ret.kind == TY_VOID || (m->modifiers & (MOD_STATIC | MOD_PRIVATE | MOD_PROTECTED)) ||
+        !(m->modifiers & MOD_PUBLIC)) {
+        return NULL;
+    }
+    size_t skip = 0;
+    if (m->name.len > 3 && memcmp(m->name.ptr, "get", 3) == 0) skip = 3;
+    else if (m->name.len > 2 && memcmp(m->name.ptr, "is", 2) == 0 && m->ret.kind == TY_BOOL) skip = 2;
+    if (!skip || !(m->name.ptr[skip] >= 'A' && m->name.ptr[skip] <= 'Z')) return NULL;
+    if (sv_eq_cstr(m->name, "getClass")) return NULL;
+    size_t n = m->name.len - skip;
+    if (n + 1 > cap) return NULL;
+    memcpy(buf, m->name.ptr + skip, n);
+    buf[n] = '\0';
+    for (size_t i = 0; i < n && buf[i] >= 'A' && buf[i] <= 'Z'; i++) buf[i] = (char)(buf[i] - 'A' + 'a');
+    return buf;
+}
+
+/* coil_json: the object as Jackson writes it, properties from public
+ * getters and public fields, in field order, then getter-only ones. */
+static void emit_json(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    sb_append(g->out, "void ");
+    emit_ident(g, c->name);
+    sb_append(g->out, "::coil_json([[maybe_unused]] ::coil::web::JsonWriter &coil_w) {\n    coil_w.begin_object();\n");
+    bool used[512] = {0};
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (is_static(f->modifiers) || f->autowired || f->is_logger) continue;
+        const MethodSym *getter = NULL;
+        for (size_t k = 0; k < c->method_count && k < 512 && !getter; k++) {
+            char buf[256];
+            const char *p = json_getter_property(c->methods[k], buf, sizeof buf);
+            if (p && sv_eq_cstr(f->name, p)) {
+                getter = c->methods[k];
+                used[k] = true;
+            }
+        }
+        if (!getter && !(f->modifiers & MOD_PUBLIC)) continue;
+        sb_append(g->out, "    coil_w.property(");
+        sb_printf(g->out, "\"" SV_FMT "\", ", SV_ARG(f->name));
+        if (getter) {
+            sb_append(g->out, "this->");
+            emit_method_name(g, getter);
+            sb_append(g->out, "()");
+        } else {
+            sb_append(g->out, "this->");
+            emit_field_name(g, f);
+        }
+        sb_append(g->out, ");\n");
+    }
+    for (size_t k = 0; k < c->method_count && k < 512; k++) {
+        char buf[256];
+        const char *p = json_getter_property(c->methods[k], buf, sizeof buf);
+        if (!p || used[k]) continue;
+        bool dup = false;
+        for (size_t j = 0; j < k && !dup; j++) {
+            char b2[256];
+            const char *q = json_getter_property(c->methods[j], b2, sizeof b2);
+            dup = q && strcmp(p, q) == 0;
+        }
+        for (size_t i = 0; i < c->field_count && !dup; i++) {
+            const FieldSym *f = c->fields[i];
+            dup = !is_static(f->modifiers) && sv_eq_cstr(f->name, p) && (f->modifiers & MOD_PUBLIC);
+        }
+        if (dup) continue;
+        sb_printf(g->out, "    coil_w.property(\"%s\", this->", p);
+        emit_method_name(g, c->methods[k]);
+        sb_append(g->out, "());\n");
+    }
+    sb_append(g->out, "    coil_w.end_object();\n}\n}\n\n");
+}
+
+/* The application's settings (application.toml), for coil.boot. */
+static void emit_app_info(Gen *g, const CodegenApp *app) {
+    sb_append(g->out, "namespace coil::boot {\nconst AppInfo &app_info() {\n    static const AppInfo info{");
+    emit_c_string(g, app->name);
+    sb_append(g->out, ", ");
+    emit_c_string(g, app->version ? app->version : "");
+    sb_append(g->out, ", \"" COIL_VERSION "\", {\n");
+    /* The root keys name and version, as coil.application.*. */
+    sb_append(g->out, "        {\"coil.application.name\", ");
+    emit_c_string(g, app->name);
+    sb_append(g->out, "},\n");
+    if (app->version) {
+        sb_append(g->out, "        {\"coil.application.version\", ");
+        emit_c_string(g, app->version);
+        sb_append(g->out, "},\n");
+    }
+    for (size_t i = 0; i < app->prop_count; i++) {
+        sb_append(g->out, "        {");
+        emit_c_string(g, app->props[i].key);
+        sb_append(g->out, ", ");
+        emit_c_string(g, app->props[i].value);
+        sb_append(g->out, "},\n");
+    }
+    sb_append(g->out, "    }};\n    return info;\n}\n}\n\n");
 }
 
 /* Body of a generated or implicit method. */
@@ -1013,7 +1307,7 @@ static void emit_main(Gen *g, const Program *prog) {
         sb_append(g->out, "int main() {\n    return ::coil::rt::run_main([]() -> int {\n");
     }
     StrBuf call = {0};
-    Gen cg = {&call, NULL};
+    Gen cg = {&call, NULL, false};
     if (is_static(m->modifiers)) {
         emit_class_name(&cg, prog->entry);
         sb_append(&call, "::");
@@ -1036,8 +1330,8 @@ static void emit_main(Gen *g, const Program *prog) {
     sb_append(g->out, "    });\n}\n");
 }
 
-void codegen_cpp(const Program *prog, StrBuf *out) {
-    Gen g = {out, NULL};
+void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
+    Gen g = {out, NULL, prog->uses_web};
     foreach_count = 0;
     temp_count = 0;
     bound_len = 0;
@@ -1064,6 +1358,19 @@ void codegen_cpp(const Program *prog, StrBuf *out) {
         const ClassSym *c = prog->classes[i];
         emit_object_support(&g, c);
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k]);
+        if (is_bean(c)) emit_boot_support(&g, c);
+        if (c->is_application) emit_boot_context(&g, c);
+        if (prog->uses_web) emit_json(&g, c);
+        bool routes = false;
+        for (size_t k = 0; k < c->method_count; k++) routes = routes || c->methods[k]->route_path;
+        if (routes) {
+            open_namespace(&g, c->package);
+            for (size_t k = 0; k < c->method_count; k++) {
+                if (c->methods[k]->route_path) emit_route(&g, c, c->methods[k]);
+            }
+            sb_append(out, "}\n\n");
+        }
     }
+    if (prog->uses_boot) emit_app_info(&g, app);
     emit_main(&g, prog);
 }

@@ -1,0 +1,29 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Main constructed
+ INFO t.Greeter : Greeter constructed
+ INFO t.repo.UserRepository : UserRepository constructed
+ INFO t.repo.UserRepository : UserRepository.init: users
+ INFO t.sub.Counter : Counter constructed
+ INFO t.Greeter : Greeter.init: repository users
+ INFO t.Main : Main.start: hello main from users
+ INFO t.Main : count seen by greeter: 2
+ INFO t.Main : after incrementing a copy: shared=2 copy=3
+ INFO t.Main : a copy of Main shares its dependencies: 3
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Main : beans: 4 [main, greeter, userRepository, sharedCounter]
+ INFO t.Main : containsBean sharedCounter=true greeter=true unused=false counter=false
+ INFO t.sub.Other : Starting Other with PID <pid>
+ INFO t.sub.Counter : Counter constructed
+ INFO t.sub.Other : Other's counter: 1
+ INFO t.sub.Other : Started Other in <t> seconds (process running for <t>)
+ INFO t.Main : other beans: [other, sharedCounter]
+ INFO t.Greeter : Greeter constructed
+ INFO t.Main : loose greeter has no repository: false
+ INFO t.sub.Other : Other.stop
+ INFO t.sub.Counter : Counter.stop: 1
+ INFO t.Main : Main.stop
+ INFO t.Greeter : Greeter.stop
+ INFO t.sub.Counter : Counter.stop: 3
+ INFO t.repo.UserRepository : UserRepository.stop
+--- stderr
+--- exit 0

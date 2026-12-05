@@ -1,0 +1,262 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ INFO t.App : App listening on port <port>
+ INFO admin.AdminApp : Starting AdminApp with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO admin.AdminApp : Started AdminApp in <t> seconds (process running for <t>)
+ INFO t.App : main returned
+ INFO t.web.UserController : created ann
+ INFO t.web.UserController : created bob
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MissingServletRequestParameterException: Required request parameter 'name' for method parameter type String is not present]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentTypeMismatchException: Method parameter 'id': Failed to convert value of type 'String' to required type 'Int'; NumberFormatException: For input string: "abc"]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /users/count/.]
+ INFO t.web.UserController : deleted 1: true
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MissingRequestHeaderException: Required request header 'X-Trace' for method parameter type String is not present]
+ERROR coil.web.DispatcherServlet : Request processing failed: NullPointerException: 's' is null [GET /boom]
+ INFO t.web.MiscController : ping
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpRequestMethodNotSupportedException: Request method 'DELETE' is not supported]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /missing.]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /admin/health.]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+ INFO admin.AdminApp : AdminApp.stop
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /users
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 2
+Connection: close
+
+[]
+
+### POST /users?name=ann&age=30
+HTTP/1.1 201 Created
+Location: /users/1
+Content-Type: application/json
+Content-Length: 81
+Connection: close
+
+{"id":1,"name":"ann","age":30,"active":true,"role":"member","display":"ann (30)"}
+
+### POST /users
+HTTP/1.1 201 Created
+Location: /users/2
+Content-Type: application/json
+Content-Length: 81
+Connection: close
+
+{"id":2,"name":"bob","age":18,"active":true,"role":"member","display":"bob (18)"}
+
+### POST /users
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/users"}
+
+### GET /users
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 165
+Connection: close
+
+[{"id":1,"name":"ann","age":30,"active":true,"role":"member","display":"ann (30)"},{"id":2,"name":"bob","age":18,"active":true,"role":"member","display":"bob (18)"}]
+
+### GET /users/1
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 81
+Connection: close
+
+{"id":1,"name":"ann","age":30,"active":true,"role":"member","display":"ann (30)"}
+
+### GET /users/9
+HTTP/1.1 404 Not Found
+Content-Length: 0
+Connection: close
+
+
+### GET /users/abc
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/users/abc"}
+
+### GET /users/count
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+2
+
+### GET /users/count/
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/users/count/"}
+
+### DELETE /users/1
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+
+### GET /hello?name=coil%20lang
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 15
+Connection: close
+
+hello coil lang
+
+### GET /hello
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 10
+Connection: close
+
+hello null
+
+### POST /echo
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 22
+Connection: close
+
+t-1: line one
+line two
+
+### POST /echo
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/echo"}
+
+### PUT /any?x=1&y=2
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 33
+Connection: close
+
+PUT /any?x=1&y=2 x=1 agent=tester
+
+### GET /boom
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/boom"}
+
+### GET /map
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+Connection: close
+
+{"a":[1,2],"b":[]}
+
+### GET /nothing
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+
+### GET /tags?tag=x&tag=y&tag=x
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 9
+Connection: close
+
+["x","y"]
+
+### GET /status
+HTTP/1.1 202 Accepted
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 6
+Connection: close
+
+queued
+
+### GET /half?x=3
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 3
+Connection: close
+
+1.5
+
+### GET /void
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+
+### HEAD /users/count
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+
+### OPTIONS /users
+HTTP/1.1 200 OK
+Allow: GET,HEAD,POST,OPTIONS
+Content-Length: 0
+Connection: close
+
+
+### DELETE /users
+HTTP/1.1 405 Method Not Allowed
+Allow: GET,HEAD,POST,OPTIONS
+Content-Type: application/json
+Content-Length: 103
+Connection: close
+
+{"timestamp":"<t>","status":405,"error":"Method Not Allowed","path":"/users"}
+
+### GET /missing
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/missing"}
+
+### GET /admin/health
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/admin/health"}
+
+### GET /admin/health
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 2
+Connection: close
+
+UP
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+--- exit 143

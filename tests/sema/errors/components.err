@@ -1,0 +1,55 @@
+tests/sema/errors/components/src/g/Main.cl:15:16: error: @Autowired field 'number' must have a component type, not 'Int'
+   15 |     @Autowired Int number;
+      |                ^~~
+tests/sema/errors/components/src/g/Main.cl:16:5: error: @Autowired cannot be used on a static field
+   16 |     @Autowired static Repo shared;
+      |     ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:17:28: error: @Autowired field 'init' cannot have an initializer
+   17 |     @Autowired Repo init = new Repo();
+      |                            ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:18:5: error: a field cannot be both @Value and @Autowired
+   18 |     @Autowired @Value("${x}") String both;
+      |     ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:19:5: error: @Autowired takes no arguments
+   19 |     @Autowired(required = false) Repo arg;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:20:16: error: duplicate annotation '@Autowired'
+   20 |     @Autowired @Autowired Repo twice;
+      |                ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:30:1: error: a class takes only one of @Component, @Service, @Repository and @RestController
+   30 | @Service
+      | ^~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:44:7: error: component 'g.NeedsArgs' needs a no-argument constructor (constructor injection is not supported yet)
+   44 | class NeedsArgs {
+      |       ^~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:55:5: error: @Autowired is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (the container injects its fields)
+   55 |     @Autowired Repo repo;
+      |     ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:58:1: error: annotation '@Autowired' cannot be used on a class
+   58 | @Autowired
+      | ^~~~~~~~~~
+tests/sema/errors/components/src/g/NoImport.cl:3:1: error: cannot find annotation '@Service' (missing 'import coil.boot.Service;'?)
+    3 | @Service
+      | ^~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:24:9: error: cannot assign to @Autowired field 'repo'; it is final once injected
+   24 |         repo = new Repo();
+      |         ^~~~
+tests/sema/errors/components/src/g/Main.cl:25:9: error: cannot assign to @Autowired field 'repo'; it is final once injected
+   25 |         this.repo = null;
+      |         ^~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:61:12: error: @Component has no argument 'name' (it takes value)
+   61 | @Component(name = "x")
+      |            ^~~~~~~~~~
+tests/sema/errors/components/src/g/Main.cl:14:16: error: 'g.Plain' is not a component; annotate it with @Component, @Service or @Repository to inject it
+   14 |     @Autowired Plain plain;
+      |                ^~~~~
+tests/sema/errors/components/src/g/Main.cl:40:21: error: circular dependency between components: g.Repo -> g.Loop -> g.Repo
+   40 |     @Autowired Repo repo;
+      |                     ^~~~
+tests/sema/errors/components/src/g/Main.cl:21:20: error: Field 'far' in 'g.Main' required a bean of type 'far.Far' that could not be found: application 'g.Main' scans package 'g' and its subpackages
+   21 |     @Autowired Far far;
+      |                    ^~~
+tests/sema/errors/components/src/g/Main.cl:51:1: error: bean name 'dup' for class 'g.DupB' conflicts with class 'g.DupA' in application 'g.Main'; name one with @Service("...")
+   51 | @Service("dup")
+      | ^~~~~~~~~~~~~~~
+coil: 18 errors

@@ -1,0 +1,1146 @@
+// coil.http and coil.web: Request, ResponseEntity, HttpStatus, MediaType, the
+// JSON writer, the dispatcher (Spring's DispatcherServlet) and the HTTP/1.1
+// server (Spring Boot's embedded Tomcat). Included by <coil/runtime.hpp>.
+//
+// coil.boot starts one Server per application context that has controllers.
+// The server runs on its own thread and handles one request at a time, so
+// the handlers of one application never run concurrently.
+#pragma once
+
+#include <coil/runtime.hpp>
+#include <coil/boot/convert.hpp>
+
+#include <algorithm>
+#include <cerrno>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <thread>
+
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace coil {
+namespace http {
+
+// Spring's HttpStatus values, as Int constants (Coil has no enums yet).
+class HttpStatus {
+public:
+    static inline const Nullable<Int> CONTINUE = Int(100);
+    static inline const Nullable<Int> OK = Int(200);
+    static inline const Nullable<Int> CREATED = Int(201);
+    static inline const Nullable<Int> ACCEPTED = Int(202);
+    static inline const Nullable<Int> NO_CONTENT = Int(204);
+    static inline const Nullable<Int> MOVED_PERMANENTLY = Int(301);
+    static inline const Nullable<Int> FOUND = Int(302);
+    static inline const Nullable<Int> SEE_OTHER = Int(303);
+    static inline const Nullable<Int> NOT_MODIFIED = Int(304);
+    static inline const Nullable<Int> TEMPORARY_REDIRECT = Int(307);
+    static inline const Nullable<Int> PERMANENT_REDIRECT = Int(308);
+    static inline const Nullable<Int> BAD_REQUEST = Int(400);
+    static inline const Nullable<Int> UNAUTHORIZED = Int(401);
+    static inline const Nullable<Int> FORBIDDEN = Int(403);
+    static inline const Nullable<Int> NOT_FOUND = Int(404);
+    static inline const Nullable<Int> METHOD_NOT_ALLOWED = Int(405);
+    static inline const Nullable<Int> NOT_ACCEPTABLE = Int(406);
+    static inline const Nullable<Int> CONFLICT = Int(409);
+    static inline const Nullable<Int> GONE = Int(410);
+    static inline const Nullable<Int> PAYLOAD_TOO_LARGE = Int(413);
+    static inline const Nullable<Int> UNSUPPORTED_MEDIA_TYPE = Int(415);
+    static inline const Nullable<Int> UNPROCESSABLE_ENTITY = Int(422);
+    static inline const Nullable<Int> TOO_MANY_REQUESTS = Int(429);
+    static inline const Nullable<Int> INTERNAL_SERVER_ERROR = Int(500);
+    static inline const Nullable<Int> NOT_IMPLEMENTED = Int(501);
+    static inline const Nullable<Int> BAD_GATEWAY = Int(502);
+    static inline const Nullable<Int> SERVICE_UNAVAILABLE = Int(503);
+    static inline const Nullable<Int> GATEWAY_TIMEOUT = Int(504);
+};
+
+inline const char *reason_phrase(Int code) {
+    switch (code) {
+    case 100: return "Continue";
+    case 200: return "OK";
+    case 201: return "Created";
+    case 202: return "Accepted";
+    case 204: return "No Content";
+    case 301: return "Moved Permanently";
+    case 302: return "Found";
+    case 303: return "See Other";
+    case 304: return "Not Modified";
+    case 307: return "Temporary Redirect";
+    case 308: return "Permanent Redirect";
+    case 400: return "Bad Request";
+    case 401: return "Unauthorized";
+    case 403: return "Forbidden";
+    case 404: return "Not Found";
+    case 405: return "Method Not Allowed";
+    case 406: return "Not Acceptable";
+    case 409: return "Conflict";
+    case 410: return "Gone";
+    case 411: return "Length Required";
+    case 413: return "Payload Too Large";
+    case 415: return "Unsupported Media Type";
+    case 422: return "Unprocessable Entity";
+    case 429: return "Too Many Requests";
+    case 431: return "Request Header Fields Too Large";
+    case 500: return "Internal Server Error";
+    case 501: return "Not Implemented";
+    case 502: return "Bad Gateway";
+    case 503: return "Service Unavailable";
+    case 504: return "Gateway Timeout";
+    case 505: return "HTTP Version Not Supported";
+    default: return "";
+    }
+}
+
+namespace detail {
+
+inline bool iequals(const String &a, const String &b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+        if (x != y) return false;
+    }
+    return true;
+}
+
+// %XX decoding; `plus` also turns '+' into ' ' (form encoding).
+inline String url_decode(const String &s, bool plus) {
+    String out;
+    out.reserve(s.size());
+    auto hex = [](char c) {
+        return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+    };
+    for (std::size_t i = 0; i < s.size(); i++) {
+        if (s[i] == '%' && i + 2 < s.size() && hex(s[i + 1]) >= 0 && hex(s[i + 2]) >= 0) {
+            out += static_cast<char>(hex(s[i + 1]) * 16 + hex(s[i + 2]));
+            i += 2;
+        } else if (plus && s[i] == '+') {
+            out += ' ';
+        } else {
+            out += s[i];
+        }
+    }
+    return out;
+}
+
+// One parsed request.
+struct RequestData {
+    String method, path, query, version, remote;
+    bool has_query = false;
+    std::vector<std::pair<String, String>> headers; // as received
+    String body;
+    std::vector<std::pair<String, String>> params; // query, then a form body
+    std::uint64_t number = 0;
+
+    const String *header(const String &name) const {
+        for (const auto &h : headers) {
+            if (iequals(h.first, name)) return &h.second;
+        }
+        return nullptr;
+    }
+
+    std::vector<String> param_values(const String &name) const {
+        std::vector<String> out;
+        for (const auto &p : params) {
+            if (p.first == name) out.push_back(p.second);
+        }
+        return out;
+    }
+
+    void add_params(const String &text) {
+        std::size_t i = 0;
+        while (i <= text.size()) {
+            std::size_t amp = text.find('&', i);
+            String part = text.substr(i, amp == String::npos ? String::npos : amp - i);
+            if (!part.empty()) {
+                std::size_t eq = part.find('=');
+                String k = url_decode(part.substr(0, eq), true);
+                String v = eq == String::npos ? String() : url_decode(part.substr(eq + 1), true);
+                params.emplace_back(k, v);
+            }
+            if (amp == String::npos) break;
+            i = amp + 1;
+        }
+    }
+};
+
+inline Nullable<util::List<String>> strings(const std::vector<String> &v) {
+    util::List<String> l;
+    for (const String &s : v) l.add(Nullable<String>(s));
+    return l;
+}
+
+} // namespace detail
+
+// coil.http.Request (the Servlet API's HttpServletRequest): a handle on the
+// request being handled.
+class Request : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    Request() = default;
+    explicit Request(std::shared_ptr<detail::RequestData> d) : d_(std::move(d)) {}
+
+    Nullable<String> getMethod() { return d_->method; }
+    Nullable<String> getRequestURI() { return d_->path; }
+    Nullable<String> getQueryString() { return d_->has_query ? Nullable<String>(d_->query) : Nullable<String>(); }
+    Nullable<String> getParameter(const Nullable<String> &name) {
+        auto v = d_->param_values(rt::need(name, "getParameter() name is null"));
+        return v.empty() ? Nullable<String>() : Nullable<String>(v[0]);
+    }
+    Nullable<util::List<String>> getParameterValues(const Nullable<String> &name) {
+        auto v = d_->param_values(rt::need(name, "getParameterValues() name is null"));
+        return v.empty() ? Nullable<util::List<String>>() : detail::strings(v);
+    }
+    Nullable<util::List<String>> getParameterNames() {
+        std::vector<String> names;
+        for (const auto &p : d_->params) {
+            if (std::find(names.begin(), names.end(), p.first) == names.end()) names.push_back(p.first);
+        }
+        return detail::strings(names);
+    }
+    Nullable<String> getHeader(const Nullable<String> &name) {
+        const String *v = d_->header(rt::need(name, "getHeader() name is null"));
+        return v ? Nullable<String>(*v) : Nullable<String>();
+    }
+    Nullable<util::List<String>> getHeaderNames() {
+        std::vector<String> names;
+        for (const auto &h : d_->headers) {
+            String n = boot::detail::lower(h.first);
+            if (std::find(names.begin(), names.end(), n) == names.end()) names.push_back(n);
+        }
+        return detail::strings(names);
+    }
+    Nullable<String> getContentType() { return getHeader(String("Content-Type")); }
+    Nullable<Int> getContentLength() {
+        const String *v = d_->header("Content-Length");
+        return v ? static_cast<Int>(d_->body.size()) : Int(-1);
+    }
+    Nullable<String> getRemoteAddr() { return d_->remote; }
+    Nullable<String> getBody() { return d_->body; }
+
+    String coil_str() const { return "Request[" + d_->method + " " + d_->path + "]"; }
+    bool coil_eq(const Request &o) const { return d_ == o.d_; }
+    Int coil_hash() const { return static_cast<Int>(d_->number); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<Request> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    std::shared_ptr<detail::RequestData> d_;
+};
+
+// coil.http.ResponseEntity<T>: a status, headers and an optional body.
+template <class T>
+class ResponseEntity : public Object {
+public:
+    ResponseEntity() = default;
+    explicit ResponseEntity(const Nullable<Int> &status) : status_(check(status)) {}
+    ResponseEntity(const Nullable<T> &body, const Nullable<Int> &status) : status_(check(status)), body_(body) {}
+
+    static Nullable<ResponseEntity> ok(const Nullable<T> &body) { return ResponseEntity(body, Int(200)); }
+    static Nullable<ResponseEntity> ok() { return ResponseEntity(Int(200)); }
+    static Nullable<ResponseEntity> status(const Nullable<Int> &code) { return ResponseEntity(code); }
+    static Nullable<ResponseEntity> noContent() { return ResponseEntity(Int(204)); }
+    static Nullable<ResponseEntity> notFound() { return ResponseEntity(Int(404)); }
+    static Nullable<ResponseEntity> badRequest() { return ResponseEntity(Int(400)); }
+    static Nullable<ResponseEntity> internalServerError() { return ResponseEntity(Int(500)); }
+
+    Nullable<Int> getStatusCode() { return status_; }
+    Nullable<T> getBody() { return body_; }
+    Nullable<Boolean> hasBody() { return !body_.is_null(); }
+    Nullable<util::Map<String, String>> getHeaders() {
+        util::Map<String, String> m;
+        for (const auto &h : headers_) m.put(h.first, h.second);
+        return m;
+    }
+    // A copy with one more header (Spring's builder, as a value).
+    Nullable<ResponseEntity> header(const Nullable<String> &name, const Nullable<String> &value) {
+        ResponseEntity r = *this;
+        r.headers_.emplace_back(rt::need(name, "header() name is null"), rt::need(value, "header() value is null"));
+        return r;
+    }
+    Nullable<ResponseEntity> body(const Nullable<T> &b) {
+        ResponseEntity r = *this;
+        r.body_ = b;
+        return r;
+    }
+
+    // Spring: <200 OK OK,hello,[X-Id:"1"]>
+    String coil_str() const {
+        String s = "<" + rt::str(status_) + " " + reason_phrase(status_) + " " + reason_phrase(status_);
+        if (!body_.is_null()) s += "," + rt::str(body_);
+        s += ",[";
+        for (std::size_t i = 0; i < headers_.size(); i++) {
+            if (i) s += ", ";
+            s += headers_[i].first + ":\"" + headers_[i].second + "\"";
+        }
+        return s + "]>";
+    }
+    bool coil_eq(const ResponseEntity &o) const {
+        return status_ == o.status_ && headers_ == o.headers_ && rt::str(body_) == rt::str(o.body_);
+    }
+    Int coil_hash() const { return rt::jhash(coil_str()); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<ResponseEntity> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+    Int coil_status() const { return status_; }
+    const Nullable<T> &coil_body() const { return body_; }
+    const std::vector<std::pair<String, String>> &coil_headers() const { return headers_; }
+
+private:
+    static Int check(const Nullable<Int> &status) {
+        Int s = rt::need(status, "status code is null");
+        if (s < 100 || s > 999) throw Panic("IllegalArgumentException: Status code '" + rt::str(s) + "' should be a three-digit positive integer");
+        return s;
+    }
+    Int status_ = 200;
+    Nullable<T> body_;
+    std::vector<std::pair<String, String>> headers_;
+};
+
+} // namespace http
+
+namespace web {
+
+// Spring's MediaType *_VALUE constants.
+class MediaType {
+public:
+    static inline const Nullable<String> ALL_VALUE = String("*/*");
+    static inline const Nullable<String> APPLICATION_JSON_VALUE = String("application/json");
+    static inline const Nullable<String> APPLICATION_XML_VALUE = String("application/xml");
+    static inline const Nullable<String> APPLICATION_FORM_URLENCODED_VALUE = String("application/x-www-form-urlencoded");
+    static inline const Nullable<String> APPLICATION_OCTET_STREAM_VALUE = String("application/octet-stream");
+    static inline const Nullable<String> TEXT_PLAIN_VALUE = String("text/plain");
+    static inline const Nullable<String> TEXT_HTML_VALUE = String("text/html");
+    static inline const Nullable<String> TEXT_XML_VALUE = String("text/xml");
+};
+
+// ---- JSON (Jackson's defaults) ------------------------------------------------
+
+class JsonWriter {
+public:
+    String out;
+
+    void begin_object() { open('{'); }
+    void end_object() { close('}'); }
+    void begin_array() { open('['); }
+    void end_array() { close(']'); }
+
+    void key(const String &k) {
+        if (!first_.empty()) {
+            if (!first_.back()) out += ',';
+            first_.back() = false;
+        }
+        quoted(k);
+        out += ':';
+        after_key_ = true;
+    }
+    void raw(const String &text) {
+        prefix();
+        out += text;
+    }
+    void string(const String &s) {
+        prefix();
+        quoted(s);
+    }
+    // A property of a generated coil_json().
+    template <class V>
+    void property(const char *name, const V &v) {
+        key(name);
+        write(*this, v);
+    }
+
+private:
+    void prefix() {
+        if (after_key_) {
+            after_key_ = false;
+        } else if (!first_.empty()) {
+            if (!first_.back()) out += ',';
+            first_.back() = false;
+        }
+    }
+    void open(char c) {
+        prefix();
+        out += c;
+        first_.push_back(true);
+    }
+    void close(char c) {
+        out += c;
+        first_.pop_back();
+    }
+    void quoted(const String &s) {
+        out += '"';
+        for (unsigned char c : s) {
+            switch (c) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            default:
+                if (c < 0x20) {
+                    char buf[8];
+                    std::snprintf(buf, sizeof buf, "\\u%04x", c);
+                    out += buf;
+                } else {
+                    out += static_cast<char>(c);
+                }
+            }
+        }
+        out += '"';
+    }
+    std::vector<bool> first_;
+    bool after_key_ = false;
+};
+
+inline void write(JsonWriter &w, const String &s) { w.string(s); }
+inline void write(JsonWriter &w, Boolean b) { w.raw(b ? "true" : "false"); }
+inline void write(JsonWriter &w, Int v) { w.raw(rt::str(v)); }
+inline void write(JsonWriter &w, Double v) { w.raw(rt::str(v)); }
+inline void write(JsonWriter &w, Float v) { w.raw(rt::str(v)); }
+inline void write(JsonWriter &w, Char c) { w.string(rt::str(c)); }
+
+template <class T, class = void>
+struct has_json : std::false_type {};
+template <class T>
+struct has_json<T, std::void_t<decltype(std::declval<T &>().coil_json(std::declval<JsonWriter &>()))>> : std::true_type {};
+
+template <class T>
+void write(JsonWriter &w, const Nullable<T> &v);
+template <class T>
+void write(JsonWriter &w, const util::List<T> &l);
+template <class T>
+void write(JsonWriter &w, const util::Set<T> &l);
+template <class K, class V>
+void write(JsonWriter &w, const util::Map<K, V> &m);
+
+// User classes: their properties; library values: their toString().
+template <class T>
+void write(JsonWriter &w, const T &v) {
+    if constexpr (has_json<T>::value) {
+        const_cast<T &>(v).coil_json(w);
+    } else {
+        w.string(rt::str(v));
+    }
+}
+
+template <class T>
+void write(JsonWriter &w, const Nullable<T> &v) {
+    if (v.is_null()) {
+        w.raw("null");
+    } else {
+        write(w, v.unchecked());
+    }
+}
+
+template <class T>
+void write(JsonWriter &w, const util::List<T> &l) {
+    w.begin_array();
+    for (const auto &e : l.coil_items()) write(w, e);
+    w.end_array();
+}
+
+template <class T>
+void write(JsonWriter &w, const util::Set<T> &l) {
+    w.begin_array();
+    for (const auto &e : l.coil_items()) write(w, e);
+    w.end_array();
+}
+
+template <class K, class V>
+void write(JsonWriter &w, const util::Map<K, V> &m) {
+    w.begin_object();
+    for (const auto &e : m.coil_entries()) {
+        w.key(rt::str(e.coil_key()));
+        write(w, e.coil_value());
+    }
+    w.end_object();
+}
+
+// ---- Handling a request ---------------------------------------------------------
+
+// A request that a handler cannot be called for (400): Spring's
+// DefaultHandlerExceptionResolver logs "Resolved [<type>: <message>]".
+struct BadRequest : Panic {
+    BadRequest(const String &type, const String &msg) : Panic(type + ": " + msg) {}
+};
+
+struct Response {
+    Int status = 200;
+    std::vector<std::pair<String, String>> headers; // Content-Type comes from content_type
+    String content_type;                            // "" when there is no body
+    String body;
+    bool has_body = false;
+};
+
+// What a generated handler adapter (coil_routeN) works with.
+class Exchange {
+public:
+    Exchange(std::shared_ptr<http::detail::RequestData> req, const std::vector<std::pair<String, String>> &vars,
+             const char *produces)
+        : req_(std::move(req)), vars_(vars), produces_(produces) {}
+
+    Nullable<http::Request> request() { return http::Request(req_); }
+
+    template <class T>
+    Nullable<T> path_var(const char *name, const char *type) {
+        for (const auto &v : vars_) {
+            if (v.first == name) return convert<T>(name, type, v.second);
+        }
+        return null; // the compiler checks that the path declares it
+    }
+
+    template <class T>
+    Nullable<T> param(const char *name, const char *type, bool required, const char *def) {
+        std::vector<String> values = req_->param_values(name);
+        if (values.empty()) {
+            if (def) return convert<T>(name, type, def);
+            if (required) {
+                throw BadRequest("MissingServletRequestParameterException", String("Required request parameter '") + name +
+                                                                                "' for method parameter type " + type +
+                                                                                " is not present");
+            }
+            return null;
+        }
+        String joined;
+        for (std::size_t i = 0; i < values.size(); i++) joined += (i ? "," : "") + values[i];
+        return convert<T>(name, type, joined);
+    }
+
+    template <class T>
+    Nullable<T> header(const char *name, const char *type, bool required, const char *def) {
+        const String *v = req_->header(name);
+        if (!v) {
+            if (def) return convert<T>(name, type, def);
+            if (required) {
+                throw BadRequest("MissingRequestHeaderException", String("Required request header '") + name +
+                                                                      "' for method parameter type " + type +
+                                                                      " is not present");
+            }
+            return null;
+        }
+        return convert<T>(name, type, *v);
+    }
+
+    Nullable<String> body(bool required) {
+        if (req_->body.empty()) {
+            if (required) throw BadRequest("HttpMessageNotReadableException", "Required request body is missing");
+            return null;
+        }
+        return req_->body;
+    }
+
+    // void handler: an empty 200 (Coil decision).
+    void reply_void() {}
+
+    void reply(const Nullable<String> &s) {
+        if (!s.is_null()) text(s.unchecked());
+    }
+
+    template <class T>
+    void reply(const Nullable<http::ResponseEntity<T>> &r) {
+        if (r.is_null()) return;
+        const auto &e = r.unchecked();
+        response.status = e.coil_status();
+        String type;
+        for (const auto &h : e.coil_headers()) {
+            if (http::detail::iequals(h.first, "Content-Type")) {
+                type = h.second;
+            } else {
+                response.headers.push_back(h);
+            }
+        }
+        body_of(e.coil_body());
+        if (!type.empty() && response.has_body) response.content_type = type;
+    }
+
+    template <class T>
+    void reply(const Nullable<T> &v) {
+        body_of(v);
+    }
+
+    Response response;
+
+private:
+    template <class T>
+    Nullable<T> convert(const char *name, const char *type, const String &text) {
+        Nullable<T> out;
+        try {
+            boot::detail::convert(text, out);
+        } catch (const Panic &e) {
+            throw BadRequest("MethodArgumentTypeMismatchException",
+                             String("Method parameter '") + name + "': Failed to convert value of type 'String' to required type '" +
+                                 type + "'; " + e.what());
+        }
+        return out;
+    }
+
+    void text(const String &s) {
+        response.has_body = true;
+        response.body = s;
+        String type = produces_ ? String(produces_) : String("text/plain");
+        if (type.find("charset") == String::npos) type += ";charset=UTF-8";
+        response.content_type = type;
+    }
+
+    void body_of(const Nullable<String> &s) { reply(s); }
+
+    template <class T>
+    void body_of(const Nullable<T> &v) {
+        if (v.is_null()) return;
+        JsonWriter w;
+        write(w, v.unchecked());
+        response.has_body = true;
+        response.body = std::move(w.out);
+        response.content_type = produces_ ? produces_ : "application/json";
+    }
+
+    std::shared_ptr<http::detail::RequestData> req_;
+    std::vector<std::pair<String, String>> vars_;
+    const char *produces_;
+};
+
+// One handler method's mapping.
+struct Route {
+    const char *method; // nullptr: every method (@RouteMapping)
+    String pattern;     // "/users/{id}"
+    std::vector<String> segments;
+    int variables = 0;
+    const char *produces;
+    String handler; // "t.Ctrl.get", for messages
+    std::function<void(Exchange &)> invoke;
+};
+
+inline std::vector<String> split_path(const String &path) {
+    std::vector<String> segs;
+    std::size_t i = 1;
+    for (;;) {
+        std::size_t slash = path.find('/', i);
+        segs.push_back(path.substr(i, slash == String::npos ? String::npos : slash - i));
+        if (slash == String::npos) break;
+        i = slash + 1;
+    }
+    return segs;
+}
+
+inline Route make_route(const char *method, const String &pattern, const char *produces, const String &handler,
+                        std::function<void(Exchange &)> invoke) {
+    Route r{method, pattern, split_path(pattern), 0, produces, handler, std::move(invoke)};
+    for (const String &s : r.segments) r.variables += !s.empty() && s[0] == '{';
+    return r;
+}
+
+namespace detail {
+
+inline const Logger &resolver_log() {
+    static const Logger log("coil.web.DefaultHandlerExceptionResolver");
+    return log;
+}
+
+inline const Logger &dispatcher_log() {
+    static const Logger log("coil.web.DispatcherServlet");
+    return log;
+}
+
+// 2026-12-05T10:15:30.123+00:00, as Spring Boot's error attributes print it.
+inline String timestamp() {
+    using namespace std::chrono;
+    auto now = system_clock::now();
+    std::time_t secs = system_clock::to_time_t(now);
+    auto ms = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
+    std::tm tm{};
+    gmtime_r(&secs, &tm);
+    char buf[48];
+    std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
+    char out[64];
+    std::snprintf(out, sizeof out, "%s.%03d+00:00", buf, static_cast<int>(ms));
+    return out;
+}
+
+// Spring Boot's BasicErrorController body.
+inline void error_response(Response &r, Int status, const String &path) {
+    r = Response();
+    r.status = status;
+    JsonWriter w;
+    w.begin_object();
+    w.property("timestamp", timestamp());
+    w.property("status", status);
+    w.property("error", String(http::reason_phrase(status)));
+    w.property("path", path);
+    w.end_object();
+    r.has_body = true;
+    r.body = std::move(w.out);
+    r.content_type = "application/json";
+}
+
+inline bool match(const Route &route, const std::vector<String> &segs, std::vector<std::pair<String, String>> &vars) {
+    if (route.segments.size() != segs.size()) return false;
+    vars.clear();
+    for (std::size_t i = 0; i < segs.size(); i++) {
+        const String &p = route.segments[i];
+        if (!p.empty() && p[0] == '{') {
+            if (segs[i].empty()) return false;
+            vars.emplace_back(p.substr(1, p.size() - 2), http::detail::url_decode(segs[i], false));
+        } else if (p != http::detail::url_decode(segs[i], false)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool allows(const Route &r, const String &method) {
+    return !r.method || method == r.method || (method == "HEAD" && String(r.method) == "GET");
+}
+
+} // namespace detail
+
+// Spring's DispatcherServlet: picks the handler, runs it, and turns failures
+// into error responses.
+inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr<http::detail::RequestData> &req) {
+    Response resp;
+    std::vector<String> segs = split_path(req->path);
+    std::vector<std::pair<String, String>> vars, best_vars;
+    const Route *best = nullptr;
+    bool path_found = false;
+    std::vector<const Route *> on_path;
+    for (const Route &r : routes) {
+        if (!detail::match(r, segs, vars)) continue;
+        path_found = true;
+        on_path.push_back(&r);
+        if (!detail::allows(r, req->method)) continue;
+        // More specific first: fewer variables, then an explicit method.
+        if (!best || r.variables < best->variables || (r.variables == best->variables && r.method && !best->method)) {
+            best = &r;
+            best_vars = vars;
+        }
+    }
+    if (!best) {
+        if (!path_found) {
+            detail::resolver_log().warn("Resolved [NoHandlerFoundException: No endpoint {} {}.]", req->method, req->path);
+            detail::error_response(resp, 404, req->path);
+            return resp;
+        }
+        // Spring answers OPTIONS itself and lists the methods in Allow.
+        static const char *const order[] = {"GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"};
+        String allow;
+        for (const char *m : order) {
+            bool ok = String(m) == "OPTIONS";
+            for (const Route *r : on_path) ok = ok || detail::allows(*r, m);
+            if (ok) allow += (allow.empty() ? "" : ",") + String(m);
+        }
+        if (req->method == "OPTIONS") {
+            resp.headers.emplace_back("Allow", allow);
+            return resp;
+        }
+        detail::resolver_log().warn("Resolved [HttpRequestMethodNotSupportedException: Request method '{}' is not supported]",
+                                    req->method);
+        detail::error_response(resp, 405, req->path);
+        resp.headers.emplace_back("Allow", allow);
+        return resp;
+    }
+    Exchange x(req, best_vars, best->produces);
+    try {
+        best->invoke(x);
+        resp = std::move(x.response);
+    } catch (const BadRequest &e) {
+        detail::resolver_log().warn("Resolved [{}]", String(e.what()));
+        detail::error_response(resp, 400, req->path);
+    } catch (const std::exception &e) {
+        detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req->method, req->path);
+        detail::error_response(resp, 500, req->path);
+    }
+    return resp;
+}
+
+// ---- The HTTP/1.1 server --------------------------------------------------------
+
+class Server {
+public:
+    explicit Server(std::vector<Route> routes) : routes_(std::move(routes)) {}
+    ~Server() { stop(false); }
+    Server(const Server &) = delete;
+    Server &operator=(const Server &) = delete;
+
+    // Binds and starts the server thread. Throws if the port is taken.
+    void start(const String &address, Int port) {
+        listen_fd_ = ::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        bool v6 = listen_fd_ >= 0;
+        if (!v6) listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+        if (listen_fd_ < 0) throw fail("Could not create a socket: " + String(std::strerror(errno)));
+        int one = 1, zero = 0;
+        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        sockaddr_storage ss{};
+        socklen_t len;
+        if (v6) {
+            ::setsockopt(listen_fd_, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+            auto *a = reinterpret_cast<sockaddr_in6 *>(&ss);
+            a->sin6_family = AF_INET6;
+            a->sin6_port = htons(static_cast<std::uint16_t>(port));
+            a->sin6_addr = in6addr_any;
+            if (!address.empty() && address != "0.0.0.0" && address != "::") {
+                in_addr a4{};
+                if (::inet_pton(AF_INET6, address.c_str(), &a->sin6_addr) != 1) {
+                    if (::inet_pton(AF_INET, address.c_str(), &a4) != 1) {
+                        ::close(listen_fd_);
+                        throw fail("Invalid server.address '" + address + "'");
+                    }
+                    // ::ffff:a.b.c.d
+                    std::memset(&a->sin6_addr, 0, sizeof a->sin6_addr);
+                    a->sin6_addr.s6_addr[10] = 0xff;
+                    a->sin6_addr.s6_addr[11] = 0xff;
+                    std::memcpy(&a->sin6_addr.s6_addr[12], &a4, 4);
+                }
+            }
+            len = sizeof(sockaddr_in6);
+        } else {
+            auto *a = reinterpret_cast<sockaddr_in *>(&ss);
+            a->sin_family = AF_INET;
+            a->sin_port = htons(static_cast<std::uint16_t>(port));
+            a->sin_addr.s_addr = htonl(INADDR_ANY);
+            if (!address.empty() && address != "0.0.0.0" && ::inet_pton(AF_INET, address.c_str(), &a->sin_addr) != 1) {
+                ::close(listen_fd_);
+                throw fail("Invalid server.address '" + address + "'");
+            }
+            len = sizeof(sockaddr_in);
+        }
+        if (::bind(listen_fd_, reinterpret_cast<sockaddr *>(&ss), len) != 0) {
+            int err = errno;
+            ::close(listen_fd_);
+            listen_fd_ = -1;
+            if (err == EADDRINUSE) {
+                throw Panic("PortInUseException: Web server failed to start. Port " + rt::str(port) +
+                            " was already in use.");
+            }
+            throw fail("Could not bind to port " + rt::str(port) + ": " + std::strerror(err));
+        }
+        if (::listen(listen_fd_, 128) != 0) {
+            int err = errno;
+            ::close(listen_fd_);
+            throw fail(String("Could not listen: ") + std::strerror(err));
+        }
+        len = sizeof ss;
+        ::getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&ss), &len);
+        port_ = ss.ss_family == AF_INET6 ? ntohs(reinterpret_cast<sockaddr_in6 *>(&ss)->sin6_port)
+                                         : ntohs(reinterpret_cast<sockaddr_in *>(&ss)->sin_port);
+        if (::pipe2(wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
+            ::close(listen_fd_);
+            throw fail(String("Could not create a pipe: ") + std::strerror(errno));
+        }
+        ::fcntl(listen_fd_, F_SETFL, O_NONBLOCK);
+        thread_ = std::thread([this] { loop(); });
+    }
+
+    Int port() const { return port_; }
+
+    // Graceful: the request being handled completes, then the server stops.
+    void stop(bool log = true) {
+        if (!thread_.joinable()) return;
+        static const Logger shutdown_log("coil.web.server.GracefulShutdown");
+        if (log) shutdown_log.info("Commencing graceful shutdown. Waiting for active requests to complete");
+        stopping_ = true;
+        char c = 1;
+        [[maybe_unused]] auto n = ::write(wake_[1], &c, 1);
+        if (std::this_thread::get_id() == thread_.get_id()) {
+            thread_.detach(); // stopped from a handler: the loop ends after it
+        } else {
+            thread_.join();
+        }
+        if (log) shutdown_log.info("Graceful shutdown complete");
+    }
+
+private:
+    static Panic fail(const String &msg) { return Panic("WebServerException: " + msg); }
+
+    struct Conn {
+        int fd;
+        String in;
+        String remote;
+        bool sent_continue = false;
+        std::chrono::steady_clock::time_point last;
+    };
+
+    static constexpr std::size_t max_header = 8 * 1024;
+    static constexpr std::size_t max_body = 2 * 1024 * 1024;
+    static constexpr int keep_alive_seconds = 60;
+
+    void loop() {
+        std::vector<Conn> conns;
+        while (!stopping_) {
+            std::vector<pollfd> fds;
+            fds.push_back({wake_[0], POLLIN, 0});
+            fds.push_back({listen_fd_, POLLIN, 0});
+            for (const Conn &c : conns) fds.push_back({c.fd, POLLIN, 0});
+            int n = ::poll(fds.data(), fds.size(), 1000);
+            if (stopping_) break;
+            if (n < 0) continue;
+            if (fds[1].revents & POLLIN) accept_all(conns);
+            auto now = std::chrono::steady_clock::now();
+            for (std::size_t i = 0; i < conns.size() && !stopping_; i++) {
+                Conn &c = conns[i];
+                bool open = true;
+                if (i + 2 < fds.size() && fds[i + 2].fd == c.fd && (fds[i + 2].revents & (POLLIN | POLLHUP | POLLERR))) {
+                    bool eof = false;
+                    open = read_some(c, eof) && serve(c) && !eof;
+                } else if (now - c.last > std::chrono::seconds(keep_alive_seconds)) {
+                    open = false;
+                }
+                if (!open) {
+                    ::close(c.fd);
+                    conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
+                    i--;
+                }
+            }
+        }
+        for (Conn &c : conns) ::close(c.fd);
+        ::close(listen_fd_);
+        ::close(wake_[0]);
+        ::close(wake_[1]);
+    }
+
+    void accept_all(std::vector<Conn> &conns) {
+        for (;;) {
+            sockaddr_storage ss{};
+            socklen_t len = sizeof ss;
+            int fd = ::accept4(listen_fd_, reinterpret_cast<sockaddr *>(&ss), &len, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd < 0) return;
+            char host[INET6_ADDRSTRLEN] = "";
+            if (ss.ss_family == AF_INET6) {
+                auto *a = reinterpret_cast<sockaddr_in6 *>(&ss);
+                if (IN6_IS_ADDR_V4MAPPED(&a->sin6_addr)) {
+                    ::inet_ntop(AF_INET, &a->sin6_addr.s6_addr[12], host, sizeof host);
+                } else {
+                    ::inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof host);
+                }
+            } else {
+                ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(&ss)->sin_addr, host, sizeof host);
+            }
+            conns.push_back(Conn{fd, String(), host, false, std::chrono::steady_clock::now()});
+        }
+    }
+
+    // False on a read error; `eof` when the peer has closed its side.
+    static bool read_some(Conn &c, bool &eof) {
+        char buf[16384];
+        for (;;) {
+            ssize_t n = ::recv(c.fd, buf, sizeof buf, 0);
+            if (n > 0) {
+                c.in.append(buf, static_cast<std::size_t>(n));
+                c.last = std::chrono::steady_clock::now();
+                if (c.in.size() > max_header + max_body + 64 * 1024) return true; // serve() rejects it
+                continue;
+            }
+            if (n == 0) {
+                eof = true;
+                return true;
+            }
+            return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+        }
+    }
+
+    static bool send_all(int fd, const String &data) {
+        std::size_t off = 0;
+        while (off < data.size()) {
+            ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+            if (n > 0) {
+                off += static_cast<std::size_t>(n);
+            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+                pollfd p{fd, POLLOUT, 0};
+                if (::poll(&p, 1, 10000) <= 0) return false;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Handles every complete request in c.in. False: close the connection.
+    bool serve(Conn &c) {
+        while (!c.in.empty()) {
+            std::size_t end = c.in.find("\r\n\r\n");
+            if (end == String::npos) {
+                if (c.in.size() > max_header) return reject(c, 400);
+                return true;
+            }
+            if (end > max_header) return reject(c, 400);
+            auto req = std::make_shared<http::detail::RequestData>();
+            req->remote = c.remote;
+            req->number = ++requests_;
+            if (!parse_head(c.in.substr(0, end), *req)) return reject(c, 400);
+            std::size_t pos = end + 4;
+            const String *te = req->header("Transfer-Encoding");
+            const String *cl = req->header("Content-Length");
+            if (te && !http::detail::iequals(boot::detail::trim(*te), "chunked")) return reject(c, 501);
+            if (te) {
+                int r = dechunk(c.in, pos, req->body);
+                if (r < 0) return reject(c, r == -2 ? 413 : 400);
+                if (r == 0) return expect_more(c, *req);
+            } else if (cl) {
+                String t = boot::detail::trim(*cl);
+                if (t.empty() || t.find_first_not_of("0123456789") != String::npos || t.size() > 12) return reject(c, 400);
+                std::size_t n = static_cast<std::size_t>(std::stoull(t));
+                if (n > max_body) return reject(c, 413);
+                if (c.in.size() - pos < n) return expect_more(c, *req);
+                req->body = c.in.substr(pos, n);
+                pos += n;
+            }
+            c.in.erase(0, pos);
+            c.sent_continue = false;
+            const String *ctype = req->header("Content-Type");
+            if (ctype && boot::detail::lower(*ctype).find("application/x-www-form-urlencoded") == 0) {
+                req->add_params(req->body);
+            }
+            bool close = req->version == "HTTP/1.0";
+            if (const String *conn = req->header("Connection")) {
+                String v = boot::detail::lower(*conn);
+                if (v.find("close") != String::npos) close = true;
+                if (v.find("keep-alive") != String::npos) close = false;
+            }
+            Response resp = dispatch(routes_, req);
+            if (!send_all(c.fd, render(resp, req->method == "HEAD", close))) return false;
+            if (close) return false;
+        }
+        return true;
+    }
+
+    bool expect_more(Conn &c, const http::detail::RequestData &req) {
+        const String *expect = req.header("Expect");
+        if (expect && !c.sent_continue && http::detail::iequals(boot::detail::trim(*expect), "100-continue")) {
+            c.sent_continue = true;
+            return send_all(c.fd, "HTTP/1.1 100 Continue\r\n\r\n");
+        }
+        return true;
+    }
+
+    bool reject(Conn &c, Int status) {
+        Response r;
+        r.status = status;
+        send_all(c.fd, render(r, false, true));
+        return false;
+    }
+
+    static bool parse_head(const String &head, http::detail::RequestData &req) {
+        std::size_t eol = head.find("\r\n");
+        String line = head.substr(0, eol);
+        std::size_t s1 = line.find(' '), s2 = line.rfind(' ');
+        if (s1 == String::npos || s2 == s1) return false;
+        req.method = line.substr(0, s1);
+        String target = line.substr(s1 + 1, s2 - s1 - 1);
+        req.version = line.substr(s2 + 1);
+        if (req.method.empty() || req.version.compare(0, 5, "HTTP/") != 0) return false;
+        for (char ch : req.method) {
+            if (ch < 'A' || ch > 'Z') return false;
+        }
+        if (target.compare(0, 7, "http://") == 0) { // absolute-form
+            std::size_t slash = target.find('/', 7);
+            target = slash == String::npos ? "/" : target.substr(slash);
+        }
+        if (target.empty() || target[0] != '/') return false;
+        std::size_t q = target.find('?');
+        req.path = target.substr(0, q);
+        if (q != String::npos) {
+            req.has_query = true;
+            req.query = target.substr(q + 1);
+            req.add_params(req.query);
+        }
+        std::size_t pos = eol == String::npos ? head.size() : eol + 2;
+        while (pos < head.size()) {
+            std::size_t e = head.find("\r\n", pos);
+            if (e == String::npos) e = head.size();
+            String h = head.substr(pos, e - pos);
+            std::size_t colon = h.find(':');
+            if (colon == String::npos || colon == 0) return false;
+            req.headers.emplace_back(h.substr(0, colon), boot::detail::trim(h.substr(colon + 1)));
+            pos = e + 2;
+        }
+        return true;
+    }
+
+    // Decodes a chunked body starting at `pos`. 1: complete (pos moves past
+    // it), 0: incomplete, -1: malformed, -2: too large.
+    static int dechunk(const String &in, std::size_t &pos, String &body) {
+        std::size_t p = pos;
+        String out;
+        for (;;) {
+            std::size_t eol = in.find("\r\n", p);
+            if (eol == String::npos) return 0;
+            String size_text = in.substr(p, eol - p);
+            std::size_t semi = size_text.find(';');
+            size_text = boot::detail::trim(size_text.substr(0, semi));
+            if (size_text.empty() || size_text.size() > 8 || size_text.find_first_not_of("0123456789abcdefABCDEF") != String::npos) {
+                return -1;
+            }
+            std::size_t n = std::stoul(size_text, nullptr, 16);
+            p = eol + 2;
+            if (n == 0) {
+                // trailers, up to an empty line
+                for (;;) {
+                    std::size_t e = in.find("\r\n", p);
+                    if (e == String::npos) return 0;
+                    bool empty = e == p;
+                    p = e + 2;
+                    if (empty) break;
+                }
+                body = std::move(out);
+                pos = p;
+                return 1;
+            }
+            if (out.size() + n > max_body) return -2;
+            if (in.size() < p + n + 2) return 0;
+            out.append(in, p, n);
+            if (in.compare(p + n, 2, "\r\n") != 0) return -1;
+            p += n + 2;
+        }
+    }
+
+    static String http_date() {
+        std::time_t now = std::time(nullptr);
+        std::tm tm{};
+        gmtime_r(&now, &tm);
+        static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "%s, %02d %s %04d %02d:%02d:%02d GMT", days[tm.tm_wday], tm.tm_mday,
+                      months[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
+        return buf;
+    }
+
+    static String render(const Response &r, bool head, bool close) {
+        String out = "HTTP/1.1 " + rt::str(r.status) + " " + http::reason_phrase(r.status) + "\r\n";
+        for (const auto &h : r.headers) out += h.first + ": " + h.second + "\r\n";
+        bool no_body = r.status == 204 || r.status == 304 || (r.status >= 100 && r.status < 200);
+        if (r.has_body && !no_body) out += "Content-Type: " + r.content_type + "\r\n";
+        if (!no_body) out += "Content-Length: " + rt::str(Int(r.has_body ? r.body.size() : 0)) + "\r\n";
+        out += "Date: " + http_date() + "\r\n";
+        if (close) {
+            out += "Connection: close\r\n";
+        } else {
+            out += "Keep-Alive: timeout=" + rt::str(Int(keep_alive_seconds)) + "\r\nConnection: keep-alive\r\n";
+        }
+        out += "\r\n";
+        if (r.has_body && !head && !no_body) out += r.body;
+        return out;
+    }
+
+    std::vector<Route> routes_;
+    int listen_fd_ = -1;
+    int wake_[2] = {-1, -1};
+    Int port_ = 0;
+    std::atomic<bool> stopping_{false};
+    std::thread thread_;
+    std::uint64_t requests_ = 0;
+};
+
+} // namespace web
+} // namespace coil

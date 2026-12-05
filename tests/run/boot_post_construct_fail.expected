@@ -1,0 +1,5 @@
+ INFO t.Main : Starting Main with PID <pid>
+ERROR coil.boot.CoilApplication : Application run failed
+--- stderr
+Exception in main: BeanCreationException: Error creating bean with name 'main': Invocation of init method 'start' failed; ArithmeticException: / by zero
+--- exit 1

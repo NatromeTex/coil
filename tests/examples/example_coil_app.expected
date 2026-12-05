@@ -1,0 +1,44 @@
+
+   ______      _ __
+  / ____/___  (_) /
+ / /   / __ \/ / /
+/ /___/ /_/ / / /
+\____/\____/_/_/
+ :: Coil ::                (v0.1.0)
+
+ INFO main.CoilExampleService : Starting CoilExampleService v0.1.0 with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO main.CoilExampleService : Started CoilExampleService in <t> seconds (process running for <t>)
+ INFO main.CoilExampleService : ---CoilExampleService initialised---
+ INFO main.controller.HealthController : Shallow health check successful
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /health/nope.]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpRequestMethodNotSupportedException: Request method 'POST' is not supported]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /health/shallowCheck
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+
+### GET /health/nope
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/health/nope"}
+
+### POST /health/shallowCheck
+HTTP/1.1 405 Method Not Allowed
+Allow: GET,HEAD,OPTIONS
+Content-Type: application/json
+Content-Length: 117
+Connection: close
+
+{"timestamp":"<t>","status":405,"error":"Method Not Allowed","path":"/health/shallowCheck"}
+
+--- stderr
+--- exit 143

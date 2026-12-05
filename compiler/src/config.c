@@ -5,7 +5,9 @@
 
 #include "coil/source.h"
 
-typedef enum { VAL_STRING, VAL_INT, VAL_BOOL, VAL_ARRAY } ValueKind;
+typedef enum { VAL_STRING, VAL_INT, VAL_FLOAT, VAL_BOOL, VAL_ARRAY } ValueKind;
+
+typedef Vec(char *) StrVec;
 
 typedef struct {
     const SourceFile *src;
@@ -15,8 +17,11 @@ typedef struct {
     bool ok;
     StrView section;
     /* keys seen so far, "section.key", for duplicate detection */
-    Vec(char *) seen;
+    StrVec seen;
+    Vec(ConfigProp) props;
 } Loader;
+
+static const StrView none = {"", 0};
 
 static void err(Loader *l, size_t offset, size_t length, const char *msg, StrView arg) {
     diag_at(l->diag, DIAG_ERROR, l->src, offset, length, "%s" SV_FMT "%s", msg, SV_ARG(arg),
@@ -36,31 +41,138 @@ static void skip_ws(const char *s, size_t *i, size_t end) {
 static void expect_line_end(Loader *l, size_t i, size_t end) {
     const char *s = l->src->text;
     skip_ws(s, &i, end);
-    if (i < end && s[i] != '#') {
-        StrView none = {"", 0};
-        err(l, i, end - i, "unexpected text after value", none);
-    }
+    if (i < end && s[i] != '#') err(l, i, end - i, "unexpected text after value", none);
 }
 
-static void store(Loader *l, StrView key, size_t key_off, ValueKind kind, const char *value,
-                  size_t value_off, size_t value_len) {
-    /* Full key for duplicate detection and lookup. */
-    char full[256];
-    snprintf(full, sizeof full, SV_FMT "%s" SV_FMT, SV_ARG(l->section), l->section.len ? "." : "",
-             SV_ARG(key));
+static void add_prop(Loader *l, const char *key, const char *value) {
+    ConfigProp p = {arena_strdup(l->arena, key), arena_strdup(l->arena, value)};
+    vec_push(&l->props, p);
+}
+
+/* A quoted string at s[*i] (the quote). Basic strings ("...") take the
+ * escapes \" \\ \n \t; literal strings ('...') take none. On success the
+ * decoded text is in `out` and *i is past the closing quote. */
+static bool scan_string(Loader *l, size_t *i, size_t end, StrBuf *out) {
+    const char *s = l->src->text;
+    size_t start = *i;
+    char q = s[*i];
+    if (*i + 2 < end && s[*i + 1] == q && s[*i + 2] == q) {
+        err(l, *i, 3, "multi-line strings are not supported", none);
+        return false;
+    }
+    size_t p = *i + 1;
+    while (p < end && s[p] != q) {
+        char c = s[p];
+        if (q == '"' && c == '\\') {
+            char e = p + 1 < end ? s[p + 1] : '\0';
+            const char *rep = e == '"' ? "\"" : e == '\\' ? "\\" : e == 'n' ? "\n" : e == 't' ? "\t" : NULL;
+            if (!rep) {
+                err(l, p, 2, "unsupported escape in string", none);
+                return false;
+            }
+            sb_append(out, rep);
+            p += 2;
+            continue;
+        }
+        sb_append_n(out, &c, 1);
+        p++;
+    }
+    if (p >= end) {
+        err(l, start, 1, "unterminated string", none);
+        return false;
+    }
+    *i = p + 1;
+    if (!out->data) sb_append(out, "");
+    return true;
+}
+
+/* A bare scalar (integer, float or boolean) at s[*i], ending at whitespace,
+ * '#', or (inside an array) ',' or ']'. */
+static bool scan_bare(Loader *l, size_t *i, size_t end, bool in_array, ValueKind *kind, StrBuf *out) {
+    const char *s = l->src->text;
+    size_t start = *i, p = *i;
+    while (p < end && s[p] != ' ' && s[p] != '\t' && s[p] != '#' && !(in_array && (s[p] == ',' || s[p] == ']'))) {
+        p++;
+    }
+    StrView raw = {s + start, p - start};
+    if (raw.len == 0) {
+        err(l, start, 1, "expected a value", none);
+        return false;
+    }
+    if (sv_eq_cstr(raw, "true") || sv_eq_cstr(raw, "false")) {
+        *kind = VAL_BOOL;
+        sb_append_sv(out, raw);
+        *i = p;
+        return true;
+    }
+    /* [+-] digits [. digits] [e [+-] digits], with '_' between digits. */
+    size_t j = (raw.ptr[0] == '+' || raw.ptr[0] == '-') ? 1 : 0;
+    bool any = false, frac = false, exp = false, valid = true;
+    for (; j < raw.len && valid; j++) {
+        char c = raw.ptr[j];
+        if (isdigit((unsigned char)c)) {
+            any = true;
+        } else if (c == '_' && any && j + 1 < raw.len && isdigit((unsigned char)raw.ptr[j + 1])) {
+            continue;
+        } else if (c == '.' && any && !frac && !exp && j + 1 < raw.len && isdigit((unsigned char)raw.ptr[j + 1])) {
+            frac = true;
+        } else if ((c == 'e' || c == 'E') && any && !exp) {
+            exp = true;
+            if (j + 1 < raw.len && (raw.ptr[j + 1] == '+' || raw.ptr[j + 1] == '-')) j++;
+            valid = j + 1 < raw.len;
+        } else {
+            valid = false;
+        }
+    }
+    if (!any || !valid) {
+        err(l, start, raw.len, "unsupported value '", raw);
+        return false;
+    }
+    *kind = frac || exp ? VAL_FLOAT : VAL_INT;
+    for (size_t k = 0; k < raw.len; k++) {
+        if (raw.ptr[k] != '_' && raw.ptr[k] != '+') sb_append_n(out, &raw.ptr[k], 1);
+    }
+    *i = p;
+    return true;
+}
+
+/* Records key `full` with its value. Compiler keys (root name/version and
+ * [compiler]) are validated; everything else is an application property. */
+static void store(Loader *l, const char *full, size_t key_off, size_t key_len, ValueKind kind, const char *value,
+                  const StrVec *elems, size_t value_off, size_t value_len) {
     for (size_t i = 0; i < l->seen.len; i++) {
         if (strcmp(l->seen.items[i], full) == 0) {
-            diag_at(l->diag, DIAG_ERROR, l->src, key_off, key.len, "duplicate key '%s'", full);
+            diag_at(l->diag, DIAG_ERROR, l->src, key_off, key_len, "duplicate key '%s'", full);
             l->ok = false;
             return;
         }
     }
     vec_push(&l->seen, arena_strdup(l->arena, full));
 
-    /* Other sections ([server], [database], ...) are application settings,
-     * not the compiler's business. */
-    bool compiler_owned = l->section.len == 0 || sv_eq_cstr(l->section, "compiler");
-    if (!compiler_owned) return;
+    bool root = strchr(full, '.') == NULL;
+    bool compiler_owned = root || strncmp(full, "compiler.", 9) == 0;
+    if (!compiler_owned) {
+        /* Application settings ([server], [database], ...) become properties. */
+        if (kind != VAL_ARRAY) {
+            add_prop(l, full, value);
+            return;
+        }
+        StrBuf joined = {0}, k = {0};
+        sb_append(&joined, "");
+        for (size_t i = 0; i < elems->len; i++) {
+            if (i) sb_append(&joined, ",");
+            sb_append(&joined, elems->items[i]);
+        }
+        add_prop(l, full, joined.data);
+        for (size_t i = 0; i < elems->len; i++) {
+            k.len = 0;
+            sb_printf(&k, "%s[%zu]", full, i);
+            add_prop(l, k.data, elems->items[i]);
+        }
+        sb_free(&joined);
+        sb_free(&k);
+        return;
+    }
 
     const char **slot = NULL;
     bool is_std = false;
@@ -69,7 +181,7 @@ static void store(Loader *l, StrView key, size_t key_off, ValueKind kind, const 
     else if (strcmp(full, "compiler.std") == 0) slot = &l->cfg->cxx_std, is_std = true;
 
     if (!slot) {
-        diag_at(l->diag, DIAG_WARNING, l->src, key_off, key.len, "unknown key '%s' (ignored)", full);
+        diag_at(l->diag, DIAG_WARNING, l->src, key_off, key_len, "unknown key '%s' (ignored)", full);
         return;
     }
     if (kind != VAL_STRING) {
@@ -105,105 +217,141 @@ static void store(Loader *l, StrView key, size_t key_off, ValueKind kind, const 
             return;
         }
     }
-    *slot = value;
+    *slot = arena_strdup(l->arena, value);
+}
+
+/* A single-line array of scalars at s[*i] ('['). */
+static bool scan_array(Loader *l, size_t *i, size_t end, StrVec *elems) {
+    const char *s = l->src->text;
+    size_t start = *i;
+    /* Find the closing bracket first, for the "unterminated" message. */
+    char in_str = 0;
+    int depth = 0;
+    size_t close = start;
+    for (; close < end; close++) {
+        char c = s[close];
+        if (in_str) {
+            if (c == '\\' && in_str == '"') close++;
+            else if (c == in_str) in_str = 0;
+        } else if (c == '"' || c == '\'') {
+            in_str = c;
+        } else if (c == '[') {
+            depth++;
+        } else if (c == ']' && --depth == 0) {
+            break;
+        }
+    }
+    if (close >= end) {
+        err(l, start, 1, "unterminated array (multi-line arrays are not supported)", none);
+        return false;
+    }
+    size_t p = start + 1;
+    for (;;) {
+        skip_ws(s, &p, close);
+        if (p >= close) break;
+        StrBuf v = {0};
+        bool ok;
+        if (s[p] == '"' || s[p] == '\'') {
+            ok = scan_string(l, &p, close, &v);
+        } else if (s[p] == '[') {
+            err(l, p, 1, "nested arrays are not supported", none);
+            ok = false;
+        } else if (s[p] == '{') {
+            err(l, p, 1, "inline tables are not supported", none);
+            ok = false;
+        } else {
+            ValueKind k;
+            ok = scan_bare(l, &p, close, true, &k, &v);
+        }
+        if (!ok) {
+            sb_free(&v);
+            return false;
+        }
+        vec_push(elems, arena_strdup(l->arena, v.data));
+        sb_free(&v);
+        skip_ws(s, &p, close);
+        if (p < close && s[p] == ',') {
+            p++;
+            continue;
+        }
+        if (p < close) {
+            err(l, p, 1, "expected ',' or ']' in array", none);
+            return false;
+        }
+    }
+    *i = close + 1;
+    return true;
 }
 
 /* Parses the value starting at s[i]; reports errors itself. */
-static void parse_value(Loader *l, StrView key, size_t key_off, size_t i, size_t end) {
+static void parse_value(Loader *l, const char *full, size_t key_off, size_t key_len, size_t i, size_t end) {
     const char *s = l->src->text;
-    StrView none = {"", 0};
     if (i >= end || s[i] == '#') {
         err(l, i, 1, "expected a value", none);
         return;
     }
     size_t start = i;
-    char q = s[i];
-    if (q == '"' || q == '\'') {
-        if (i + 2 < end && s[i + 1] == q && s[i + 2] == q) {
-            err(l, i, 3, "multi-line strings are not supported", none);
-            return;
-        }
-        StrBuf buf = {0};
-        i++;
-        while (i < end && s[i] != q) {
-            char c = s[i];
-            if (q == '"' && c == '\\') {
-                char e = i + 1 < end ? s[i + 1] : '\0';
-                const char *rep = e == '"' ? "\"" : e == '\\' ? "\\" : e == 'n' ? "\n" : e == 't' ? "\t" : NULL;
-                if (!rep) {
-                    err(l, i, 2, "unsupported escape in string", none);
-                    sb_free(&buf);
-                    return;
-                }
-                sb_append(&buf, rep);
-                i += 2;
-                continue;
-            }
-            sb_append_n(&buf, &c, 1);
-            i++;
-        }
-        if (i >= end) {
-            err(l, start, 1, "unterminated string", none);
-            sb_free(&buf);
-            return;
-        }
-        i++;
-        char *value = arena_strdup(l->arena, buf.data ? buf.data : "");
-        sb_free(&buf);
-        expect_line_end(l, i, end);
-        store(l, key, key_off, VAL_STRING, value, start, i - start);
-        return;
-    }
-    if (q == '[') {
-        /* Single-line array of scalars: kept only for validation. */
-        char in_str = 0;
-        int depth = 0;
-        for (; i < end; i++) {
-            char c = s[i];
-            if (in_str) {
-                if (c == '\\' && in_str == '"') i++;
-                else if (c == in_str) in_str = 0;
-            } else if (c == '"' || c == '\'') {
-                in_str = c;
-            } else if (c == '[') {
-                depth++;
-            } else if (c == ']' && --depth == 0) {
-                break;
-            }
-        }
-        if (i >= end) {
-            err(l, start, 1, "unterminated array (multi-line arrays are not supported)", none);
-            return;
-        }
-        i++;
-        expect_line_end(l, i, end);
-        store(l, key, key_off, VAL_ARRAY, NULL, start, i - start);
-        return;
-    }
-    while (i < end && s[i] != ' ' && s[i] != '\t' && s[i] != '#') i++;
-    StrView raw = {s + start, i - start};
-    ValueKind kind;
-    if (sv_eq_cstr(raw, "true") || sv_eq_cstr(raw, "false")) {
-        kind = VAL_BOOL;
+    StrBuf v = {0};
+    StrVec elems = {0};
+    ValueKind kind = VAL_STRING;
+    bool ok;
+    if (s[i] == '"' || s[i] == '\'') {
+        ok = scan_string(l, &i, end, &v);
+    } else if (s[i] == '[') {
+        kind = VAL_ARRAY;
+        ok = scan_array(l, &i, end, &elems);
+    } else if (s[i] == '{') {
+        err(l, i, 1, "inline tables are not supported", none);
+        ok = false;
     } else {
-        size_t j = (raw.ptr[0] == '+' || raw.ptr[0] == '-') ? 1 : 0;
-        bool digits = j < raw.len;
-        for (; j < raw.len; j++) {
-            if (!isdigit((unsigned char)raw.ptr[j]) && raw.ptr[j] != '_') digits = false;
-        }
-        if (!digits) {
-            err(l, start, raw.len, "unsupported value '", raw);
-            return;
-        }
-        kind = VAL_INT;
+        ok = scan_bare(l, &i, end, false, &kind, &v);
     }
-    expect_line_end(l, i, end);
-    store(l, key, key_off, kind, arena_strndup(l->arena, raw.ptr, raw.len), start, raw.len);
+    if (ok) {
+        size_t before = l->diag->errors;
+        expect_line_end(l, i, end);
+        if (l->diag->errors == before) {
+            store(l, full, key_off, key_len, kind, v.data ? v.data : "", &elems, start, i - start);
+        }
+    }
+    sb_free(&v);
+    vec_free(&elems);
+}
+
+/* A key: bare words or quoted strings joined by '.', appended to `out`.
+ * Returns false (reported) if there is none. */
+static bool scan_key(Loader *l, size_t *i, size_t end, StrBuf *out) {
+    const char *s = l->src->text;
+    for (;;) {
+        skip_ws(s, i, end);
+        if (*i < end && (s[*i] == '"' || s[*i] == '\'')) {
+            StrBuf q = {0};
+            if (!scan_string(l, i, end, &q)) {
+                sb_free(&q);
+                return false;
+            }
+            sb_append(out, q.data);
+            sb_free(&q);
+        } else {
+            size_t start = *i;
+            while (*i < end && is_bare_key_char(s[*i])) (*i)++;
+            if (*i == start) {
+                err(l, *i, 1, "expected a key", none);
+                return false;
+            }
+            sb_append_n(out, s + start, *i - start);
+        }
+        skip_ws(s, i, end);
+        if (*i < end && s[*i] == '.') {
+            sb_append(out, ".");
+            (*i)++;
+            continue;
+        }
+        return true;
+    }
 }
 
 static void parse_line(Loader *l, size_t i, size_t end) {
     const char *s = l->src->text;
-    StrView none = {"", 0};
     skip_ws(s, &i, end);
     if (i >= end || s[i] == '#') return;
 
@@ -225,20 +373,25 @@ static void parse_line(Loader *l, size_t i, size_t end) {
     }
 
     size_t key_start = i;
-    while (i < end && is_bare_key_char(s[i])) i++;
-    StrView key = {s + key_start, i - key_start};
-    if (key.len == 0) {
-        err(l, i, 1, "expected a key", none);
+    StrBuf full = {0};
+    sb_append_sv(&full, l->section);
+    if (l->section.len) sb_append(&full, ".");
+    if (!scan_key(l, &i, end, &full)) {
+        sb_free(&full);
         return;
     }
-    skip_ws(s, &i, end);
+    size_t key_len = i - key_start;
+    while (key_len && (s[key_start + key_len - 1] == ' ' || s[key_start + key_len - 1] == '\t')) key_len--;
     if (i >= end || s[i] != '=') {
+        StrView key = {s + key_start, key_len};
         err(l, i < end ? i : end, 1, "expected '=' after key '", key);
+        sb_free(&full);
         return;
     }
     i++;
     skip_ws(s, &i, end);
-    parse_value(l, key, key_start, i, end);
+    parse_value(l, full.data, key_start, key_len, i, end);
+    sb_free(&full);
 }
 
 bool config_load(const char *path, Arena *arena, Diag *diag, AppConfig *out) {
@@ -260,7 +413,10 @@ bool config_load(const char *path, Arena *arena, Diag *diag, AppConfig *out) {
         size_t start = (size_t)(text.ptr - src->text);
         parse_line(&l, start, start + text.len);
     }
+    out->props = arena_memdup(arena, l.props.items, l.props.len * sizeof *l.props.items);
+    out->prop_count = l.props.len;
     vec_free(&l.seen);
+    vec_free(&l.props);
     if (!out->cxx_std) out->cxx_std = "c++17";
     return l.ok;
 }

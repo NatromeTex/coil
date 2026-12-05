@@ -1,0 +1,16 @@
+tests/sema/errors/bad_toml_values/application.toml:4:11: error: nested arrays are not supported
+    4 | nested = [[1, 2], 3]
+      |           ^
+tests/sema/errors/bad_toml_values/application.toml:5:9: error: inline tables are not supported
+    5 | table = { a = 1 }
+      |         ^
+tests/sema/errors/bad_toml_values/application.toml:6:11: error: expected ',' or ']' in array
+    6 | list = [1 2]
+      |           ^
+tests/sema/errors/bad_toml_values/application.toml:7:9: error: unsupported value '1.'
+    7 | ratio = 1.
+      |         ^~
+tests/sema/errors/bad_toml_values/application.toml:9:1: error: duplicate key 'app.ok.dotted.quoted.key'
+    9 | ok.dotted."quoted.key" = 2
+      | ^~~~~~~~~~~~~~~~~~~~~~
+coil: 5 errors

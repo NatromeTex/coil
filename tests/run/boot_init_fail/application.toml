@@ -1,0 +1,5 @@
+name = "boot-init-fail"
+
+[coil.main]
+banner-mode = "log"
+log-startup-info = false

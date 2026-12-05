@@ -4,7 +4,7 @@ tests/sema/errors/unsupported/src/app/App.cl:8:5: error: annotation '@Logger' ca
 tests/sema/errors/unsupported/src/app/App.cl:11:21: error: cannot instantiate builtin type 'Int' with 'new'
    11 |         Int i = new Int();
       |                     ^~~
-tests/sema/errors/unsupported/src/app/App.cl:12:17: error: '.class' is not supported yet
+tests/sema/errors/unsupported/src/app/App.cl:12:17: error: cannot convert 'Class<app.App>' to 'Int'
    12 |         Int j = App.class;
       |                 ^~~~~~~~~
 tests/sema/errors/unsupported/src/app/App.cl:13:17: error: indexing is not supported yet

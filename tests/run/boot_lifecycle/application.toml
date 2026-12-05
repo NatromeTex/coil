@@ -1,0 +1,27 @@
+name = "lifecycle"
+version = "1.2.3"
+
+[compiler]
+std = "C++17"
+
+[coil.main]
+banner-mode = "off"
+
+[logging.level]
+root = "INFO"
+"t.Quiet" = "WARN"
+
+[server]
+port = 8080
+host = "0.0.0.0"
+url = "http://${server.host}:${server.port}/api"
+
+[app]
+mode = "from-toml"
+ratio = 0.75
+enabled = "yes"
+tags = ["a", " b ", 'c']
+ports = [8000, 8_001, 8000]
+initial = "Z"
+empty = ""
+nested.key = 'dotted'

@@ -450,6 +450,8 @@ public:
     Nullable<Int> size() { return static_cast<Int>(entries_.size()); }
     Nullable<Boolean> isEmpty() { return entries_.empty(); }
 
+    const std::vector<Entry> &coil_entries() const { return entries_; }
+
     Nullable<V> get(const Nullable<K> &k) {
         auto i = find(k);
         return i < 0 ? Nullable<V>() : entries_[static_cast<std::size_t>(i)].coil_value();

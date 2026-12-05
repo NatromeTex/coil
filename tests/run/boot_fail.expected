@@ -1,0 +1,9 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Main : first started
+ INFO t.Broken : Starting Broken with PID <pid>
+ERROR coil.boot.CoilApplication : Application run failed
+ WARN coil.boot.CoilApplication : Invocation of destroy method 'stop' failed on bean with name 'main': NullPointerException: 's' is null
+--- stderr
+Exception in main: BeanCreationException: Error creating bean with name 'broken': Injection of @Value field 'port' failed; Failed to convert value "not-a-number"; NumberFormatException: For input string: "not-a-number"
+--- exit 1

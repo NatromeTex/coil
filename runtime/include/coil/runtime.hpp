@@ -12,10 +12,14 @@
 #include <cstdlib>
 #include <ctime>
 #include <exception>
+#include <atomic>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 namespace coil {
 
@@ -69,8 +73,8 @@ public:
     }
 
 private:
-    static std::uint64_t &next_id() {
-        static std::uint64_t n = 0;
+    static std::atomic<std::uint64_t> &next_id() { // web servers create objects on their threads
+        static std::atomic<std::uint64_t> n{0};
         return n;
     }
     mutable std::uint64_t id_ = 0;
@@ -119,6 +123,29 @@ private:
     T v_{};
 };
 
+// ---- Shared (@Autowired) ----------------------------------------------------
+// An @Autowired field: a reference to the bean its application context owns.
+// Reading it gives that bean itself (its methods change the shared object);
+// copying it into a variable copies the bean, as every other read does. An
+// object that the container did not create has a null reference.
+
+template <class T>
+class Shared {
+public:
+    Shared() = default;
+    explicit Shared(std::shared_ptr<Nullable<T>> p) : p_(std::move(p)) {}
+
+    Nullable<T> &ref() const {
+        if (p_) return *p_;
+        thread_local Nullable<T> none;
+        none = null;
+        return none;
+    }
+
+private:
+    std::shared_ptr<Nullable<T>> p_;
+};
+
 namespace rt {
 
 // ---- Int arithmetic -------------------------------------------------------
@@ -146,6 +173,7 @@ inline Int irem(Int a, Int b) {
 // ---- String conversion (for String + x) ----------------------------------
 
 inline const String &str(const String &s) { return s; }
+inline String str(const char *s) { return s; } // runtime literals, not Boolean
 inline String str(Boolean b) { return b ? "true" : "false"; }
 
 inline String str(Int v) {
@@ -238,6 +266,13 @@ inline bool is_null(NullT) { return true; }
 template <class T> inline const T &value(const T &v) { return v; }
 template <class T> inline const T &value(const Nullable<T> &n) { return n.unchecked(); }
 
+// Library handles (Class, ApplicationContext, Environment) declare
+// `static constexpr bool coil_handle = true`: copies denote the same thing.
+template <class T, class = void>
+struct is_handle : std::false_type {};
+template <class T>
+struct is_handle<T, std::void_t<decltype(T::coil_handle)>> : std::true_type {};
+
 // null == null; null != anything else; otherwise compare values.
 template <class A, class B>
 inline bool eq(const A &a, const B &b) {
@@ -246,7 +281,9 @@ inline bool eq(const A &a, const B &b) {
     } else {
         if (is_null(a) || is_null(b)) return is_null(a) && is_null(b);
         using V = std::decay_t<decltype(value(a))>;
-        if constexpr (std::is_base_of_v<Object, V>) {
+        if constexpr (is_handle<V>::value) {
+            return value(a).coil_eq(value(b)); // Class, ApplicationContext: what they denote
+        } else if constexpr (std::is_base_of_v<Object, V>) {
             return value(a).identity() == value(b).identity(); // objects: identity
         } else {
             return value(a) == value(b);
@@ -286,6 +323,57 @@ inline String format(const F &fmt, const A &...args) {
 
 } // namespace rt
 
+// ---- Log levels -------------------------------------------------------------
+// TRACE < DEBUG < INFO < WARN < ERROR < OFF. Until an application starts every
+// level prints (Logback's default); CoilApplication.run applies
+// logging.level.root (default INFO) and logging.level.<prefix>.
+
+namespace rt {
+
+enum LogLevel { LOG_TRACE, LOG_DEBUG, LOG_INFO, LOG_WARN, LOG_ERROR, LOG_OFF };
+
+struct LogLevels {
+    int root = LOG_TRACE;
+    std::vector<std::pair<String, int>> prefixes; // logger-name prefix -> level
+};
+
+inline LogLevels &log_levels() {
+    static LogLevels l;
+    return l;
+}
+
+// Guards log_levels(): applications set them while servers log.
+inline std::mutex &log_levels_mutex() {
+    static std::mutex m;
+    return m;
+}
+
+inline void set_log_levels(LogLevels l) {
+    std::lock_guard<std::mutex> lk(log_levels_mutex());
+    log_levels() = std::move(l);
+}
+
+// The threshold for a logger: the longest matching prefix ("a.b" matches
+// "a.b" and "a.b.C"), else root.
+inline int log_threshold(const char *name) {
+    std::lock_guard<std::mutex> lk(log_levels_mutex());
+    const LogLevels &l = log_levels();
+    int level = l.root;
+    std::size_t best = 0;
+    std::size_t n = std::char_traits<char>::length(name);
+    for (const auto &p : l.prefixes) {
+        const String &k = p.first;
+        if (k.size() <= best || k.size() > n || k.compare(0, k.size(), name, k.size()) != 0) continue;
+        if (k.size() == n || name[k.size()] == '.') {
+            best = k.size();
+            level = p.second;
+        }
+    }
+    return level;
+}
+
+} // namespace rt
+
 // ---- Logger (@Logger) -----------------------------------------------------
 
 class Logger {
@@ -294,13 +382,23 @@ public:
 
     // log.info("{} of {} done", i, n). A null message prints "null".
     template <class F, class... A>
-    void debug(const F &fmt, const A &...args) const { write("DEBUG", rt::format(fmt, args...)); }
+    void debug(const F &fmt, const A &...args) const {
+        if (enabled(rt::LOG_DEBUG)) write("DEBUG", rt::format(fmt, args...));
+    }
     template <class F, class... A>
-    void info(const F &fmt, const A &...args) const { write("INFO", rt::format(fmt, args...)); }
+    void info(const F &fmt, const A &...args) const {
+        if (enabled(rt::LOG_INFO)) write("INFO", rt::format(fmt, args...));
+    }
     template <class F, class... A>
-    void warn(const F &fmt, const A &...args) const { write("WARN", rt::format(fmt, args...)); }
+    void warn(const F &fmt, const A &...args) const {
+        if (enabled(rt::LOG_WARN)) write("WARN", rt::format(fmt, args...));
+    }
     template <class F, class... A>
-    void error(const F &fmt, const A &...args) const { write("ERROR", rt::format(fmt, args...)); }
+    void error(const F &fmt, const A &...args) const {
+        if (enabled(rt::LOG_ERROR)) write("ERROR", rt::format(fmt, args...));
+    }
+
+    bool enabled(int level) const { return level >= rt::log_threshold(name_); }
 
 private:
     // 2026-12-05 14:03:07.123  INFO hello.Hello : message
@@ -346,25 +444,43 @@ extern "C" inline void on_signal(int sig) {
     std::_Exit(128 + sig);
 }
 
+// Set by coil.boot when an application starts: runs after main returns (or
+// throws) with main's exit code, and returns the process's exit code.
+using AfterMain = int (*)(int);
+inline AfterMain &after_main() {
+    static AfterMain hook = nullptr;
+    return hook;
+}
+
+inline void report_uncaught(const char *what) {
+    std::fflush(stdout);
+    std::fprintf(stderr, "Exception in main: %s\n", what);
+}
+
 // Runs the entry class's main. Installs signal handlers and turns uncaught
 // exceptions into exit code 1.
 template <class F>
 int run_main(F &&body) {
     std::signal(SIGINT, on_signal);
     std::signal(SIGTERM, on_signal);
+    int code = 1;
     try {
-        return body();
-    } catch (const Panic &e) {
-        std::fflush(stdout);
-        std::fprintf(stderr, "Exception in main: %s\n", e.what());
+        code = body();
     } catch (const std::exception &e) {
-        std::fflush(stdout);
-        std::fprintf(stderr, "Exception in main: %s\n", e.what());
+        report_uncaught(e.what());
     } catch (...) {
-        std::fflush(stdout);
-        std::fprintf(stderr, "Exception in main: unknown exception\n");
+        report_uncaught("unknown exception");
     }
-    return 1;
+    // coil.boot: close the applications (or wait for keep-alive ones).
+    if (after_main()) {
+        try {
+            code = after_main()(code);
+        } catch (const std::exception &e) {
+            report_uncaught(e.what());
+            code = 1;
+        }
+    }
+    return code;
 }
 
 } // namespace rt
@@ -374,3 +490,7 @@ int run_main(F &&body) {
 #include <coil/lang/builtins.hpp>
 #include <coil/util/helpers.hpp>
 #include <coil/util/time.hpp>
+#include <coil/lang/class.hpp>
+#include <coil/boot/convert.hpp>
+#include <coil/web/web.hpp>
+#include <coil/boot/boot.hpp>

@@ -1,0 +1,783 @@
+// coil.boot: CoilApplication, ApplicationContext, Environment (Spring Boot's
+// SpringApplication, ApplicationContext and Environment).
+// Included at the end of <coil/runtime.hpp>.
+//
+// CoilApplication.run(X.class, args) creates the beans of X's context (X and
+// the components it scans), injects their @Value and @Autowired fields, calls
+// their @PostConstruct methods, starts a web server if the context has
+// controllers, and returns without blocking. When main returns, open
+// applications are closed newest first (calling @PreDestroy), unless one has
+// coil.main.keep-alive or a running web server: then the process runs until
+// SIGINT/SIGTERM, which close every application and exit 128 + signal.
+//
+// Properties, highest precedence first: --key=value arguments given to run,
+// the environment (relaxed names: SERVER_PORT for server.port), and
+// application.toml (compiled in by coil, see app_info()). Values may hold
+// ${key}, ${key:default} and ${env.NAME} placeholders.
+#pragma once
+
+#include <coil/runtime.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <typeindex>
+#include <memory>
+#include <mutex>
+#include <thread>
+
+#include <pthread.h>
+#include <signal.h>
+#include <unistd.h>
+
+namespace coil {
+namespace boot {
+
+struct Property {
+    const char *key;
+    const char *value;
+};
+
+struct AppInfo {
+    const char *name;         // the project's name (coil.application.name)
+    const char *version;      // "" when application.toml has none
+    const char *coil_version; // for the banner
+    std::vector<Property> props;
+};
+
+// Defined by the generated code of a program with an @Application class.
+const AppInfo &app_info();
+
+class Context;
+
+namespace detail {
+
+// A bean definition of one context: created once, on first need.
+struct BeanDef {
+    String name, qualified;
+    std::type_index type;
+    std::function<std::shared_ptr<void>(Context &, BeanDef &)> create;
+    std::shared_ptr<void> instance; // a shared_ptr<Nullable<T>>
+    bool creating = false;
+};
+
+inline const std::chrono::steady_clock::time_point process_start = std::chrono::steady_clock::now();
+
+// Spring's SystemEnvironmentPropertySource: "server.port" is found as
+// server.port, server_port, SERVER.PORT or SERVER_PORT; "a.b[0]" as A_B_0.
+inline bool env_lookup(const String &key, String &out) {
+    String relaxed;
+    for (char c : key) {
+        if (c == '.' || c == '[') relaxed += '_';
+        else if (c != ']' && c != '-') relaxed += c;
+    }
+    const String names[4] = {key, relaxed, upper(key), upper(relaxed)};
+    for (const String &n : names) {
+        if (const char *v = std::getenv(n.c_str())) {
+            out = v;
+            return true;
+        }
+    }
+    return false;
+}
+
+// One application context.
+struct State {
+    const AppInfo *info = nullptr;
+    String qualified, simple, bean_name, id;
+    std::vector<std::pair<String, String>> args; // --key=value, in first-seen order
+    std::atomic<bool> active{false};
+    bool keep_alive = false;
+    bool holds_process = false; // counted in keep_alive_open: keep-alive or a web server
+    Int startup_date = 0;
+    std::uint64_t number = 0;
+    std::deque<BeanDef> beans;                     // in registration order
+    std::vector<std::function<void()>> destroys;   // in creation order
+    std::vector<web::Route> routes;
+    std::unique_ptr<web::Server> server;
+    std::vector<std::pair<String, String>> server_props; // local.server.port
+
+    // A raw value from the property sources.
+    bool source(const String &key, String &out) const {
+        for (const auto &a : server_props) {
+            if (a.first == key) {
+                out = a.second;
+                return true;
+            }
+        }
+        for (const auto &a : args) {
+            if (a.first == key) {
+                out = a.second;
+                return true;
+            }
+        }
+        if (env_lookup(key, out)) return true;
+        for (const Property &p : info->props) {
+            if (key == p.key) {
+                out = p.value;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // A placeholder's key: a property, else ${env.NAME} reads variable NAME.
+    bool lookup(const String &key, String &out) const {
+        if (source(key, out)) return true;
+        if (key.compare(0, 4, "env.") == 0 && key.size() > 4) {
+            if (const char *v = std::getenv(key.c_str() + 4)) {
+                out = v;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    // Spring's PropertyPlaceholderHelper. Strict: an unresolvable placeholder
+    // throws; otherwise it is kept as written.
+    String resolve(const String &text, bool strict, std::vector<String> &visiting) const {
+        String out;
+        std::size_t i = 0;
+        while (i < text.size()) {
+            std::size_t start = text.find("${", i);
+            if (start == String::npos) {
+                out.append(text, i, String::npos);
+                break;
+            }
+            out.append(text, i, start - i);
+            std::size_t depth = 1, j = start + 2;
+            for (; j < text.size(); j++) {
+                if (text.compare(j, 2, "${") == 0) {
+                    depth++;
+                    j++;
+                } else if (text[j] == '}' && --depth == 0) {
+                    break;
+                }
+            }
+            if (j >= text.size()) { // no closing brace: literal text
+                out.append(text, start, String::npos);
+                break;
+            }
+            String inner = resolve(text.substr(start + 2, j - start - 2), strict, visiting);
+            String key = inner, def;
+            std::size_t colon = inner.find(':');
+            bool has_def = colon != String::npos;
+            if (has_def) {
+                key = inner.substr(0, colon);
+                def = inner.substr(colon + 1);
+            }
+            if (std::find(visiting.begin(), visiting.end(), key) != visiting.end()) {
+                throw fail("IllegalArgumentException",
+                           "Circular placeholder reference '" + key + "' in property definitions");
+            }
+            String val;
+            if (lookup(key, val)) {
+                visiting.push_back(key);
+                out += resolve(val, strict, visiting);
+                visiting.pop_back();
+            } else if (has_def) {
+                out += def;
+            } else if (strict) {
+                throw fail("IllegalArgumentException",
+                           "Could not resolve placeholder '" + key + "' in value \"" + text + "\"");
+            } else {
+                out.append(text, start, j - start + 1);
+            }
+            i = j + 1;
+        }
+        return out;
+    }
+
+    Nullable<String> property(const String &key) const {
+        String v;
+        if (!lookup(key, v)) return null;
+        std::vector<String> visiting{key};
+        return resolve(v, true, visiting);
+    }
+
+    String property_or(const String &key, const String &def) const {
+        Nullable<String> v = property(key);
+        return v.is_null() ? def : v.unchecked();
+    }
+};
+
+// ---- Registry and shutdown ----------------------------------------------------
+
+struct Registry {
+    std::recursive_mutex lifecycle; // starting and closing applications
+    std::mutex wait_m;              // with cv: main waiting for keep-alive contexts
+    std::condition_variable cv;
+    std::vector<std::shared_ptr<State>> contexts; // in start order
+    std::atomic<int> keep_alive_open{0};
+    std::atomic<int> signal{0};
+    bool installed = false;
+    std::uint64_t next = 0;
+};
+
+// Never destroyed: the signal thread may use it while the process exits.
+inline Registry &registry() {
+    static Registry *r = new Registry;
+    return *r;
+}
+
+inline void wake() {
+    Registry &r = registry();
+    { std::lock_guard<std::mutex> lk(r.wait_m); }
+    r.cv.notify_all();
+}
+
+// @PreDestroy, in reverse creation order: dependents before their dependencies.
+inline void destroy_beans(State &s) {
+    std::vector<std::function<void()>> d = std::move(s.destroys);
+    s.destroys.clear();
+    for (auto it = d.rbegin(); it != d.rend(); ++it) (*it)();
+}
+
+inline void close(State &s) {
+    Registry &r = registry();
+    std::lock_guard<std::recursive_mutex> lk(r.lifecycle);
+    if (!s.active.exchange(false)) return;
+    if (s.holds_process) r.keep_alive_open--;
+    if (s.server) s.server->stop();
+    destroy_beans(s);
+    wake();
+}
+
+// Newest first, like Spring's shutdown hooks closing contexts.
+inline void close_all() {
+    Registry &r = registry();
+    std::lock_guard<std::recursive_mutex> lk(r.lifecycle);
+    std::vector<std::shared_ptr<State>> all = r.contexts;
+    for (auto it = all.rbegin(); it != all.rend(); ++it) close(**it);
+}
+
+inline void exit_on_signal(int sig) {
+    close_all();
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(128 + sig);
+}
+
+// rt::after_main: wait while keep-alive applications run, then close all.
+inline int after_main(int code) {
+    Registry &r = registry();
+    {
+        std::unique_lock<std::mutex> lk(r.wait_m);
+        r.cv.wait(lk, [&r] { return r.keep_alive_open.load() == 0 || r.signal.load() != 0; });
+    }
+    if (int sig = r.signal.load()) exit_on_signal(sig);
+    close_all();
+    return code;
+}
+
+// On the first run(): SIGINT/SIGTERM go to a thread that closes the
+// applications (the JVM's shutdown hooks), and main's end closes them too.
+inline void install() {
+    Registry &r = registry();
+    if (r.installed) return;
+    r.installed = true;
+    rt::after_main() = &after_main;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGINT);
+    sigaddset(&set, SIGTERM);
+    pthread_sigmask(SIG_BLOCK, &set, nullptr);
+    std::thread([set] {
+        int sig = 0;
+        while (sigwait(&set, &sig) != 0) {
+        }
+        registry().signal = sig;
+        wake();
+        exit_on_signal(sig);
+    }).detach();
+}
+
+// ---- Lifecycle callbacks (called by generated code) ---------------------------
+
+inline String decapitalize(const String &s) { // java.beans.Introspector
+    if (s.empty() || (s.size() > 1 && s[0] >= 'A' && s[0] <= 'Z' && s[1] >= 'A' && s[1] <= 'Z')) return s;
+    String r = s;
+    if (r[0] >= 'A' && r[0] <= 'Z') r[0] = static_cast<char>(r[0] - 'A' + 'a');
+    return r;
+}
+
+inline const Logger &boot_log() {
+    static const Logger log("coil.boot.CoilApplication");
+    return log;
+}
+
+// Spring's SimpleCommandLineArgsParser: --name=value or --name (value "");
+// repeated options join their values with ','. Other arguments are ignored.
+inline std::vector<std::pair<String, String>> parse_args(const std::vector<String> &argv) {
+    std::vector<std::pair<String, String>> out;
+    for (const String &a : argv) {
+        if (a.compare(0, 2, "--") != 0) continue;
+        String opt = a.substr(2), name = opt, value;
+        bool has_value = false;
+        std::size_t eq = opt.find('=');
+        if (eq != String::npos) {
+            name = opt.substr(0, eq);
+            value = opt.substr(eq + 1);
+            has_value = true;
+        }
+        if (name.empty()) throw fail("IllegalArgumentException", "Invalid argument syntax: " + a);
+        auto it = std::find_if(out.begin(), out.end(), [&](const auto &p) { return p.first == name; });
+        if (it == out.end()) {
+            out.emplace_back(name, value);
+        } else if (has_value) {
+            it->second += it->second.empty() ? value : "," + value;
+        }
+    }
+    return out;
+}
+
+inline int parse_level(const String &value, const String &key) {
+    static const char *const names[] = {"TRACE", "DEBUG", "INFO", "WARN", "ERROR", "OFF"};
+    String v = upper(trim(value));
+    for (int i = 0; i < 6; i++) {
+        if (v == names[i]) return i;
+    }
+    throw fail("IllegalArgumentException", "Invalid logging level '" + value + "' for '" + key +
+                                               "' (expected TRACE, DEBUG, INFO, WARN, ERROR or OFF)");
+}
+
+// logging.level.root (default INFO) and logging.level.<prefix>.
+inline void apply_logging(const State &s) {
+    static const String prefix = "logging.level.";
+    rt::LogLevels levels;
+    levels.root = parse_level(s.property_or(prefix + "root", "INFO"), prefix + "root");
+    std::vector<String> keys;
+    for (const auto &a : s.args) keys.push_back(a.first);
+    for (const Property &p : s.info->props) keys.push_back(p.key);
+    for (const String &k : keys) {
+        if (k.compare(0, prefix.size(), prefix) != 0 || k == prefix + "root") continue;
+        String name = k.substr(prefix.size());
+        bool seen = false;
+        for (const auto &l : levels.prefixes) seen = seen || l.first == name;
+        if (!seen) levels.prefixes.emplace_back(name, parse_level(s.property_or(k, ""), k));
+    }
+    rt::set_log_levels(std::move(levels));
+}
+
+inline Boolean flag(const State &s, const String &key, Boolean def) {
+    Nullable<String> v = s.property(key);
+    if (v.is_null()) return def;
+    Nullable<Boolean> b = to_boolean(v.unchecked());
+    return b.is_null() ? def : b.unchecked();
+}
+
+inline void print_banner(const State &s, const Logger &log) {
+    String mode = lower(trim(s.property_or("coil.main.banner-mode", "console")));
+    if (mode == "off") return;
+    if (mode != "console" && mode != "log") {
+        throw fail("IllegalArgumentException",
+                   "Invalid value '" + mode + "' for 'coil.main.banner-mode' (expected console, log or off)");
+    }
+    static const char *const art[] = {
+        "   ______      _ __",
+        "  / ____/___  (_) /",
+        " / /   / __ \\/ / /",
+        "/ /___/ /_/ / / /",
+        "\\____/\\____/_/_/",
+    };
+    std::vector<String> lines(art, art + 5);
+    lines.push_back(String(" :: Coil ::                (v") + s.info->coil_version + ")");
+    if (mode == "log") {
+        for (const String &l : lines) log.info("{}", l);
+        return;
+    }
+    String text = "\n";
+    for (const String &l : lines) text += l + "\n";
+    text += "\n";
+    std::fwrite(text.data(), 1, text.size(), stdout);
+    std::fflush(stdout);
+}
+
+inline String seconds_since(std::chrono::steady_clock::time_point t) {
+    double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t).count();
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.3f", secs);
+    return buf;
+}
+
+} // namespace detail
+
+// A context's bean factory, for generated coil_boot_context(): defines the
+// beans and the handler methods, then creates the beans in Spring's order.
+class Context {
+public:
+    explicit Context(detail::State &s) : s_(s) {}
+
+    template <class T>
+    void define(const char *name);
+    template <class T>
+    void route(const char *method, const char *path, const char *produces, const char *handler,
+               void (*fn)(T &, web::Exchange &));
+    // The bean of type T, created (with its dependencies) on first need.
+    template <class T>
+    std::shared_ptr<Nullable<T>> get();
+    // Creates every bean, in registration order, then binds the routes.
+    void refresh();
+    bool has_routes() const { return !binders_.empty(); }
+    detail::State &state() { return s_; }
+
+private:
+    std::shared_ptr<void> instance(detail::BeanDef &d);
+    template <class T>
+    static std::shared_ptr<void> create(Context &ctx, detail::BeanDef &d);
+
+    detail::State &s_;
+    std::vector<std::function<void()>> binders_;
+};
+
+// @Value and @Autowired field injection, for generated coil_boot_inject().
+class Injector {
+public:
+    Injector(Context &ctx, String bean) : ctx_(ctx), bean_(std::move(bean)) {}
+
+    template <class F>
+    void field(const char *name, const char *expr, Nullable<F> &slot) {
+        String text;
+        try {
+            std::vector<String> visiting;
+            text = ctx_.state().resolve(expr, true, visiting);
+        } catch (const Panic &e) {
+            throw error(name, e.what());
+        }
+        try {
+            detail::convert(text, slot);
+        } catch (const Panic &e) {
+            throw error(name, "Failed to convert value \"" + text + "\"; " + e.what());
+        }
+    }
+
+    // The shared bean (Spring's AutowiredFieldElement), created first if need be.
+    template <class D>
+    void autowire(const char *name, Shared<D> &slot) {
+        try {
+            slot = Shared<D>(ctx_.template get<D>());
+        } catch (const Panic &e) {
+            String why = e.what();
+            for (const char *p : {"BeanCreationException: ", "UnsatisfiedDependencyException: "}) {
+                if (why.compare(0, std::strlen(p), p) == 0) why = why.substr(std::strlen(p));
+            }
+            throw detail::fail("UnsatisfiedDependencyException", "Error creating bean with name '" + bean_ +
+                                                                      "': Unsatisfied dependency expressed through field '" +
+                                                                      name + "': " + why);
+        }
+    }
+
+private:
+    Panic error(const char *field, const String &why) const {
+        return detail::fail("BeanCreationException", "Error creating bean with name '" + bean_ +
+                                                         "': Injection of @Value field '" + field + "' failed; " + why);
+    }
+    Context &ctx_;
+    String bean_;
+};
+
+template <class T>
+void Context::define(const char *name) {
+    s_.beans.push_back(detail::BeanDef{name, T::coil_qualified, std::type_index(typeid(T)), &Context::create<T>, nullptr,
+                                       false});
+}
+
+template <class T>
+void Context::route(const char *method, const char *path, const char *produces, const char *handler,
+                    void (*fn)(T &, web::Exchange &)) {
+    binders_.push_back([this, method, path, produces, handler, fn] {
+        std::shared_ptr<Nullable<T>> bean = get<T>();
+        s_.routes.push_back(web::make_route(method, path, produces, handler,
+                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }));
+    });
+}
+
+template <class T>
+std::shared_ptr<Nullable<T>> Context::get() {
+    for (detail::BeanDef &d : s_.beans) {
+        if (d.type == std::type_index(typeid(T))) return std::static_pointer_cast<Nullable<T>>(instance(d));
+    }
+    throw detail::fail("NoSuchBeanDefinitionException",
+                       String("No qualifying bean of type '") + T::coil_qualified + "' available");
+}
+
+inline std::shared_ptr<void> Context::instance(detail::BeanDef &d) {
+    if (d.instance) return d.instance;
+    if (d.creating) {
+        throw detail::fail("BeanCurrentlyInCreationException",
+                           "Error creating bean with name '" + d.name +
+                               "': Requested bean is currently in creation: Is there an unresolvable circular reference?");
+    }
+    d.creating = true;
+    d.instance = d.create(*this, d);
+    d.creating = false;
+    return d.instance;
+}
+
+// Constructor, injection (fields in declaration order), @PostConstruct; then
+// the bean is registered for @PreDestroy.
+template <class T>
+std::shared_ptr<void> Context::create(Context &ctx, detail::BeanDef &d) {
+    auto bean = std::make_shared<Nullable<T>>();
+    try {
+        *bean = T::coil_boot_new();
+    } catch (const Panic &e) {
+        throw detail::fail("BeanCreationException", "Error creating bean with name '" + d.name +
+                                                        "': Failed to instantiate [" + d.qualified +
+                                                        "]: Constructor threw exception; " + e.what());
+    }
+    T &obj = bean->get("bean");
+    Injector inject(ctx, d.name);
+    obj.coil_boot_inject(inject);
+    obj.coil_boot_init(d.name);
+    String name = d.name;
+    ctx.s_.destroys.push_back([bean, name] { bean->get("bean").coil_boot_destroy(name); });
+    return bean;
+}
+
+inline void Context::refresh() {
+    for (detail::BeanDef &d : s_.beans) instance(d);
+    for (auto &b : binders_) b();
+}
+
+// A @PostConstruct method: a failure fails the application's start.
+template <class Fn>
+inline void init_call(const String &bean, const char *method, Fn &&fn) {
+    try {
+        fn();
+    } catch (const Panic &e) {
+        throw detail::fail("BeanCreationException", "Error creating bean with name '" + bean +
+                                                        "': Invocation of init method '" + method + "' failed; " +
+                                                        e.what());
+    }
+}
+
+// A @PreDestroy method: a failure is logged and the shutdown continues.
+template <class Fn>
+inline void destroy_call(const String &bean, const char *method, Fn &&fn) {
+    try {
+        fn();
+    } catch (const std::exception &e) {
+        detail::boot_log().warn("Invocation of destroy method '{}' failed on bean with name '{}': {}", String(method),
+                                bean, String(e.what()));
+    }
+}
+
+// ---- Environment / ApplicationContext (handles) -------------------------------
+
+class Environment : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    Environment() = default;
+    explicit Environment(std::shared_ptr<detail::State> s) : s_(std::move(s)) {}
+
+    Nullable<String> getProperty(const Nullable<String> &key) {
+        return s_->property(rt::need(key, "getProperty() key is null"));
+    }
+    Nullable<String> getProperty(const Nullable<String> &key, const Nullable<String> &def) {
+        Nullable<String> v = getProperty(key);
+        return v.is_null() ? def : v;
+    }
+    Nullable<Boolean> containsProperty(const Nullable<String> &key) {
+        String v;
+        return s_->lookup(rt::need(key, "containsProperty() key is null"), v);
+    }
+    Nullable<String> getRequiredProperty(const Nullable<String> &key) {
+        Nullable<String> v = getProperty(key);
+        if (v.is_null()) throw detail::fail("IllegalStateException", "Required key '" + key.unchecked() + "' not found");
+        return v;
+    }
+    Nullable<String> resolvePlaceholders(const Nullable<String> &text) {
+        std::vector<String> visiting;
+        return s_->resolve(rt::need(text, "resolvePlaceholders() argument is null"), false, visiting);
+    }
+    Nullable<String> resolveRequiredPlaceholders(const Nullable<String> &text) {
+        std::vector<String> visiting;
+        return s_->resolve(rt::need(text, "resolveRequiredPlaceholders() argument is null"), true, visiting);
+    }
+
+    String coil_str() const { return "Environment[application=" + s_->id + "]"; }
+    bool coil_eq(const Environment &o) const { return s_ == o.s_; }
+    Int coil_hash() const { return static_cast<Int>(s_->number); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<Environment> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    std::shared_ptr<detail::State> s_;
+};
+
+class ApplicationContext : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    ApplicationContext() = default;
+    explicit ApplicationContext(std::shared_ptr<detail::State> s) : s_(std::move(s)) {}
+
+    Nullable<String> getId() { return s_->id; }
+    Nullable<Environment> getEnvironment() { return Environment(s_); }
+    Nullable<Boolean> isActive() { return s_->active.load(); }
+    Nullable<Boolean> isRunning() { return s_->active.load(); }
+    Nullable<Int> getStartupDate() { return s_->startup_date; }
+    void close() { detail::close(*s_); }
+    Nullable<Boolean> containsBean(const Nullable<String> &name) {
+        const String &n = rt::need(name, "containsBean() name is null");
+        for (const auto &d : s_->beans) {
+            if (d.name == n) return true;
+        }
+        return false;
+    }
+    Nullable<Int> getBeanDefinitionCount() { return static_cast<Int>(s_->beans.size()); }
+    Nullable<util::List<String>> getBeanDefinitionNames() {
+        util::List<String> names;
+        for (const auto &d : s_->beans) names.add(Nullable<String>(d.name));
+        return names;
+    }
+
+    String coil_str() const {
+        return "ApplicationContext[id=" + s_->id + ", application=" + s_->qualified +
+               ", active=" + (s_->active.load() ? "true" : "false") + "]";
+    }
+    bool coil_eq(const ApplicationContext &o) const { return s_ == o.s_; }
+    Int coil_hash() const { return static_cast<Int>(s_->number); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<ApplicationContext> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    std::shared_ptr<detail::State> s_;
+};
+
+namespace detail {
+
+template <class C>
+struct class_of;
+template <class T>
+struct class_of<lang::Class<T>> {
+    using type = T;
+};
+template <class T>
+struct class_of<Nullable<lang::Class<T>>> {
+    using type = T;
+};
+
+template <class T>
+inline ApplicationContext start(const std::vector<String> &argv) {
+    using clock = std::chrono::steady_clock;
+    auto t0 = clock::now();
+    Registry &r = registry();
+    std::lock_guard<std::recursive_mutex> lk(r.lifecycle);
+    install();
+    auto s = std::make_shared<State>();
+    s->info = &app_info();
+    s->qualified = T::coil_qualified;
+    s->simple = T::coil_simple;
+    s->bean_name = decapitalize(s->simple);
+    s->number = ++r.next;
+    s->id = s->info->name;
+    s->startup_date = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::system_clock::now().time_since_epoch())
+                          .count();
+    static const Logger log(T::coil_qualified);
+    try {
+        s->args = parse_args(argv);
+        s->id = s->property_or("coil.application.name", "application");
+        apply_logging(*s);
+        print_banner(*s, log);
+        bool startup_info = flag(*s, "coil.main.log-startup-info", true);
+        if (startup_info) {
+            String version = s->property_or("coil.application.version", "");
+            log.info("Starting {}{} with PID {}", s->simple, version.empty() ? String() : " v" + version,
+                     Int(getpid()));
+        }
+        Context ctx(*s);
+        T::coil_boot_context(ctx);
+        String type = lower(trim(s->property_or("coil.main.web-application-type", "servlet")));
+        if (type != "servlet" && type != "none") {
+            throw fail("IllegalArgumentException", "Invalid value '" + type +
+                                                       "' for 'coil.main.web-application-type' (expected servlet or none)");
+        }
+        bool web = ctx.has_routes() && type == "servlet";
+        Nullable<Int> port = Int(8080);
+        static const Logger server_log("coil.web.server.CoilWebServer");
+        if (web) {
+            convert(s->property_or("server.port", "8080"), port);
+            if (port.is_null() || port.unchecked() < 0 || port.unchecked() > 65535) {
+                throw fail("IllegalArgumentException", "Invalid value for 'server.port': " + rt::str(port));
+            }
+            server_log.info("Coil web server initialized with port {} (http)", port);
+        }
+        try {
+            ctx.refresh();
+            if (web) {
+                s->server = std::make_unique<web::Server>(s->routes);
+                s->server->start(s->property_or("server.address", ""), port.unchecked());
+                s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
+                server_log.info("Coil web server started on port {} (http) with context path '/'", s->server->port());
+            }
+        } catch (const std::exception &) {
+            destroy_beans(*s);
+            throw;
+        }
+        s->keep_alive = flag(*s, "coil.main.keep-alive", false);
+        s->holds_process = s->keep_alive || s->server;
+        s->active = true;
+        if (s->holds_process) r.keep_alive_open++;
+        r.contexts.push_back(s);
+        if (startup_info) {
+            log.info("Started {} in {} seconds (process running for {})", s->simple, seconds_since(t0),
+                     seconds_since(process_start));
+        }
+    } catch (const std::exception &) {
+        boot_log().error("Application run failed");
+        throw;
+    }
+    return ApplicationContext(s);
+}
+
+inline std::vector<String> strings(const Nullable<util::List<String>> &args) {
+    std::vector<String> out;
+    for (const auto &a : rt::need(args, "run() args is null").coil_items()) {
+        if (!a.is_null()) out.push_back(a.unchecked());
+    }
+    return out;
+}
+
+template <class C>
+inline void need_class(const C &cls) {
+    if constexpr (!std::is_same_v<C, lang::Class<typename class_of<C>::type>>) {
+        rt::need(cls, "run() primary source is null");
+    }
+}
+
+} // namespace detail
+
+class CoilApplication {
+public:
+    template <class C>
+    static Nullable<ApplicationContext> run(const C &cls) {
+        detail::need_class(cls);
+        return detail::start<typename detail::class_of<C>::type>({});
+    }
+    template <class C>
+    static Nullable<ApplicationContext> run(const C &cls, const Nullable<util::List<String>> &args) {
+        detail::need_class(cls);
+        return detail::start<typename detail::class_of<C>::type>(detail::strings(args));
+    }
+    // run(X.class, argc, argv): argc is accepted and ignored, as argv knows its size.
+    template <class C>
+    static Nullable<ApplicationContext> run(const C &cls, const Nullable<Int> &, const Nullable<util::List<String>> &args) {
+        detail::need_class(cls);
+        return detail::start<typename detail::class_of<C>::type>(detail::strings(args));
+    }
+    // SpringApplication.exit: closes the context; the exit code is 0.
+    static Nullable<Int> exit(const Nullable<ApplicationContext> &ctx) {
+        ApplicationContext c = rt::need(ctx, "exit() context is null");
+        c.close();
+        return Int(0);
+    }
+};
+
+} // namespace boot
+} // namespace coil

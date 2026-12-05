@@ -1,0 +1,70 @@
+tests/sema/errors/web/src/w/App.cl:31:27: error: parameter 'u' of handler 'obj' needs @PathVariable, @RequestParam, @RequestHeader or @RequestBody
+   31 |     @Get("/obj") void obj(User u) {}
+      |                           ^~~~~~
+tests/sema/errors/web/src/w/App.cl:32:42: error: @RequestBody supports only String parameters for now (JSON binding comes later), not 'Int'
+   32 |     @Get("/body") void body(@RequestBody Int n) {}
+      |                                          ^~~
+tests/sema/errors/web/src/w/App.cl:33:41: error: @RequestParam cannot convert to 'Map<String, Int>'; use String, Int, Double, Float, Boolean, Char, or a List or Set of those
+   33 |     @Get("/map") void map(@RequestParam Map<String, Int> m) {}
+      |                                         ^~~~~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:37:28: error: handler method 'stat' must not be static
+   37 |     @Get("/s") static void stat() {}
+      |                            ^~~~
+tests/sema/errors/web/src/w/App.cl:38:18: error: a handler method takes only one of @RouteMapping, @Get, @Post, @Put, @Delete and @Patch
+   38 |     @Get("/two") @Post("/two") void two() {}
+      |                  ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:39:44: error: a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader and @RequestBody
+   39 |     @Get("/pv") void twoAnns(@PathVariable @RequestParam String s) {}
+      |                                            ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:40:22: error: @RequestParam is only allowed on a parameter of a handler method (@Get, @Post, ...)
+   40 |     void plainMethod(@RequestParam String s) {}
+      |                      ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:48:5: error: @Get is only supported in a @RestController class
+   48 |     @Get("/n") void n() {}
+      |     ^~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:51:1: error: @RouteMapping on a class needs @RestController
+   51 | @RouteMapping("/p")
+      | ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:55:1: error: annotation '@Get' cannot be used on a class; use @RouteMapping for a path prefix
+   55 | @Get("/c")
+      | ^~~~~~~~~~
+tests/sema/errors/web/src/w/NoImport.cl:3:1: error: cannot find annotation '@RestController' (missing 'import coil.web.RestController;'?)
+    3 | @RestController
+      | ^~~~~~~~~~~~~~~
+tests/sema/errors/web/src/w/NoImport.cl:5:5: error: cannot find annotation '@Get' (missing 'import coil.web.httpMethod.Get;'?)
+    5 |     @Get("/x") void x() {}
+      |     ^~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:28:28: error: @PathVariable 'userId' is not a variable of path '/a/p/{id}'
+   28 |     @Get("/p/{id}") void p(@PathVariable Int userId) {}
+      |                            ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:29:5: error: unsupported path pattern '/a/bad/*': use literal segments and {name} variables
+   29 |     @Get("/bad/*") void wild() {}
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:30:5: error: path '/a/v/{a}/{a}' declares variable 'a' twice
+   30 |     @Get("/v/{a}/{a}") void twiceVar(@PathVariable String a) {}
+      |     ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:34:52: error: @RequestParam argument 'required' must be true or false
+   34 |     @Get("/req") void req(@RequestParam(required = 1) String s) {}
+      |                                                    ^
+tests/sema/errors/web/src/w/App.cl:35:23: error: duplicate argument 'value' in @Get
+   35 |     @Get(path = "/z", value = "/y") void z() {}
+      |                       ^~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:36:10: error: @Get has no argument 'foo' (it takes value/path or produces)
+   36 |     @Get(foo = "/z") void foo() {}
+      |          ^~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:39:30: error: @PathVariable 's' is not a variable of path '/a/pv'
+   39 |     @Get("/pv") void twoAnns(@PathVariable @RequestParam String s) {}
+      |                              ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:41:18: error: @Get argument must be a constant String (a literal or a static final String)
+   41 |     @Get(value = 42) void notString() {}
+      |                  ^~
+tests/sema/errors/web/src/w/App.cl:42:10: error: @Get argument must be a constant String (a literal or a static final String)
+   42 |     @Get(App.NOT_FINAL) void nonConstant() {}
+      |          ^~~~~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:24:5: error: ambiguous mapping: 'GET /a/x' of 'w.Ctrl.x2' is already mapped by 'w.Ctrl.x'
+   24 |     @Get("/x") void x2() {}
+      |     ^~~~~~~~~~
+tests/sema/errors/web/src/w/App.cl:27:5: error: ambiguous mapping: 'GET /a/u/{name}' of 'w.Ctrl.u2' is already mapped by 'w.Ctrl.u'
+   27 |     @Get("/u/{name}") void u2(@PathVariable String name) {}
+      |     ^~~~~~~~~~~~~~~~~
+coil: 23 errors

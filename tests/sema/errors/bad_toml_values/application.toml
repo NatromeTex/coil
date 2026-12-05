@@ -1,0 +1,9 @@
+name = "bad-toml-values"
+
+[app]
+nested = [[1, 2], 3]
+table = { a = 1 }
+list = [1 2]
+ratio = 1.
+ok.dotted."quoted.key" = 1.5e3
+ok.dotted."quoted.key" = 2

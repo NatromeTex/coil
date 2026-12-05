@@ -25,6 +25,10 @@ struct FieldSym {
     size_t dep_cap;
     int visit; /* ordering state */
     bool renamed; /* C++ name differs: a generated getter took the name */
+    const Annotation *value_ann; /* @Value("...") */
+    const char *value_text;      /* its folded constant string */
+    bool autowired;              /* @Autowired: shares the container's bean */
+    const char *const_text;      /* library String constants (MediaType): the value */
 };
 
 typedef enum {
@@ -35,7 +39,33 @@ typedef enum {
     LIB_ACCESS_LEVEL, /* coil.AccessLevel: argument of @Getter/@Setter */
     LIB_UTIL,         /* coil.util classes: List, Set, Map, ... */
     LIB_BUILTIN,      /* methods of a builtin type: "s".length(), Int.parseInt(s) */
+    LIB_APPLICATION,  /* coil.boot.Application annotation */
+    LIB_VALUE,        /* coil.boot.Value annotation */
+    LIB_POST_CONSTRUCT, /* coil.boot.PostConstruct annotation */
+    LIB_PRE_DESTROY,  /* coil.boot.PreDestroy annotation */
+    LIB_COMPONENT,    /* coil.boot.Component / Service / Repository */
+    LIB_AUTOWIRED,    /* coil.boot.Autowired */
+    LIB_REST_CONTROLLER, /* coil.web.RestController */
+    LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
+    LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
 } LibraryKind;
+
+/* How a handler method's parameter gets its value. */
+typedef enum {
+    HP_REQUEST, /* coil.http.Request */
+    HP_PATH,    /* @PathVariable */
+    HP_PARAM,   /* @RequestParam, or a builtin-typed parameter without annotation */
+    HP_HEADER,  /* @RequestHeader */
+    HP_BODY,    /* @RequestBody */
+} HandlerParamKind;
+
+typedef struct {
+    HandlerParamKind kind;
+    const Annotation *ann;     /* NULL when implicit */
+    const char *name;          /* path variable / parameter / header name */
+    bool required;
+    const char *default_value; /* NULL: none */
+} HandlerParam;
 
 typedef enum {
     MK_USER,         /* a declared method (decl set) */
@@ -65,6 +95,16 @@ struct MethodSym {
     /* Constructors: the this(...) call that starts the body, and its target. */
     const Expr *this_call;
     MethodSym *delegate;
+    bool post_construct; /* @PostConstruct */
+    bool pre_destroy;    /* @PreDestroy */
+    /* Handler methods of a @RestController. */
+    const Annotation **param_anns; /* per parameter: its coil.web annotation, or NULL */
+    const Annotation *route_ann;   /* @Get, @RouteMapping, ... */
+    const char *http_method;       /* "GET", ..., or NULL for @RouteMapping (every method) */
+    const char *route_path;        /* the full path: class prefix + method path */
+    const char *produces;          /* NULL unless given */
+    HandlerParam *hparams;         /* param_count entries */
+    unsigned route_index;          /* 1, 2, ... within its class */
 };
 
 struct ClassSym {
@@ -96,6 +136,19 @@ struct ClassSym {
     MethodSym *to_string; /* the zero-argument toString() (declared or implicit) */
     MethodSym *hash_code; /* the zero-argument hashCode() (declared or implicit) */
     int visit;            /* containment ordering state */
+    bool is_application;  /* @Application: CoilApplication.run can start it */
+    bool class_lit_used;  /* appears in `X.class` */
+    MethodSym *boot_ctor; /* beans: the no-argument constructor */
+    /* Components (@Component, @Service, @Repository, @RestController). */
+    bool is_component;
+    bool is_controller;             /* @RestController */
+    const Annotation *component_ann;
+    const char *bean_name;          /* beans: "userService" */
+    const Annotation *prefix_ann;   /* @RouteMapping on the class */
+    const char *route_prefix;       /* its folded path ("" if none) */
+    ClassSym **beans;               /* @Application: its context's beans, in registration order */
+    size_t bean_count;
+    int wire_visit;                 /* dependency-cycle state */
 };
 
 typedef struct {
@@ -112,6 +165,8 @@ typedef struct {
     MethodSym *entry_ctor; /* no-argument constructor, for an instance main */
     FieldSym **static_fields; /* in initialization order */
     size_t static_field_count;
+    bool uses_boot; /* has an @Application class */
+    bool uses_web;  /* has a @RestController: classes get JSON writers */
 } Program;
 
 /* Returns true if no errors were reported. `out` is valid only on success. */

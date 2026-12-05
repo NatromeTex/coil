@@ -1,0 +1,4 @@
+name = "di-fail"
+
+[coil.main]
+banner-mode = "off"

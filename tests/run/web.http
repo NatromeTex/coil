@@ -1,0 +1,72 @@
+wait main returned
+GET /users
+###
+POST /users?name=ann&age=30
+###
+POST /users
+Content-Type: application/x-www-form-urlencoded
+
+name=bob
+###
+POST /users
+###
+GET /users
+###
+GET /users/1
+###
+GET /users/9
+###
+GET /users/abc
+###
+GET /users/count
+###
+GET /users/count/
+###
+DELETE /users/1
+###
+GET /hello?name=coil%20lang
+###
+GET /hello
+###
+POST /echo
+X-Trace: t-1
+
+line one
+line two
+###
+POST /echo
+
+body
+###
+PUT /any?x=1&y=2
+User-Agent: tester
+###
+GET /boom
+###
+GET /map
+###
+GET /nothing
+###
+GET /tags?tag=x&tag=y&tag=x
+###
+GET /status
+###
+GET /half?x=3
+###
+GET /void
+###
+HEAD /users/count
+###
+OPTIONS /users
+###
+DELETE /users
+###
+GET /missing
+###
+GET /admin/health
+###
+:2 GET /admin/health
+###
+RAW
+NOT A REQUEST
+

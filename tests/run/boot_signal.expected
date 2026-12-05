@@ -1,0 +1,9 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Other : Starting Other with PID <pid>
+ INFO t.Other : Started Other in <t> seconds (process running for <t>)
+ INFO t.Main : main returned; waiting for a signal
+ INFO t.Other : Other closed
+ INFO t.Main : Main closed
+--- stderr
+--- exit 143

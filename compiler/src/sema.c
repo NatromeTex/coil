@@ -43,6 +43,9 @@ typedef struct {
     ClassSym *logger_cls;
     ClassVec libs;     /* Logger, Getter, Setter, AccessLevel, coil.util classes */
     ClassSym *list_cls, *set_cls, *map_cls, *iterable_cls;
+    ClassSym *class_cls;    /* coil.lang.Class: implicitly imported */
+    ClassSym *coil_app_cls; /* coil.boot.CoilApplication */
+    ClassSym *request_cls;  /* coil.http.Request */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
     ClassSym *entry;
     bool saw_entry_header; /* an 'entry' line exists, even if it failed */
@@ -264,6 +267,8 @@ static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
         ClassSym *c = S->classes.items[i];
         if (strcmp(c->package, f->package) == 0 && sv_eq(c->name, name)) return c;
     }
+    /* java.lang.Class: visible everywhere, like the builtin types. */
+    if (S->class_cls && sv_eq(name, S->class_cls->name)) return S->class_cls;
     return NULL;
 }
 
@@ -379,6 +384,11 @@ static Type resolve_type(Sema *S, const TypeRef *t) {
         for (size_t i = 0; i < t->arg_count && i < 8; i++) {
             args[i] = resolve_type(S, t->args[i]);
             if (args[i].kind == TY_ERROR) ok = false;
+        }
+        if (ok && c == S->class_cls && !(args[0].kind == TY_OBJECT && args[0].cls->library == LIB_NONE)) {
+            error(S, t->args[0]->span, "the type argument of 'Class' must be a project class, not '%s'",
+                  type_name(args[0]));
+            return ty(TY_ERROR);
         }
         return ok ? ty_generic(c, args, (unsigned)t->arg_count) : ty(TY_ERROR);
     }
@@ -942,6 +952,36 @@ static Type check_this_call(Sema *S, Expr *e) {
     return set_type(e, ty(TY_VOID));
 }
 
+static const char *expr_path(Sema *S, const Expr *e);
+
+/* X.class: a Class<X> for a project class X. */
+static Type check_class_lit(Sema *S, Expr *e) {
+    Expr *t = e->as.class_lit.type;
+    Type bt;
+    if (t->kind == EXPR_NAME && builtin_type(t->as.name, &bt)) {
+        error(S, e->span, "'.class' is not supported for builtin type '%s'", type_name(bt));
+        return set_type(e, ty(TY_ERROR));
+    }
+    const char *path = expr_path(S, t);
+    ClassSym *c = NULL;
+    if (path) c = strchr(path, '.') ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path));
+    if (!c) {
+        error(S, t->span, "cannot find class '%s'", path ? path : "?");
+        return set_type(e, ty(TY_ERROR));
+    }
+    if (c->library != LIB_NONE) {
+        error(S, e->span, "'.class' is only supported for project classes, not '%s'", class_label(c));
+        return set_type(e, ty(TY_ERROR));
+    }
+    if (!c->is_public && strcmp(c->package, S->file->package) != 0) {
+        error(S, t->span, "class '%s' is not public in package '%s'", c->qualified, c->package);
+        return set_type(e, ty(TY_ERROR));
+    }
+    c->class_lit_used = true;
+    Type arg = ty_cls(TY_OBJECT, c);
+    return set_type(e, ty_generic(S->class_cls, &arg, 1));
+}
+
 /* new C(args) */
 static Type check_new(Sema *S, Expr *e) {
     const TypeRef *t = e->as.new_obj.type;
@@ -1080,6 +1120,14 @@ static Type check_call(Sema *S, Expr *e) {
             return set_type(e, ty(TY_ERROR));
         }
     }
+    if (target == S->coil_app_cls && sv_eq_cstr(name, "run") && r.targs) {
+        Type app = r.targs[0];
+        if (app.kind == TY_OBJECT && app.cls->library == LIB_NONE && !app.cls->is_application) {
+            error(S, args->items[0]->span,
+                  "'%s' is not an @Application class; annotate it with @Application to run it", app.cls->qualified);
+            return set_type(e, ty(TY_ERROR));
+        }
+    }
     note_packing(e, &r);
     if (is_static_method(m) && target->library == LIB_UTIL && target->tparam_count && !target->static_only) {
         e->inst = ty_generic(target, r.targs, target->tparam_count);
@@ -1165,7 +1213,10 @@ static Type check_assign(Sema *S, Expr *e) {
                           SV_ARG(l->name));
                 }
             } else if (target->ref == REF_FIELD) {
-                if ((target->sym.field->modifiers & MOD_FINAL) && !blank_final_init(S, target)) {
+                if (target->sym.field->autowired) {
+                    error(S, target->span, "cannot assign to @Autowired field '" SV_FMT "'; it is final once injected",
+                          SV_ARG(target->sym.field->name));
+                } else if ((target->sym.field->modifiers & MOD_FINAL) && !blank_final_init(S, target)) {
                     error(S, target->span, "cannot assign to final field '" SV_FMT "'",
                           SV_ARG(target->sym.field->name));
                 }
@@ -1201,9 +1252,7 @@ static Type check_expr(Sema *S, Expr *e) {
     case EXPR_NAME: return check_name(S, e);
     case EXPR_MEMBER: return check_member(S, e);
     case EXPR_CALL: return check_call(S, e);
-    case EXPR_CLASS_LIT:
-        error(S, e->span, "'.class' is not supported yet");
-        return set_type(e, ty(TY_ERROR));
+    case EXPR_CLASS_LIT: return check_class_lit(S, e);
     case EXPR_INDEX:
         error(S, e->span, "indexing is not supported yet");
         return set_type(e, ty(TY_ERROR));
@@ -1487,6 +1536,30 @@ static const char *const duration_members[] = {
 };
 static const char *const duration_fields[] = {"Duration ZERO", NULL};
 
+/* java.lang.Class: the type of X.class (runtime/include/coil/lang/class.hpp). */
+static const char *const class_members[] = {
+    "String getName()", "String getSimpleName()", "String toString()", "Int hashCode()", "Boolean equals(Class<T>)",
+    NULL,
+};
+
+/* coil.boot (runtime/include/coil/boot/boot.hpp). */
+static const char *const coil_application_members[] = {
+    "static ApplicationContext run(Class<T>)", "static ApplicationContext run(Class<T>, List<String>)",
+    "static ApplicationContext run(Class<T>, Int, List<String>)", "static Int exit(ApplicationContext)", NULL,
+};
+static const char *const context_members[] = {
+    "String getId()", "Environment getEnvironment()", "Boolean isActive()", "Boolean isRunning()",
+    "Int getStartupDate()", "void close()", "Boolean containsBean(String)", "Int getBeanDefinitionCount()",
+    "List<String> getBeanDefinitionNames()",
+    "String toString()", "Int hashCode()", "Boolean equals(ApplicationContext)", NULL,
+};
+static const char *const environment_members[] = {
+    "String getProperty(String)", "String getProperty(String, String)", "Boolean containsProperty(String)",
+    "String getRequiredProperty(String)", "String resolvePlaceholders(String)",
+    "String resolveRequiredPlaceholders(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(Environment)", NULL,
+};
+
 typedef struct {
     const char *display, *name, *qualified, *cpp;
     const char *tparams[2];
@@ -1519,6 +1592,94 @@ static const LibDef util_defs[] = {
      instant_fields},
     {"Duration", "Duration", "coil.util.Duration", "::coil::util::Duration", {0}, 0, NULL, false, duration_members,
      false, duration_fields},
+};
+
+static const LibDef lang_defs[] = {
+    {"Class", "Class", "coil.lang.Class", "::coil::lang::Class", {"T"}, 1, NULL, false, class_members, false, NULL},
+};
+
+static const LibDef boot_defs[] = {
+    {"CoilApplication", "CoilApplication", "coil.boot.CoilApplication", "::coil::boot::CoilApplication", {"T"}, 1,
+     NULL, false, coil_application_members, true, NULL},
+    {"ApplicationContext", "ApplicationContext", "coil.boot.ApplicationContext", "::coil::boot::ApplicationContext",
+     {0}, 0, NULL, false, context_members, false, NULL},
+    {"Environment", "Environment", "coil.boot.Environment", "::coil::boot::Environment", {0}, 0, NULL, false,
+     environment_members, false, NULL},
+};
+
+/* coil.web and coil.http (runtime/include/coil/web/web.hpp). */
+static const char *const request_members[] = {
+    "String getMethod()", "String getRequestURI()", "String getQueryString()", "String getParameter(String)",
+    "List<String> getParameterValues(String)", "List<String> getParameterNames()", "String getHeader(String)",
+    "List<String> getHeaderNames()", "String getContentType()", "Int getContentLength()", "String getRemoteAddr()",
+    "String getBody()", "String toString()", "Int hashCode()", "Boolean equals(Request)", NULL,
+};
+static const char *const response_entity_members[] = {
+    "ResponseEntity(Int)", "ResponseEntity(T, Int)",
+    "static ResponseEntity<T> ok(T)", "static ResponseEntity<T> ok()", "static ResponseEntity<T> status(Int)",
+    "static ResponseEntity<T> noContent()", "static ResponseEntity<T> notFound()",
+    "static ResponseEntity<T> badRequest()", "static ResponseEntity<T> internalServerError()",
+    "Int getStatusCode()", "T getBody()", "Boolean hasBody()", "Map<String, String> getHeaders()",
+    "ResponseEntity<T> header(String, String)", "ResponseEntity<T> body(T)",
+    "String toString()", "Int hashCode()", "Boolean equals(ResponseEntity<T>)", NULL,
+};
+static const char *const no_members[] = {NULL};
+static const char *const http_status_fields[] = {
+    "Int CONTINUE", "Int OK", "Int CREATED", "Int ACCEPTED", "Int NO_CONTENT", "Int MOVED_PERMANENTLY", "Int FOUND",
+    "Int SEE_OTHER", "Int NOT_MODIFIED", "Int TEMPORARY_REDIRECT", "Int PERMANENT_REDIRECT", "Int BAD_REQUEST",
+    "Int UNAUTHORIZED", "Int FORBIDDEN", "Int NOT_FOUND", "Int METHOD_NOT_ALLOWED", "Int NOT_ACCEPTABLE",
+    "Int CONFLICT", "Int GONE", "Int PAYLOAD_TOO_LARGE", "Int UNSUPPORTED_MEDIA_TYPE", "Int UNPROCESSABLE_ENTITY",
+    "Int TOO_MANY_REQUESTS", "Int INTERNAL_SERVER_ERROR", "Int NOT_IMPLEMENTED", "Int BAD_GATEWAY",
+    "Int SERVICE_UNAVAILABLE", "Int GATEWAY_TIMEOUT", NULL,
+};
+/* Constants with their values: annotation arguments fold them. */
+static const char *const media_type_fields[] = {
+    "String ALL_VALUE = */*",
+    "String APPLICATION_JSON_VALUE = application/json",
+    "String APPLICATION_XML_VALUE = application/xml",
+    "String APPLICATION_FORM_URLENCODED_VALUE = application/x-www-form-urlencoded",
+    "String APPLICATION_OCTET_STREAM_VALUE = application/octet-stream",
+    "String TEXT_PLAIN_VALUE = text/plain",
+    "String TEXT_HTML_VALUE = text/html",
+    "String TEXT_XML_VALUE = text/xml",
+    NULL,
+};
+
+static const LibDef web_defs[] = {
+    {"Request", "Request", "coil.http.Request", "::coil::http::Request", {0}, 0, NULL, false, request_members, false,
+     NULL},
+    {"ResponseEntity", "ResponseEntity", "coil.http.ResponseEntity", "::coil::http::ResponseEntity", {"T"}, 1, NULL,
+     false, response_entity_members, false, NULL},
+    {"HttpStatus", "HttpStatus", "coil.http.HttpStatus", "::coil::http::HttpStatus", {0}, 0, NULL, false, no_members,
+     true, http_status_fields},
+    {"MediaType", "MediaType", "coil.web.MediaType", "::coil::web::MediaType", {0}, 0, NULL, false, no_members, true,
+     media_type_fields},
+};
+
+/* Library annotations beyond coil.Logger/Getter/Setter. */
+static const struct {
+    const char *qualified;
+    LibraryKind kind;
+} annotation_defs[] = {
+    {"coil.boot.Application", LIB_APPLICATION},
+    {"coil.boot.Value", LIB_VALUE},
+    {"coil.boot.PostConstruct", LIB_POST_CONSTRUCT},
+    {"coil.boot.PreDestroy", LIB_PRE_DESTROY},
+    {"coil.boot.Component", LIB_COMPONENT},
+    {"coil.boot.Service", LIB_COMPONENT},
+    {"coil.boot.Repository", LIB_COMPONENT},
+    {"coil.boot.Autowired", LIB_AUTOWIRED},
+    {"coil.web.RestController", LIB_REST_CONTROLLER},
+    {"coil.web.RouteMapping", LIB_ROUTE},
+    {"coil.web.httpMethod.Get", LIB_ROUTE},
+    {"coil.web.httpMethod.Post", LIB_ROUTE},
+    {"coil.web.httpMethod.Put", LIB_ROUTE},
+    {"coil.web.httpMethod.Delete", LIB_ROUTE},
+    {"coil.web.httpMethod.Patch", LIB_ROUTE},
+    {"coil.web.PathVariable", LIB_WEB_PARAM},
+    {"coil.web.RequestParam", LIB_WEB_PARAM},
+    {"coil.web.RequestHeader", LIB_WEB_PARAM},
+    {"coil.web.RequestBody", LIB_WEB_PARAM},
 };
 
 /* Methods of the builtin types (java.lang's String, Long, Double, ...). The
@@ -1699,7 +1860,8 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     return m;
 }
 
-/* "Double PI": a public static final constant of a library class. */
+/* "Double PI": a public static final constant of a library class.
+ * "String X = text" also records a String constant's value. */
 static FieldSym *sig_field(Sema *S, ClassSym *owner, const char *sig, size_t index) {
     SigParser sp = {S, owner, sig};
     FieldSym *f = ZNEW(S, FieldSym);
@@ -1707,6 +1869,8 @@ static FieldSym *sig_field(Sema *S, ClassSym *owner, const char *sig, size_t ind
     StrView name = sig_word(&sp);
     f->name.ptr = arena_strndup(S->arena, name.ptr, name.len);
     f->name.len = name.len;
+    sig_ws(&sp);
+    if (sp.p[0] == '=' && sp.p[1] == ' ') f->const_text = arena_strdup(S->arena, sp.p + 2);
     f->modifiers = MOD_PUBLIC | MOD_STATIC | MOD_FINAL;
     f->owner = owner;
     f->index = index;
@@ -1719,7 +1883,12 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
         ClassSym *c = make_library_class(S, d->name, d->qualified, kind);
-        c->package = kind == LIB_UTIL ? "coil.util" : "coil";
+        if (kind == LIB_UTIL) {
+            /* "coil.util.Map.Entry" with display "Map.Entry" -> "coil.util" */
+            c->package = arena_strndup(S->arena, d->qualified, strlen(d->qualified) - strlen(d->display) - 1);
+        } else {
+            c->package = "coil";
+        }
         c->display = d->display;
         c->cpp_name = d->cpp;
         c->tparams = d->tparams;
@@ -1737,6 +1906,9 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Set") == 0) S->set_cls = c;
         if (strcmp(d->display, "Map") == 0) S->map_cls = c;
         if (strcmp(d->display, "Iterable") == 0) S->iterable_cls = c;
+        if (strcmp(d->display, "Class") == 0) S->class_cls = c;
+        if (strcmp(d->display, "CoilApplication") == 0) S->coil_app_cls = c;
+        if (strcmp(d->qualified, "coil.http.Request") == 0) S->request_cls = c;
     }
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
@@ -1950,19 +2122,31 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
     ClassSym *c = lookup_qualname_class(S, &a->name);
     const char *name = qualname_str(S, &a->name);
     if (!c) {
+        const char *hint = NULL;
         if (strcmp(name, "Logger") == 0 || strcmp(name, "Getter") == 0 || strcmp(name, "Setter") == 0) {
-            error(S, a->span, "cannot find annotation '@%s' (missing 'import coil.%s;'?)", name, name);
+            hint = "coil.";
+        }
+        for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0] && !hint; i++) {
+            const char *q = annotation_defs[i].qualified, *simple = strrchr(q, '.') + 1;
+            if (strcmp(simple, name) == 0) hint = arena_strndup(S->arena, q, (size_t)(simple - q));
+        }
+        if (hint) {
+            error(S, a->span, "cannot find annotation '@%s' (missing 'import %s%s;'?)", name, hint, name);
         } else {
             error(S, a->span, "cannot find annotation '@%s'", name);
         }
         return LIB_NONE;
     }
-    if (c->library == LIB_NONE || c->library == LIB_ACCESS_LEVEL) {
+    if (c->library == LIB_NONE || c->library == LIB_ACCESS_LEVEL || c->library == LIB_UTIL ||
+        c->library == LIB_BUILTIN) {
         error(S, a->span, "'%s' is not an annotation", c->qualified);
         return LIB_NONE;
     }
     return c->library;
 }
+
+/* The simple name of an annotation's class ("Get" for @coil.web.httpMethod.Get). */
+static StrView annotation_simple(const Annotation *a) { return a->name.parts[a->name.count - 1]; }
 
 /* What @Getter / @Setter asked for on a class or field. */
 typedef struct {
@@ -2073,9 +2257,21 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
     for (size_t k = 0; k < m->param_count; k++) {
         const Param *p = &m->params[k];
         for (size_t a = 0; a < p->annotation_count; a++) {
-            if (resolve_annotation(S, &p->annotations[a]) != LIB_NONE) {
-                error(S, p->annotations[a].span, "annotation '@%s' cannot be used on a parameter",
-                      qualname_str(S, &p->annotations[a].name));
+            const Annotation *an = &p->annotations[a];
+            LibraryKind lk = resolve_annotation(S, an);
+            if (lk == LIB_WEB_PARAM) {
+                if (!ms->param_anns) {
+                    ms->param_anns = arena_alloc(S->arena, m->param_count * sizeof *ms->param_anns);
+                    for (size_t j = 0; j < m->param_count; j++) ms->param_anns[j] = NULL;
+                }
+                if (ms->param_anns[k]) {
+                    error(S, an->span, "a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader "
+                                       "and @RequestBody");
+                } else {
+                    ms->param_anns[k] = an;
+                }
+            } else if (lk != LIB_NONE) {
+                error(S, an->span, "annotation '@%s' cannot be used on a parameter", qualname_str(S, &an->name));
             }
         }
         ms->params[k] = resolve_type(S, p->type);
@@ -2159,7 +2355,7 @@ static void generate_accessors(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
             const AccessorSpec *cls = setter ? class_set : class_get;
             const AccessorSpec *spec = own->on ? own : (cls->on && !is_static) ? cls : NULL;
             if (!spec || spec->none || f->type.kind == TY_ERROR) continue;
-            if (setter && (f->modifiers & MOD_FINAL)) {
+            if (setter && ((f->modifiers & MOD_FINAL) || f->autowired)) {
                 if (own->on) {
                     error(S, f->decl->name_span, "cannot generate a setter for final field '" SV_FMT "'",
                           SV_ARG(f->name));
@@ -2230,6 +2426,164 @@ static void add_object_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
     c->hash_code = hash_code;
 }
 
+/* Annotations of coil.boot work on the @Application class (its bean) only,
+ * until components arrive. */
+static bool is_bean_class(const ClassSym *c) { return c->is_application || c->is_component; }
+
+static bool needs_component(Sema *S, const ClassSym *c, const Annotation *a, const char *what) {
+    if (is_bean_class(c)) return true;
+    error(S, a->span,
+          "@%s is only supported in a component: an @Application, @Component, @Service, @Repository or "
+          "@RestController class (%s)",
+          qualname_str(S, &a->name), what);
+    return false;
+}
+
+static bool is_builtin_kind(Type t) {
+    return t.kind == TY_BOOL || t.kind == TY_INT || t.kind == TY_FLOAT || t.kind == TY_DOUBLE ||
+           t.kind == TY_CHAR || t.kind == TY_STRING;
+}
+
+/* Types @Value can convert a property to. */
+static bool value_type_ok(Sema *S, Type t) {
+    switch (t.kind) {
+    case TY_STRING: case TY_INT: case TY_DOUBLE: case TY_FLOAT: case TY_BOOL: case TY_CHAR: case TY_ERROR: return true;
+    case TY_OBJECT:
+        return (t.cls == S->list_cls || t.cls == S->set_cls) && t.nargs == 1 && t.args[0].kind != TY_OBJECT;
+    default: return false;
+    }
+}
+
+static void check_value_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a) {
+    f->value_ann = a;
+    if (!needs_component(S, c, a, "its bean receives the values")) {
+        f->value_ann = NULL;
+        return;
+    }
+    if (a->arg_count != 1 || (a->args[0].name.len && !sv_eq_cstr(a->args[0].name, "value"))) {
+        error(S, a->span, "@Value takes one argument: a property expression such as \"${server.port}\"");
+        f->value_ann = NULL;
+    } else if (f->modifiers & MOD_STATIC) {
+        error(S, a->span, "@Value cannot be used on a static field");
+        f->value_ann = NULL;
+    } else if (f->modifiers & MOD_FINAL) {
+        error(S, a->span, "@Value cannot be used on a final field");
+        f->value_ann = NULL;
+    } else if (!value_type_ok(S, f->type)) {
+        error(S, f->decl->type->span,
+              "@Value cannot convert to '%s'; use String, Int, Double, Float, Boolean, Char, or a List or Set of those",
+              type_name(f->type));
+        f->value_ann = NULL;
+    }
+}
+
+static bool check_lifecycle(Sema *S, ClassSym *c, MethodSym *m, const Annotation *a) {
+    const char *an = qualname_str(S, &a->name);
+    if (!needs_component(S, c, a, "it is called on its bean")) return false;
+    bool ok = true;
+    if (a->arg_count) {
+        error(S, a->span, "@%s takes no arguments", an);
+        ok = false;
+    }
+    if (m->modifiers & MOD_STATIC) {
+        error(S, m->decl->name_span, "@%s method '" SV_FMT "' must not be static", an, SV_ARG(m->name));
+        ok = false;
+    }
+    if (m->param_count) {
+        error(S, m->decl->name_span, "@%s method '" SV_FMT "' must have no parameters", an, SV_ARG(m->name));
+        ok = false;
+    }
+    return ok;
+}
+
+static void check_autowired_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a, bool has_value) {
+    if (!needs_component(S, c, a, "the container injects its fields")) return;
+    if (a->arg_count) {
+        error(S, a->span, "@Autowired takes no arguments");
+    } else if (has_value) {
+        error(S, a->span, "a field cannot be both @Value and @Autowired");
+    } else if (f->modifiers & MOD_STATIC) {
+        error(S, a->span, "@Autowired cannot be used on a static field");
+    } else if (f->modifiers & MOD_FINAL) {
+        error(S, a->span, "@Autowired cannot be used on a final field (it is final once injected)");
+    } else if (f->decl->init) {
+        error(S, f->decl->init->span, "@Autowired field '" SV_FMT "' cannot have an initializer", SV_ARG(f->name));
+    } else if (f->type.kind == TY_ERROR) {
+        /* reported */
+    } else if (f->type.kind != TY_OBJECT || f->type.cls->library != LIB_NONE) {
+        error(S, f->decl->type->span, "@Autowired field '" SV_FMT "' must have a component type, not '%s'",
+              SV_ARG(f->name), type_name(f->type));
+    } else {
+        f->autowired = true;
+    }
+}
+
+/* A @Get / @RouteMapping method of a @RestController: how each parameter
+ * gets its value. Annotation arguments are folded later (fold_annotations). */
+static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation *a, unsigned *count) {
+    const char *an = qualname_str(S, &a->name);
+    if (!c->is_controller) {
+        error(S, a->span, "@%s is only supported in a @RestController class", an);
+        return;
+    }
+    if (m->modifiers & MOD_STATIC) {
+        error(S, m->decl->name_span, "handler method '" SV_FMT "' must not be static", SV_ARG(m->name));
+        return;
+    }
+    static const char *const verbs[][2] = {
+        {"Get", "GET"}, {"Post", "POST"}, {"Put", "PUT"}, {"Delete", "DELETE"}, {"Patch", "PATCH"},
+    };
+    StrView simple = annotation_simple(a);
+    for (size_t i = 0; i < sizeof verbs / sizeof verbs[0]; i++) {
+        if (sv_eq_cstr(simple, verbs[i][0])) m->http_method = verbs[i][1];
+    }
+    m->route_ann = a;
+    m->route_index = ++*count;
+    m->hparams = m->param_count ? arena_alloc(S->arena, m->param_count * sizeof *m->hparams) : NULL;
+    for (size_t k = 0; k < m->param_count; k++) {
+        HandlerParam *hp = &m->hparams[k];
+        const Param *p = &m->decl->params[k];
+        Type t = m->params[k];
+        const Annotation *pa = m->param_anns ? m->param_anns[k] : NULL;
+        memset(hp, 0, sizeof *hp);
+        hp->ann = pa;
+        hp->name = arena_strndup(S->arena, p->name.ptr, p->name.len);
+        hp->required = true;
+        if (!pa) {
+            if (t.kind == TY_OBJECT && t.cls == S->request_cls) {
+                hp->kind = HP_REQUEST;
+            } else if (is_builtin_kind(t)) {
+                hp->kind = HP_PARAM; /* Spring: a simple type is an optional @RequestParam */
+                hp->required = false;
+            } else if (t.kind != TY_ERROR) {
+                error(S, p->span,
+                      "parameter '" SV_FMT "' of handler '" SV_FMT "' needs @PathVariable, @RequestParam, "
+                      "@RequestHeader or @RequestBody",
+                      SV_ARG(p->name), SV_ARG(m->name));
+            }
+            continue;
+        }
+        StrView ps = annotation_simple(pa);
+        hp->kind = sv_eq_cstr(ps, "PathVariable")    ? HP_PATH
+                   : sv_eq_cstr(ps, "RequestHeader") ? HP_HEADER
+                   : sv_eq_cstr(ps, "RequestBody")   ? HP_BODY
+                                                     : HP_PARAM;
+        if (t.kind == TY_ERROR) continue;
+        if (hp->kind == HP_BODY) {
+            if (t.kind != TY_STRING) {
+                error(S, p->type->span,
+                      "@RequestBody supports only String parameters for now (JSON binding comes later), not '%s'",
+                      type_name(t));
+            }
+        } else if (!value_type_ok(S, t)) {
+            error(S, p->type->span,
+                  "@" SV_FMT " cannot convert to '%s'; use String, Int, Double, Float, Boolean, Char, or a List or "
+                  "Set of those",
+                  SV_ARG(ps), type_name(t));
+        }
+    }
+}
+
 /* Pass 3: annotations, fields, constructors and method signatures of one class. */
 static void declare_members(Sema *S, ClassSym *c) {
     S->file = c->file;
@@ -2249,6 +2603,38 @@ static void declare_members(Sema *S, ClassSym *c) {
             *spec = accessor_spec(S, a, k);
             continue;
         }
+        if (k == LIB_APPLICATION) {
+            if (a->arg_count) error(S, a->span, "@Application takes no arguments");
+            if (c->is_application) error(S, a->span, "duplicate annotation '@Application'");
+            c->is_application = true;
+            continue;
+        }
+        if (k == LIB_COMPONENT || k == LIB_REST_CONTROLLER) {
+            if (c->component_ann) {
+                error(S, a->span, "a class takes only one of @Component, @Service, @Repository and @RestController");
+                continue;
+            }
+            c->component_ann = a;
+            c->is_component = true;
+            c->is_controller = k == LIB_REST_CONTROLLER;
+            continue;
+        }
+        if (k == LIB_ROUTE) {
+            if (!sv_eq_cstr(annotation_simple(a), "RouteMapping")) {
+                error(S, a->span, "annotation '@%s' cannot be used on a class; use @RouteMapping for a path prefix",
+                      qualname_str(S, &a->name));
+            } else if (c->prefix_ann) {
+                error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            } else {
+                c->prefix_ann = a;
+            }
+            continue;
+        }
+        if (k == LIB_VALUE || k == LIB_POST_CONSTRUCT || k == LIB_PRE_DESTROY || k == LIB_AUTOWIRED ||
+            k == LIB_WEB_PARAM) {
+            error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
+            continue;
+        }
         if (k != LIB_LOGGER) continue;
         if (a->arg_count) error(S, a->span, "@Logger takes no arguments");
         if (c->logger) {
@@ -2263,6 +2649,10 @@ static void declare_members(Sema *S, ClassSym *c) {
         f->owner = c;
         c->logger = f;
     }
+    if (c->prefix_ann && !c->is_controller) {
+        error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
+    }
+    unsigned routes = 0;
 
     FieldVec fields = {0};
     MethodVec methods = {0}, ctors = {0};
@@ -2270,6 +2660,7 @@ static void declare_members(Sema *S, ClassSym *c) {
     for (size_t i = 0; i < d->member_count; i++) {
         const Member *m = &d->members[i];
         AccessorSpec get = {0}, set = {0};
+        const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL;
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
             LibraryKind lk = resolve_annotation(S, a);
@@ -2285,6 +2676,27 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_GETTER || lk == LIB_SETTER) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_METHOD ? "method" : "constructor");
+            } else if (lk == LIB_VALUE && m->kind == MEMBER_FIELD) {
+                if (value_ann) error(S, a->span, "duplicate annotation '@%s'", an);
+                value_ann = a;
+            } else if ((lk == LIB_POST_CONSTRUCT || lk == LIB_PRE_DESTROY) && m->kind == MEMBER_METHOD) {
+                const Annotation **slot = lk == LIB_POST_CONSTRUCT ? &post : &pre;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
+            } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
+                if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
+                autowired = a;
+            } else if (lk == LIB_ROUTE && m->kind == MEMBER_METHOD) {
+                if (route) {
+                    error(S, a->span, "a handler method takes only one of @RouteMapping, @Get, @Post, @Put, @Delete "
+                                      "and @Patch");
+                } else {
+                    route = a;
+                }
+            } else if (lk == LIB_VALUE || lk == LIB_POST_CONSTRUCT || lk == LIB_PRE_DESTROY || lk == LIB_AUTOWIRED ||
+                       lk == LIB_ROUTE || lk == LIB_WEB_PARAM) {
+                error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
+                      m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
                 error(S, a->span, "annotation '@%s' cannot be used on a member", an);
             }
@@ -2316,11 +2728,25 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->decl = m;
             f->owner = c;
             f->index = fields.len;
+            if (value_ann) check_value_field(S, c, f, value_ann);
+            if (autowired) check_autowired_field(S, c, f, autowired, value_ann != NULL);
             vec_push(&fields, f);
             vec_push(&field_get, get);
             vec_push(&field_set, set);
         } else {
             MethodSym *ms = declare_method(S, c, m);
+            if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
+            if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
+            if (route) {
+                declare_handler(S, c, ms, route, &routes);
+            } else {
+                for (size_t k = 0; ms->param_anns && k < ms->param_count; k++) {
+                    if (!ms->param_anns[k]) continue;
+                    error(S, ms->param_anns[k]->span,
+                          "@%s is only allowed on a parameter of a handler method (@Get, @Post, ...)",
+                          qualname_str(S, &ms->param_anns[k]->name));
+                }
+            }
             bool dup = false;
             for (size_t k = 0; k < methods.len && !dup; k++) {
                 dup = sv_eq(methods.items[k]->name, ms->name) && same_params(methods.items[k], ms);
@@ -2351,6 +2777,19 @@ static void declare_members(Sema *S, ClassSym *c) {
         vec_push(&ctors, m);
     }
     for (size_t k = 0; k < ctors.len; k++) ctors.items[k]->overload = (unsigned)k + 1;
+    if (is_bean_class(c)) {
+        /* Like Spring, the application class is instantiated as a bean. */
+        for (size_t k = 0; k < ctors.len && !c->boot_ctor; k++) {
+            if (ctors.items[k]->param_count == 0) c->boot_ctor = ctors.items[k];
+        }
+        if (!c->boot_ctor && c->is_application) {
+            error(S, d->name_span, "@Application class '%s' needs a no-argument constructor", c->qualified);
+        } else if (!c->boot_ctor) {
+            error(S, d->name_span,
+                  "component '%s' needs a no-argument constructor (constructor injection is not supported yet)",
+                  c->qualified);
+        }
+    }
 
     generate_accessors(S, c, &fields, &methods, &class_get, &class_set, field_get.items, field_set.items);
     add_object_methods(S, c, &fields, &methods);
@@ -2388,6 +2827,7 @@ static void order_containment(Sema *S, ClassSym *c, ClassVec *out) {
     for (size_t i = 0; i < c->field_count; i++) {
         FieldSym *f = c->fields[i];
         if (is_static_field(f) || f->type.kind != TY_OBJECT || f->type.cls->library != LIB_NONE) continue;
+        if (f->autowired) continue; /* a shared reference, not contained */
         ClassSym *t = f->type.cls;
         if (t->visit == 1) {
             error_in(S, c->file, f->decl->name_span,
@@ -2480,6 +2920,399 @@ static void check_bodies(Sema *S, ClassSym *c) {
     S->method = NULL;
 }
 
+/* Decodes a string literal's lexeme (quotes included). */
+static void decode_string(StrBuf *out, StrView lit) {
+    for (size_t i = 1; i + 1 < lit.len; i++) {
+        char c = lit.ptr[i];
+        if (c == '\\' && i + 2 < lit.len) {
+            char n = lit.ptr[++i];
+            c = n == 'n' ? '\n' : n == 't' ? '\t' : n == 'r' ? '\r' : n == '0' ? '\0' : n;
+        }
+        sb_append_n(out, &c, 1);
+    }
+}
+
+/* A constant String expression (Java's compile-time constants, for
+ * annotation arguments): a literal, a static final String field with a
+ * constant initializer, or '+' of constants. Appends it to `out`. */
+static bool const_string(Sema *S, const Expr *e, StrBuf *out, int depth) {
+    if (depth > 32) return false;
+    switch (e->kind) {
+    case EXPR_STRING: decode_string(out, e->as.literal); return true;
+    case EXPR_BINARY:
+        return e->as.binary.op == TOK_PLUS && e->type.kind == TY_STRING &&
+               const_string(S, e->as.binary.lhs, out, depth + 1) && const_string(S, e->as.binary.rhs, out, depth + 1);
+    case EXPR_NAME:
+    case EXPR_MEMBER: {
+        if (e->ref != REF_FIELD) return false;
+        const FieldSym *f = e->sym.field;
+        if (f->const_text) {
+            sb_append(out, f->const_text); /* MediaType.TEXT_PLAIN_VALUE */
+            return true;
+        }
+        unsigned need = MOD_STATIC | MOD_FINAL;
+        if ((f->modifiers & need) != need || f->type.kind != TY_STRING || !f->decl || !f->decl->init) return false;
+        return const_string(S, f->decl->init, out, depth + 1);
+    }
+    default: return false;
+    }
+}
+
+/* A constant String annotation argument, or NULL after an error. */
+static const char *fold_string(Sema *S, const Annotation *a, Expr *v) {
+    Type t = check_value(S, v);
+    if (t.kind == TY_ERROR) return NULL;
+    StrBuf b = {0};
+    const char *out = NULL;
+    if (t.kind != TY_STRING || !const_string(S, v, &b, 0)) {
+        error(S, v->span, "@%s argument must be a constant String (a literal or a static final String)",
+              qualname_str(S, &a->name));
+    } else {
+        out = arena_strdup(S->arena, b.data ? b.data : "");
+    }
+    sb_free(&b);
+    return out;
+}
+
+/* An annotation argument a spec accepts: `name` (or `alias`). A positional
+ * argument is the first spec's, when that is "value". */
+typedef struct {
+    const char *name;
+    const char *alias;
+    Expr *value; /* out */
+} ArgSpec;
+
+static bool annotation_args(Sema *S, const Annotation *a, ArgSpec *spec, size_t n) {
+    bool ok = true;
+    for (size_t i = 0; i < a->arg_count; i++) {
+        const AnnotationArg *arg = &a->args[i];
+        size_t k = n;
+        if (!arg->name.len) {
+            if (strcmp(spec[0].name, "value") == 0) k = 0;
+        } else {
+            for (size_t j = 0; j < n && k == n; j++) {
+                if (sv_eq_cstr(arg->name, spec[j].name) || (spec[j].alias && sv_eq_cstr(arg->name, spec[j].alias))) {
+                    k = j;
+                }
+            }
+        }
+        if (k == n) {
+            StrBuf names = {0};
+            for (size_t j = 0; j < n; j++) {
+                sb_printf(&names, "%s%s", j ? (j + 1 == n ? " or " : ", ") : "", spec[j].name);
+                if (spec[j].alias) sb_printf(&names, "/%s", spec[j].alias);
+            }
+            if (arg->name.len) {
+                error(S, arg->span, "@%s has no argument '" SV_FMT "' (it takes %s)", qualname_str(S, &a->name),
+                      SV_ARG(arg->name), names.data);
+            } else {
+                error(S, arg->span, "@%s needs named arguments (it takes %s)", qualname_str(S, &a->name), names.data);
+            }
+            sb_free(&names);
+            ok = false;
+        } else if (spec[k].value) {
+            error(S, arg->span, "duplicate argument '%s' in @%s", spec[k].name, qualname_str(S, &a->name));
+            ok = false;
+        } else {
+            spec[k].value = arg->value;
+        }
+    }
+    return ok;
+}
+
+/* java.beans.Introspector.decapitalize: "UserService" -> "userService"; "URL" stays. */
+static const char *decapitalize(Sema *S, StrView n) {
+    char *s = arena_strndup(S->arena, n.ptr, n.len);
+    bool acronym = n.len > 1 && n.ptr[0] >= 'A' && n.ptr[0] <= 'Z' && n.ptr[1] >= 'A' && n.ptr[1] <= 'Z';
+    if (n.len && !acronym && s[0] >= 'A' && s[0] <= 'Z') s[0] = (char)(s[0] - 'A' + 'a');
+    return s;
+}
+
+/* "/a" + "b" -> "/a/b", checking the pattern: literal segments and {name}
+ * variables. NULL after an error. */
+static const char *join_route(Sema *S, Span sp, const char *prefix, const char *path) {
+    StrBuf b = {0};
+    if (prefix[0] && prefix[0] != '/') sb_append(&b, "/");
+    sb_append(&b, prefix);
+    if (path[0] && path[0] != '/') sb_append(&b, "/");
+    sb_append(&b, path);
+    if (!b.data || !b.data[0]) sb_append(&b, "/");
+    const char *full = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+    const char *names[32];
+    size_t nnames = 0;
+    for (const char *seg = full + 1; seg;) {
+        const char *end = strchr(seg, '/');
+        size_t len = end ? (size_t)(end - seg) : strlen(seg);
+        bool special = memchr(seg, '{', len) || memchr(seg, '}', len) || memchr(seg, '*', len);
+        if (special) {
+            bool var = len > 2 && seg[0] == '{' && seg[len - 1] == '}';
+            for (size_t i = 1; var && i + 1 < len; i++) {
+                char ch = seg[i];
+                var = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
+            }
+            if (!var) {
+                error(S, sp, "unsupported path pattern '%s': use literal segments and {name} variables", full);
+                return NULL;
+            }
+            const char *name = arena_strndup(S->arena, seg + 1, len - 2);
+            for (size_t i = 0; i < nnames; i++) {
+                if (strcmp(names[i], name) == 0) {
+                    error(S, sp, "path '%s' declares variable '%s' twice", full, name);
+                    return NULL;
+                }
+            }
+            if (nnames < 32) names[nnames++] = name;
+        }
+        seg = end ? end + 1 : NULL;
+    }
+    return full;
+}
+
+static bool route_has_var(const char *path, const char *name) {
+    size_t n = strlen(name);
+    for (const char *p = strchr(path, '{'); p; p = strchr(p + 1, '{')) {
+        if (strncmp(p + 1, name, n) == 0 && p[1 + n] == '}') return true;
+    }
+    return false;
+}
+
+static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
+    ArgSpec rs[] = {{"value", "path", NULL}, {"produces", NULL, NULL}};
+    if (!annotation_args(S, m->route_ann, rs, 2)) return;
+    const char *path = rs[0].value ? fold_string(S, m->route_ann, rs[0].value) : "";
+    if (rs[1].value) m->produces = fold_string(S, m->route_ann, rs[1].value);
+    if (!path || !c->route_prefix) return;
+    m->route_path = join_route(S, m->route_ann->span, c->route_prefix, path);
+    for (size_t k = 0; k < m->param_count; k++) {
+        HandlerParam *hp = &m->hparams[k];
+        if (!hp->ann) continue;
+        const Annotation *pa = hp->ann;
+        /* name, required, defaultValue: as many as the annotation takes */
+        ArgSpec ps[] = {{"value", "name", NULL}, {"required", NULL, NULL}, {"defaultValue", NULL, NULL}};
+        Expr *name = NULL, *required = NULL, *def = NULL;
+        if (hp->kind == HP_BODY) {
+            ArgSpec bs[] = {{"required", NULL, NULL}};
+            if (!annotation_args(S, pa, bs, 1)) continue;
+            required = bs[0].value;
+        } else {
+            if (!annotation_args(S, pa, ps, hp->kind == HP_PATH ? 1 : 3)) continue;
+            name = ps[0].value;
+            required = ps[1].value;
+            def = ps[2].value;
+        }
+        if (name) {
+            const char *v = fold_string(S, pa, name);
+            if (v && v[0]) hp->name = v;
+        }
+        if (required) {
+            Type t = check_value(S, required);
+            if (t.kind != TY_ERROR && required->kind != EXPR_BOOL) {
+                error(S, required->span, "@%s argument 'required' must be true or false", qualname_str(S, &pa->name));
+            } else if (required->kind == EXPR_BOOL) {
+                hp->required = required->as.boolean;
+            }
+        }
+        if (def) {
+            hp->default_value = fold_string(S, pa, def);
+            hp->required = false; /* Spring: a default makes it optional */
+        }
+        if (hp->kind == HP_PATH && m->route_path && !route_has_var(m->route_path, hp->name)) {
+            error(S, pa->span, "@PathVariable '%s' is not a variable of path '%s'", hp->name, m->route_path);
+        }
+    }
+}
+
+/* Pass 5: fold annotation arguments (@Value, bean names, routes) to their
+ * constant strings. */
+static void fold_annotations(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->method = NULL;
+    S->field = NULL;
+    S->is_static = true;
+    S->locals.len = 0;
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        if (!f->value_ann) continue;
+        const char *v = fold_string(S, f->value_ann, f->value_ann->args[0].value);
+        if (v) f->value_text = v;
+    }
+    if (is_bean_class(c)) c->bean_name = decapitalize(S, c->name);
+    if (c->component_ann) {
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        if (annotation_args(S, c->component_ann, spec, 1) && spec[0].value) {
+            const char *name = fold_string(S, c->component_ann, spec[0].value);
+            if (name && name[0]) c->bean_name = name;
+        }
+    }
+    c->route_prefix = "";
+    if (c->prefix_ann) {
+        ArgSpec spec[] = {{"value", "path", NULL}};
+        c->route_prefix = NULL;
+        if (annotation_args(S, c->prefix_ann, spec, 1)) {
+            c->route_prefix = spec[0].value ? fold_string(S, c->prefix_ann, spec[0].value) : "";
+        }
+    }
+    for (size_t i = 0; i < c->method_count; i++) {
+        if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
+    }
+}
+
+/* ---- Pass 6: components and their wiring ------------------------------------ */
+
+/* Field-injection cycles (Spring Boot 2.6+ refuses them at startup). */
+static void check_dependency_cycle(Sema *S, ClassSym *c, ClassVec *path) {
+    if (c->wire_visit == 2) return;
+    c->wire_visit = 1;
+    vec_push(path, c);
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        if (!f->autowired || !is_bean_class(f->type.cls)) continue;
+        ClassSym *d = f->type.cls;
+        if (d->wire_visit == 1) {
+            StrBuf chain = {0};
+            size_t from = 0;
+            while (path->items[from] != d) from++;
+            for (size_t k = from; k < path->len; k++) sb_printf(&chain, "%s -> ", path->items[k]->qualified);
+            sb_append(&chain, d->qualified);
+            error_in(S, c->file, f->decl->name_span, "circular dependency between components: %s", chain.data);
+            sb_free(&chain);
+            continue;
+        }
+        check_dependency_cycle(S, d, path);
+    }
+    path->len--;
+    c->wire_visit = 2;
+}
+
+/* Spring's scan order: by path, as a sorted directory listing has it
+ * ("Bar.class" before "b/"). */
+static int scan_cmp(const void *pa, const void *pb) {
+    const char *a = (*(ClassSym *const *)pa)->qualified, *b = (*(ClassSym *const *)pb)->qualified;
+    for (;;) {
+        const char *ea = strchr(a, '.'), *eb = strchr(b, '.');
+        char sa[256], sb[256];
+        snprintf(sa, sizeof sa, "%.*s%s", (int)(ea ? (size_t)(ea - a) : strlen(a)), a, ea ? "" : ".class");
+        snprintf(sb, sizeof sb, "%.*s%s", (int)(eb ? (size_t)(eb - b) : strlen(b)), b, eb ? "" : ".class");
+        int r = strcmp(sa, sb);
+        if (r || !ea || !eb) return r;
+        a = ea + 1;
+        b = eb + 1;
+    }
+}
+
+static bool in_package(const char *pkg, const char *base) {
+    size_t n = strlen(base);
+    return strncmp(pkg, base, n) == 0 && (pkg[n] == '\0' || pkg[n] == '.');
+}
+
+/* "/users/{id}" and "/users/{name}" map the same requests. */
+static bool same_route_shape(const char *a, const char *b) {
+    while (*a && *b) {
+        if (*a == '{' && *b == '{') {
+            a = strchr(a, '}');
+            b = strchr(b, '}');
+        } else if (*a != *b) {
+            return false;
+        }
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+/* One application's context: the application class, then the components it
+ * scans. Checks injection targets, bean names and mappings. */
+static void wire_application(Sema *S, ClassSym *app) {
+    ClassVec beans = {0}, scanned = {0};
+    vec_push(&beans, app);
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (c->is_component && !c->is_application && in_package(c->package, app->package)) vec_push(&scanned, c);
+    }
+    if (scanned.len) qsort(scanned.items, scanned.len, sizeof *scanned.items, scan_cmp);
+    for (size_t i = 0; i < scanned.len; i++) vec_push(&beans, scanned.items[i]);
+    vec_free(&scanned);
+
+    for (size_t i = 0; i < beans.len; i++) {
+        ClassSym *b = beans.items[i];
+        for (size_t j = 0; j < i; j++) {
+            ClassSym *o = beans.items[j];
+            if (!b->bean_name || !o->bean_name || strcmp(b->bean_name, o->bean_name) != 0) continue;
+            error_in(S, b->file, b->component_ann ? b->component_ann->span : b->decl->name_span,
+                     "bean name '%s' for class '%s' conflicts with class '%s' in application '%s'; name one "
+                     "with @%s(\"...\")",
+                     b->bean_name, b->qualified, o->qualified, app->qualified,
+                     b->component_ann ? qualname_str(S, &b->component_ann->name) : "Component");
+            break;
+        }
+        for (size_t k = 0; k < b->field_count; k++) {
+            FieldSym *f = b->fields[k];
+            if (!f->autowired || !is_bean_class(f->type.cls)) continue;
+            bool found = false;
+            for (size_t j = 0; j < beans.len && !found; j++) found = beans.items[j] == f->type.cls;
+            if (!found) {
+                error_in(S, b->file, f->decl->name_span,
+                         "Field '" SV_FMT "' in '%s' required a bean of type '%s' that could not be found: "
+                         "application '%s' scans package '%s' and its subpackages",
+                         SV_ARG(f->name), b->qualified, f->type.cls->qualified, app->qualified, app->package);
+            }
+        }
+    }
+
+    /* Ambiguous mappings: the same method and path shape within this application. */
+    Vec(MethodSym *) routes = {0};
+    for (size_t i = 0; i < beans.len; i++) {
+        ClassSym *b = beans.items[i];
+        for (size_t k = 0; b->is_controller && k < b->method_count; k++) {
+            MethodSym *m = b->methods[k];
+            if (!m->route_path) continue;
+            for (size_t j = 0; j < routes.len; j++) {
+                MethodSym *o = routes.items[j];
+                bool same_method = (!m->http_method && !o->http_method) ||
+                                   (m->http_method && o->http_method && strcmp(m->http_method, o->http_method) == 0);
+                if (!same_method || !same_route_shape(m->route_path, o->route_path)) continue;
+                error_in(S, b->file, m->route_ann->span,
+                         "ambiguous mapping: '%s %s' of '%s." SV_FMT "' is already mapped by '%s." SV_FMT "'",
+                         m->http_method ? m->http_method : "*", m->route_path, b->qualified, SV_ARG(m->name),
+                         o->owner->qualified, SV_ARG(o->name));
+                break;
+            }
+            vec_push(&routes, m);
+        }
+    }
+    vec_free(&routes);
+
+    app->beans = arena_memdup(S->arena, beans.items, beans.len * sizeof *beans.items);
+    app->bean_count = beans.len;
+    vec_free(&beans);
+}
+
+static void check_wiring(Sema *S) {
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        for (size_t k = 0; k < c->field_count; k++) {
+            FieldSym *f = c->fields[k];
+            if (f->autowired && !is_bean_class(f->type.cls)) {
+                error_in(S, c->file, f->decl->type->span,
+                         "'%s' is not a component; annotate it with @Component, @Service or @Repository to "
+                         "inject it",
+                         f->type.cls->qualified);
+            }
+        }
+    }
+    ClassVec path = {0};
+    for (size_t i = 0; i < S->classes.len; i++) {
+        if (is_bean_class(S->classes.items[i])) check_dependency_cycle(S, S->classes.items[i], &path);
+    }
+    vec_free(&path);
+    for (size_t i = 0; i < S->classes.len; i++) {
+        if (S->classes.items[i]->is_application) wire_application(S, S->classes.items[i]);
+    }
+}
+
+
 /* main(): the zero-parameter overload if there is one, else any 'main'. */
 static MethodSym *find_main(ClassSym *c) {
     MethodSym *any = NULL;
@@ -2562,6 +3395,13 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_push(&S.libs, make_library_class(&S, "Setter", "coil.Setter", LIB_SETTER));
     vec_push(&S.libs, make_library_class(&S, "AccessLevel", "coil.AccessLevel", LIB_ACCESS_LEVEL));
     make_lib_classes(&S, util_defs, sizeof util_defs / sizeof util_defs[0], LIB_UTIL);
+    make_lib_classes(&S, lang_defs, sizeof lang_defs / sizeof lang_defs[0], LIB_UTIL);
+    make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
+    make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
+    for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
+        const char *q = annotation_defs[i].qualified;
+        vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
+    }
     make_lib_classes(&S, builtin_defs, sizeof builtin_defs / sizeof builtin_defs[0], LIB_BUILTIN);
 
     for (size_t i = 0; i < count; i++) {
@@ -2592,6 +3432,8 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) order_containment(&S, S.classes.items[i], &def_order);
     check_entry(&S);
     for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);
+    check_wiring(&S);
 
     FieldVec statics = {0};
     for (size_t i = 0; i < S.classes.len; i++) {
@@ -2616,6 +3458,10 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     out->def_order = arena_memdup(arena, def_order.items, def_order.len * sizeof *def_order.items);
     out->entry_main = S.entry ? find_main(S.entry) : NULL;
     out->entry_ctor = S.entry ? find_no_arg_ctor(S.entry) : NULL;
+    for (size_t i = 0; i < S.classes.len; i++) {
+        out->uses_boot = out->uses_boot || S.classes.items[i]->is_application;
+        out->uses_web = out->uses_web || S.classes.items[i]->is_controller;
+    }
     vec_free(&def_order);
     out->static_fields = arena_memdup(arena, statics.items, statics.len * sizeof *statics.items);
     out->static_field_count = statics.len;

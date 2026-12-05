@@ -1,0 +1,1 @@
+--server.port=9090 --cli.only=yes plain-arg --cli.only=again

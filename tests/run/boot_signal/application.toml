@@ -1,0 +1,5 @@
+name = "signal"
+
+[coil.main]
+banner-mode = "off"
+keep-alive = true

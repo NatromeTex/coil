@@ -1,0 +1,76 @@
+tests/sema/errors/boot/src/g/Main.cl:11:1: error: @Application takes no arguments
+   11 | @Application(scan = "x")
+      | ^~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:15:5: error: @Value cannot be used on a static field
+   15 |     @Value("${a}") static Int s;
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:16:5: error: @Value cannot be used on a final field
+   16 |     @Value("${a}") final Int f = 1;
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:17:20: error: @Value cannot convert to 'Map<String, Int>'; use String, Int, Double, Float, Boolean, Char, or a List or Set of those
+   17 |     @Value("${a}") Map<String, Int> m;
+      |                    ^~~~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:20:5: error: @Value takes one argument: a property expression such as "${server.port}"
+   20 |     @Value String noarg;
+      |     ^~~~~~
+tests/sema/errors/boot/src/g/Main.cl:21:20: error: duplicate annotation '@Value'
+   21 |     @Value("${a}") @Value("${b}") String twice;
+      |                    ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:22:5: error: annotation '@PostConstruct' cannot be used on a field
+   22 |     @PostConstruct Int onField;
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:24:32: error: @PostConstruct method 'a' must not be static
+   24 |     @PostConstruct static void a() {}
+      |                                ^
+tests/sema/errors/boot/src/g/Main.cl:25:25: error: @PostConstruct method 'b' must have no parameters
+   25 |     @PostConstruct void b(Int x) {}
+      |                         ^
+tests/sema/errors/boot/src/g/Main.cl:26:5: error: @PreDestroy takes no arguments
+   26 |     @PreDestroy(1) void c() {}
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:27:5: error: annotation '@Value' cannot be used on a method
+   27 |     @Value("${x}") void onMethod() {}
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:41:5: error: @Value is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (its bean receives the values)
+   41 |     @Value("${a}") String x;
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:42:5: error: @PreDestroy is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (it is called on its bean)
+   42 |     @PreDestroy void z() {}
+      |     ^~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:46:7: error: @Application class 'g.NoCtor' needs a no-argument constructor
+   46 | class NoCtor {
+      |       ^~~~~~
+tests/sema/errors/boot/src/g/Main.cl:50:1: error: annotation '@PostConstruct' cannot be used on a class
+   50 | @PostConstruct
+      | ^~~~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Other.cl:3:1: error: cannot find annotation '@Application' (missing 'import coil.boot.Application;'?)
+    3 | @Application
+      | ^~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:30:29: error: 'g.Plain' is not an @Application class; annotate it with @Application to run it
+   30 |         CoilApplication.run(Plain.class);
+      |                             ^~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:31:29: error: '.class' is not supported for builtin type 'Int'
+   31 |         CoilApplication.run(Int.class);
+      |                             ^~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:32:29: error: '.class' is only supported for project classes, not 'List'
+   32 |         CoilApplication.run(List.class);
+      |                             ^~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:33:15: error: the type argument of 'Class' must be a project class, not 'Int'
+   33 |         Class<Int> ci = null;
+      |               ^~~
+tests/sema/errors/boot/src/g/Main.cl:34:26: error: cannot find class 'Missing'
+   34 |         Class<Plain> p = Missing.class;
+      |                          ^~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:35:26: error: cannot convert 'Class<g.Main>' to 'Class<g.Plain>'
+   35 |         Class<Plain> q = Main.class;
+      |                          ^~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:36:17: error: cannot convert 'Class<g.Main>' to 'Int'
+   36 |         Int k = Main.class;
+      |                 ^~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:18:12: error: @Value argument must be a constant String (a literal or a static final String)
+   18 |     @Value(dynamic) String d;
+      |            ^~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:19:12: error: @Value argument must be a constant String (a literal or a static final String)
+   19 |     @Value(5) String n;
+      |            ^
+coil: 25 errors

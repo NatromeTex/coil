@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Coil test runner. Run from the repo root (`make test`).
 #   UPDATE=1 bash tests/run.sh   regenerate golden files (review the diff!)
+#   ONLY=web bash tests/run.sh   run only the run tests whose directory matches
 set -u
 
 COIL=${COIL:-bin/coil}
@@ -82,31 +83,140 @@ compare "codegen 02_modules" tests/codegen/02_modules.cpp examples/02_modules/bu
 # Run: build with strict C++ warnings, run, and compare stdout (timestamps
 # stripped), stderr and the exit code.
 export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
-run_case() { # run_case <project-dir> <golden> [program args...]
-    local dir=$1 golden=$2 out err code
+# A test's side files sit next to its golden, <meta>.expected:
+#   <meta>.args    program arguments (one line)
+#   <meta>.env     environment variables (NAME=value, one line)
+#   <meta>.signal  start the program in the background and send it this
+#                  signal (e.g. TERM) once it has logged "waiting for a signal"
+#   <meta>.http    HTTP requests: start the program in the background, wait
+#                  for startup ("Started ... seconds", or the regex on a first
+#                  line "wait <regex>"), send each request to the web server
+#                  and record the responses, then send the signal (default
+#                  TERM). Requests are separated by "###" lines; each is
+#                  "METHOD /path", header lines, then an empty line and a
+#                  body. ":2 GET /x" goes to the second server started; a
+#                  "RAW" block sends its lines as they are, each ending CRLF.
+http_one() { # http_one <port...> -- <block lines...>
+    local ports=() first idx=1 port req l h headers=() body="" inbody=0
+    while [ "$1" != -- ]; do ports+=("$1"); shift; done
+    shift
+    first=$1
+    shift
+    if [[ $first =~ ^:([0-9]+)\ (.*)$ ]]; then
+        idx=${BASH_REMATCH[1]}
+        first=${BASH_REMATCH[2]}
+    fi
+    port=${ports[$((idx - 1))]:-0}
+    echo "### $first"
+    if [ "$first" = RAW ]; then
+        req=""
+        for l in "$@"; do req+="$l"$'\r\n'; done
+    else
+        for l in "$@"; do
+            if [ $inbody = 1 ]; then
+                body+="${body:+$'\n'}$l"
+            elif [ -z "$l" ]; then
+                inbody=1
+            else
+                headers+=("$l")
+            fi
+        done
+        req="$first HTTP/1.1"$'\r\n'"Host: localhost"$'\r\n'
+        for h in "${headers[@]}"; do req+="$h"$'\r\n'; done
+        [ $inbody = 1 ] && req+="Content-Length: $(printf %s "$body" | LC_ALL=C wc -c)"$'\r\n'
+        req+="Connection: close"$'\r\n\r\n'"$body"
+    fi
+    if exec 3<>"/dev/tcp/127.0.0.1/$port"; then
+        printf %s "$req" >&3
+        timeout 5 cat <&3 | tr -d '\r' | grep -v '^Date: '
+        exec 3<&-
+    fi
+    echo
+}
+
+run_http() { # run_http <spec> <ports...>
+    local spec=$1 lines=() line
+    shift
+    while IFS= read -r line || [ -n "$line" ]; do
+        if [ "$line" = "###" ]; then
+            [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
+            lines=()
+        else
+            lines+=("$line")
+        fi
+    done < <(sed '1{/^wait /d}' "$spec")
+    [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
+}
+
+# Timestamps, PIDs, ports and startup times vary from run to run.
+mask() {
+    sed -E -e 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} //' \
+        -e 's/with PID [0-9]+/with PID <pid>/' \
+        -e 's/in [0-9]+\.[0-9]{3} seconds \(process running for [0-9]+\.[0-9]{3}\)/in <t> seconds (process running for <t>)/' \
+        -e 's/(port|Port) [0-9]+/\1 <port>/g' \
+        -e 's/"timestamp":"[^"]*"/"timestamp":"<t>"/g' \
+        "$@"
+}
+
+run_case() { # run_case <project-dir> <meta> [program args...]
+    local dir=$1 meta=$2 out err code envs=() sig="" http="" wait_re="waiting for a signal" line
     shift 2
+    [ -n "${ONLY:-}" ] && [[ $dir != *$ONLY* ]] && return
+    [ -f "$meta.env" ] && read -r -a envs <"$meta.env"
+    [ -f "$meta.signal" ] && read -r sig <"$meta.signal"
+    if [ -f "$meta.http" ]; then
+        http=$(mktemp)
+        sig=${sig:-TERM}
+        wait_re="Started .* seconds"
+        read -r line <"$meta.http"
+        [[ $line == "wait "* ]] && wait_re=${line#wait }
+    fi
     out=$(mktemp); err=$(mktemp)
-    "$COIL" run "$dir" -- "$@" >"$out" 2>"$err"
-    code=$?
+    if [ -n "$sig" ]; then
+        # Build first, so the wait below does not include compile time.
+        "$COIL" build "$dir" >/dev/null 2>"$err" || { bad "build $dir"; cat "$err"; return; }
+        env "${envs[@]}" "$COIL" run "$dir" -- "$@" >"$out" 2>"$err" &
+        local pid=$! tries=0
+        until grep -Eq "$wait_re" "$out" || ! kill -0 "$pid" 2>/dev/null || [ $tries -ge 200 ]; do
+            sleep 0.05
+            tries=$((tries + 1))
+        done
+        if [ -n "$http" ]; then
+            local ports=()
+            read -r -a ports < <(grep -oE 'started on port [0-9]+' "$out" | grep -oE '[0-9]+$' | tr '\n' ' ')
+            run_http "$meta.http" "${ports[@]}" >"$http" 2>&1
+        fi
+        kill -s "$sig" "$pid" 2>/dev/null
+        wait "$pid"
+        code=$?
+    else
+        env "${envs[@]}" "$COIL" run "$dir" -- "$@" >"$out" 2>"$err"
+        code=$?
+    fi
     {
-        sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} //' "$out"
+        mask "$out"
+        if [ -n "$http" ]; then
+            echo "--- http"
+            mask "$http"
+        fi
         echo "--- stderr"
         cat "$err"
         echo "--- exit $code"
     } >"$tmp"
-    rm -f "$out" "$err"
-    compare "run $dir" "$golden" "$tmp"
+    rm -f "$out" "$err" ${http:+"$http"}
+    compare "run $dir" "$meta.expected" "$tmp"
 }
-for app in 00_hello 01_basics 02_modules; do
-    run_case "examples/$app" "tests/examples/$app.expected"
+for app in 00_hello 01_basics 02_modules 04_boot example_coil_app; do
+    args=()
+    [ -f "tests/examples/$app.args" ] && read -r -a args <"tests/examples/$app.args"
+    run_case "examples/$app" "tests/examples/$app" "${args[@]}"
 done
-run_case examples/03_generics tests/examples/03_generics.expected alpha beta
-# A test's program arguments, if any, are in <dir>.args (one line).
+run_case examples/03_generics tests/examples/03_generics alpha beta
 for dir in tests/run/*/; do
     dir=${dir%/}
     args=()
     [ -f "$dir.args" ] && read -r -a args <"$dir.args"
-    run_case "$dir" "$dir.expected" "${args[@]}"
+    run_case "$dir" "$dir" "${args[@]}"
 done
 unset COIL_CXXFLAGS
 
