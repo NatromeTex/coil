@@ -17,4 +17,29 @@ bool fs_collect_files(const char *dir, const char *ext, PathList *out, Diag *dia
 
 void fs_free_paths(PathList *paths);
 
+bool fs_is_file(const char *path);
+
+/* mkdir -p. Returns 0 or an errno value. */
+int fs_mkdirs(const char *path);
+
+/* Writes (replacing) a whole file. Returns 0 or an errno value. */
+int fs_write_file(const char *path, const char *data, size_t len);
+
+/* Absolute, symlink-free path. Caller frees. NULL on failure. */
+char *fs_realpath(const char *path);
+
+/* Directory containing the running executable. Caller frees. NULL if unknown. */
+char *fs_exe_dir(void);
+
+/* Last path component (a view into `path`). */
+const char *fs_basename(const char *path);
+
+/* Runs argv[0] (searched in PATH) with inherited stdio and waits for it.
+ * Returns its exit status, 128+signal if killed, or -1 if it could not start
+ * (errno is set). */
+int proc_run(char *const argv[]);
+
+/* Replaces the current process with argv[0]. Returns only on failure. */
+void proc_exec(char *const argv[]);
+
 #endif

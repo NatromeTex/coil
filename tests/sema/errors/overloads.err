@@ -1,0 +1,28 @@
+tests/sema/errors/overloads/src/app/App.cl:12:19: error: method 'same(Int)' is already defined in class 'app.App'
+   12 |     static String same(Int b) { return ""; }
+      |                   ^~~~
+tests/sema/errors/overloads/src/app/App.cl:17:9: error: cannot call instance method 'inst' from a static context
+   17 |         inst(1);
+      |         ^~~~
+tests/sema/errors/overloads/src/app/App.cl:21:9: error: call to 'pick' is ambiguous: pick(Int, Double), pick(Double, Int)
+   21 |         pick(1, 2);
+      |         ^~~~~~~~~~
+tests/sema/errors/overloads/src/app/App.cl:22:9: error: no overload of 'one' accepts (Boolean); candidates: one(Int), one(String)
+   22 |         one(true);
+      |         ^~~~~~~~~
+tests/sema/errors/overloads/src/app/App.cl:23:9: error: no overload of 'one' accepts (null, Int); candidates: one(Int), one(String)
+   23 |         one(null, 2);
+      |         ^~~~~~~~~~~~
+tests/sema/errors/overloads/src/app/App.cl:24:9: error: call to 'one' is ambiguous: one(Int), one(String)
+   24 |         one(null);
+      |         ^~~~~~~~~
+tests/sema/errors/overloads/src/app/App.cl:25:13: error: method 'info(String, ...)' expects at least 1 argument, found 0
+   25 |         log.info();
+      |             ^~~~
+tests/sema/errors/overloads/src/app/App.cl:26:18: error: argument 1 of 'info(String, ...)': cannot convert 'Int' to 'String'
+   26 |         log.info(5, "x");
+      |                  ^
+tests/sema/errors/overloads/src/app/App.cl:27:24: error: 'app.App' is a class, not a value
+   27 |         log.info("{}", App);
+      |                        ^~~
+coil: 9 errors

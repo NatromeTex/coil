@@ -1,0 +1,4 @@
+ INFO basics.Basics : sum is 5
+ INFO basics.Basics : 5! = 120
+--- stderr
+--- exit 0

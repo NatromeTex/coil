@@ -1,0 +1,22 @@
+tests/sema/errors/duplicates/src/app/App.cl:24:7: error: duplicate class 'app.App' (also declared in src/app/App.cl)
+   24 | class App {}
+      |       ^~~
+tests/sema/errors/duplicates/src/app/App.cl:4:1: error: duplicate import of 'coil.Logger'
+    4 | import coil.Logger;
+      | ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/duplicates/src/app/App.cl:7:1: error: duplicate annotation '@Logger'
+    7 | @Logger
+      | ^~~~~~~
+tests/sema/errors/duplicates/src/app/App.cl:10:12: error: duplicate member 'x' in class 'app.App'
+   10 |     String x;
+      |            ^
+tests/sema/errors/duplicates/src/app/App.cl:11:9: error: 'log' clashes with the logger added by @Logger
+   11 |     Int log;
+      |         ^~~
+tests/sema/errors/duplicates/src/app/App.cl:13:19: error: duplicate parameter 'a'
+   13 |     void f(Int a, Int a) {}
+      |                   ^~~~~
+tests/sema/errors/duplicates/src/app/App.cl:19:17: error: variable 'y' is already defined in this method
+   19 |             Int y = 2;
+      |                 ^
+coil: 7 errors

@@ -1,0 +1,16 @@
+tests/sema/errors/returns/src/app/App.cl:4:16: error: missing return statement in method 'noReturn'
+    4 |     static Int noReturn(Int x) {
+      |                ^~~~~~~~
+tests/sema/errors/returns/src/app/App.cl:11:16: error: cannot return a value from a void method
+   11 |         return 5;
+      |                ^
+tests/sema/errors/returns/src/app/App.cl:15:9: error: missing return value (method returns 'Int')
+   15 |         return;
+      |         ^~~~~~~
+tests/sema/errors/returns/src/app/App.cl:19:16: error: cannot convert 'String' to 'Int' in return
+   19 |         return "s";
+      |                ^~~
+tests/sema/errors/returns/src/app/App.cl:23:17: error: expression has no value (its type is void)
+   23 |         Int v = voidReturn();
+      |                 ^~~~~~~~~~~~
+coil: 5 errors

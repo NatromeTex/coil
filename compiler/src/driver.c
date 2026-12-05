@@ -1,13 +1,18 @@
 #include "coil/driver.h"
 
+#include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#include "coil/codegen.h"
 #include "coil/common.h"
+#include "coil/config.h"
 #include "coil/diag.h"
 #include "coil/fs.h"
 #include "coil/lexer.h"
 #include "coil/parser.h"
+#include "coil/sema.h"
 #include "coil/source.h"
 
 enum { EXIT_OK = 0, EXIT_COMPILE_ERROR = 1, EXIT_USAGE = 2 };
@@ -21,9 +26,18 @@ static void print_usage(FILE *f) {
     fputs("usage: coil <command> [arguments]\n"
           "\n"
           "commands:\n"
-          "  build [project-dir]   parse every src/**/*.cl file of a project (default: .)\n"
+          "  build [dir] [--emit-cpp]\n"
+          "                        compile a project to a native binary in <dir>/build/\n"
+          "                        (--emit-cpp: stop after writing build/gen/<name>.cpp)\n"
+          "  run [dir] [-- args]   build a project, then run it\n"
+          "  check [dir]           parse and type-check a project without building\n"
           "  lex <file.cl>...      print the tokens of each file\n"
           "  parse <file.cl>...    print the syntax tree of each file\n"
+          "\n"
+          "environment:\n"
+          "  CXX                   C++ compiler to use (default: g++)\n"
+          "  COIL_CXXFLAGS         extra flags for the C++ compiler\n"
+          "  COIL_RUNTIME          runtime directory (default: <coil binary>/../runtime)\n"
           "\n"
           "options:\n"
           "  -h, --help            show this help\n"
@@ -112,48 +126,263 @@ static int cmd_parse(Ctx *ctx, int argc, char **argv) {
     return io_failed ? EXIT_USAGE : code;
 }
 
-static int cmd_build(Ctx *ctx, int argc, char **argv) {
+/* ---- Projects ------------------------------------------------------------- */
+
+typedef struct {
+    const char *dir;
+    AppConfig config;
+    Program program;
+    size_t file_count;
+} Project;
+
+/* Loads application.toml, parses every .cl file under src/ and runs sema. Returns an exit code. */
+static int load_project(Ctx *ctx, const char *dir, Project *proj) {
+    memset(proj, 0, sizeof *proj);
+    proj->dir = dir;
+    char *src_dir = fs_join(dir, "src");
+    char *toml = fs_join(dir, "application.toml");
+    int code = EXIT_OK;
+    PathList files = {0};
+
+    if (!fs_is_dir(src_dir)) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "'%s' is not a coil project (no src/ directory)", dir);
+        code = EXIT_USAGE;
+        goto done;
+    }
+    if (!fs_is_file(toml)) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "'%s' is not a coil project (no application.toml)", dir);
+        code = EXIT_USAGE;
+        goto done;
+    }
+    bool config_ok = config_load(toml, &ctx->arena, &ctx->diag, &proj->config);
+
+    if (!fs_collect_files(src_dir, ".cl", &files, &ctx->diag)) {
+        code = EXIT_USAGE;
+        goto done;
+    }
+    if (files.len == 0) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "no .cl files found under '%s'", src_dir);
+        code = EXIT_USAGE;
+        goto done;
+    }
+
+    SemaInput *inputs = arena_alloc(&ctx->arena, files.len * sizeof *inputs);
+    bool parsed = true;
+    size_t prefix = strlen(src_dir) + 1;
+    for (size_t i = 0; i < files.len; i++) {
+        SourceFile *src = arena_alloc(&ctx->arena, sizeof *src);
+        memset(src, 0, sizeof *src);
+        CompilationUnit *unit;
+        if (!parse_file(ctx, files.items[i], src, &unit)) parsed = false;
+        inputs[i].unit = unit;
+        inputs[i].rel_path = arena_strdup(&ctx->arena, files.items[i] + prefix);
+    }
+    proj->file_count = files.len;
+    if (!parsed || !config_ok) {
+        code = finish(ctx);
+        goto done;
+    }
+    sema_check(inputs, files.len, &ctx->arena, &ctx->diag, &proj->program);
+    code = finish(ctx);
+
+done:
+    fs_free_paths(&files);
+    free(src_dir);
+    free(toml);
+    return code;
+}
+
+static const char *project_name(Ctx *ctx, const Project *proj) {
+    if (proj->config.name) return proj->config.name;
+    char *abs = fs_realpath(proj->dir);
+    const char *name = arena_strdup(&ctx->arena, abs ? fs_basename(abs) : "app");
+    free(abs);
+    return name[0] ? name : "app";
+}
+
+/* Directory holding include/coil/runtime.hpp: $COIL_RUNTIME, else
+ * <dir of coil binary>/../runtime. */
+static char *find_runtime(Ctx *ctx) {
+    const char *env = getenv("COIL_RUNTIME");
+    char *dir = NULL;
+    if (env && env[0]) {
+        dir = xstrdup(env);
+    } else {
+        char *exe = fs_exe_dir();
+        if (exe) {
+            dir = fs_join(exe, "../runtime");
+            free(exe);
+        }
+    }
+    if (dir) {
+        char *hdr = fs_join(dir, "include/coil/runtime.hpp");
+        bool ok = fs_is_file(hdr);
+        free(hdr);
+        if (ok) return dir;
+    }
+    diag_plain(&ctx->diag, DIAG_ERROR,
+               "cannot find the Coil runtime (looked in '%s'); set COIL_RUNTIME to the runtime directory",
+               dir ? dir : "<unknown>");
+    free(dir);
+    return NULL;
+}
+
+typedef struct {
+    bool emit_only; /* stop after writing the C++ file */
+    bool quiet;     /* no progress output (coil run) */
+} BuildOptions;
+
+/* Generates C++ and compiles it. On success sets *binary (caller frees). */
+static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char **binary) {
+    *binary = NULL;
+    StrBuf cpp = {0};
+    codegen_cpp(&proj->program, &cpp);
+
+    const char *name = project_name(ctx, proj);
+    char *build_dir = fs_join(proj->dir, "build");
+    char *gen_dir = fs_join(build_dir, "gen");
+    StrBuf file = {0};
+    sb_printf(&file, "%s/%s.cpp", gen_dir, name);
+    char *bin = fs_join(build_dir, name);
+    char *runtime = NULL;
+    int code = EXIT_OK;
+
+    int err = fs_mkdirs(gen_dir);
+    if (!err) err = fs_write_file(file.data, cpp.data, cpp.len);
+    if (err) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "cannot write '%s': %s", file.data, strerror(err));
+        code = EXIT_USAGE;
+        goto done;
+    }
+    if (opt->emit_only) {
+        printf("coil: wrote %s\n", file.data);
+        goto done;
+    }
+
+    runtime = find_runtime(ctx);
+    if (!runtime) {
+        code = EXIT_USAGE;
+        goto done;
+    }
+    const char *cxx = getenv("CXX");
+    if (!cxx || !cxx[0]) cxx = "g++";
+
+    StrBuf std_flag = {0}, inc_flag = {0};
+    sb_printf(&std_flag, "-std=%s", proj->config.cxx_std);
+    sb_printf(&inc_flag, "-I%s/include", runtime);
+
+    /* Extra flags from $COIL_CXXFLAGS, split on spaces. */
+    char *extra = xstrdup(getenv("COIL_CXXFLAGS") ? getenv("COIL_CXXFLAGS") : "");
+    Vec(char *) args = {0};
+    vec_push(&args, (char *)cxx);
+    vec_push(&args, std_flag.data);
+    vec_push(&args, "-O2");
+    vec_push(&args, inc_flag.data);
+    for (char *tok = strtok(extra, " \t"); tok; tok = strtok(NULL, " \t")) vec_push(&args, tok);
+    vec_push(&args, file.data);
+    vec_push(&args, "-o");
+    vec_push(&args, bin);
+    vec_push(&args, NULL);
+
+    if (!opt->quiet) printf("coil: compiling %s\n", file.data);
+    int status = proc_run(args.items);
+    if (status < 0 || (status == 127 && errno == ENOENT)) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "cannot run C++ compiler '%s' (set CXX to choose one)", cxx);
+        code = EXIT_USAGE;
+    } else if (status != 0) {
+        diag_plain(&ctx->diag, DIAG_ERROR,
+                   "C++ compilation of '%s' failed; this is a bug in the coil compiler", file.data);
+        code = EXIT_COMPILE_ERROR;
+    } else {
+        if (!opt->quiet) printf("coil: built %s\n", bin);
+        *binary = bin;
+        bin = NULL;
+    }
+    vec_free(&args);
+    free(extra);
+    sb_free(&std_flag);
+    sb_free(&inc_flag);
+
+done:
+    sb_free(&cpp);
+    sb_free(&file);
+    free(build_dir);
+    free(gen_dir);
+    free(bin);
+    free(runtime);
+    return code;
+}
+
+static int cmd_check(Ctx *ctx, int argc, char **argv) {
     if (argc > 1) {
-        diag_plain(&ctx->diag, DIAG_ERROR, "build: expected at most one project directory");
+        diag_plain(&ctx->diag, DIAG_ERROR, "check: expected at most one project directory");
         print_usage(stderr);
         return EXIT_USAGE;
     }
-    const char *project = argc == 1 ? argv[0] : ".";
-    char *src_dir = fs_join(project, "src");
-    if (!fs_is_dir(src_dir)) {
-        diag_plain(&ctx->diag, DIAG_ERROR, "'%s' is not a coil project (no src/ directory)", project);
-        free(src_dir);
-        return EXIT_USAGE;
-    }
-
-    PathList files = {0};
-    bool ok = fs_collect_files(src_dir, ".cl", &files, &ctx->diag);
-    if (ok && files.len == 0) {
-        diag_plain(&ctx->diag, DIAG_ERROR, "no .cl files found under '%s'", src_dir);
-        ok = false;
-    }
-    free(src_dir);
-    if (!ok) {
-        fs_free_paths(&files);
-        finish(ctx);
-        return EXIT_USAGE;
-    }
-
-    size_t class_count = 0;
-    for (size_t i = 0; i < files.len; i++) {
-        SourceFile src;
-        CompilationUnit *unit;
-        parse_file(ctx, files.items[i], &src, &unit);
-        if (unit) class_count += unit->class_count;
-    }
-
-    int code = finish(ctx);
+    Project proj;
+    int code = load_project(ctx, argc == 1 ? argv[0] : ".", &proj);
     if (code == EXIT_OK) {
-        printf("coil: parsed %zu file%s (%zu class%s)\n", files.len, files.len == 1 ? "" : "s",
-               class_count, class_count == 1 ? "" : "es");
+        printf("coil: checked %zu file%s (%zu class%s)\n", proj.file_count,
+               proj.file_count == 1 ? "" : "s", proj.program.class_count,
+               proj.program.class_count == 1 ? "" : "es");
     }
-    fs_free_paths(&files);
     return code;
+}
+
+static int cmd_build(Ctx *ctx, int argc, char **argv) {
+    BuildOptions opt = {0};
+    const char *dir = NULL;
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--emit-cpp") == 0) {
+            opt.emit_only = true;
+        } else if (argv[i][0] == '-' || dir) {
+            diag_plain(&ctx->diag, DIAG_ERROR, "build: unexpected argument '%s'", argv[i]);
+            print_usage(stderr);
+            return EXIT_USAGE;
+        } else {
+            dir = argv[i];
+        }
+    }
+    Project proj;
+    int code = load_project(ctx, dir ? dir : ".", &proj);
+    if (code != EXIT_OK) return code;
+    char *bin;
+    code = build_project(ctx, &proj, &opt, &bin);
+    free(bin);
+    if (code != EXIT_OK) finish(ctx);
+    return code;
+}
+
+static int cmd_run(Ctx *ctx, int argc, char **argv) {
+    const char *dir = ".";
+    int i = 0;
+    if (i < argc && strcmp(argv[i], "--") != 0) dir = argv[i++];
+    if (i < argc && strcmp(argv[i], "--") != 0) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "run: put program arguments after '--'");
+        print_usage(stderr);
+        return EXIT_USAGE;
+    }
+    if (i < argc) i++; /* skip "--" */
+
+    Project proj;
+    int code = load_project(ctx, dir, &proj);
+    if (code != EXIT_OK) return code;
+    BuildOptions opt = {false, true};
+    char *bin;
+    code = build_project(ctx, &proj, &opt, &bin);
+    if (code != EXIT_OK) {
+        finish(ctx);
+        return code;
+    }
+    Vec(char *) args = {0};
+    vec_push(&args, bin);
+    for (; i < argc; i++) vec_push(&args, argv[i]);
+    vec_push(&args, NULL);
+    proc_exec(args.items);
+    diag_plain(&ctx->diag, DIAG_ERROR, "cannot run '%s': %s", bin, strerror(errno));
+    vec_free(&args);
+    free(bin);
+    return EXIT_USAGE;
 }
 
 int coil_main(int argc, char **argv) {
@@ -177,8 +406,12 @@ int coil_main(int argc, char **argv) {
         code = cmd_lex(&ctx, argc - 2, argv + 2);
     } else if (strcmp(cmd, "parse") == 0) {
         code = cmd_parse(&ctx, argc - 2, argv + 2);
+    } else if (strcmp(cmd, "check") == 0) {
+        code = cmd_check(&ctx, argc - 2, argv + 2);
     } else if (strcmp(cmd, "build") == 0) {
         code = cmd_build(&ctx, argc - 2, argv + 2);
+    } else if (strcmp(cmd, "run") == 0) {
+        code = cmd_run(&ctx, argc - 2, argv + 2);
     } else {
         diag_plain(&ctx.diag, DIAG_ERROR, "unknown command '%s'", cmd);
         print_usage(stderr);

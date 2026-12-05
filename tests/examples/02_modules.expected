@@ -1,0 +1,4 @@
+ INFO modules.App : Welcome to Coil modules
+ INFO modules.App : square of 7 is 49
+--- stderr
+--- exit 0

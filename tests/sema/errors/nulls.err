@@ -1,0 +1,19 @@
+tests/sema/errors/nulls/src/app/App.cl:5:17: error: operator '+' cannot be applied to 'null' and 'Int'
+    5 |         Int a = null + 1;
+      |                 ^~~~~~~~
+tests/sema/errors/nulls/src/app/App.cl:6:13: error: condition must be 'Boolean', found 'null'
+    6 |         if (null) {}
+      |             ^~~~
+tests/sema/errors/nulls/src/app/App.cl:7:21: error: operator '!' cannot be applied to 'null'
+    7 |         Boolean b = !null;
+      |                     ^~~~~
+tests/sema/errors/nulls/src/app/App.cl:8:17: error: operator '-' cannot be applied to 'null'
+    8 |         Int c = -null;
+      |                 ^~~~~
+tests/sema/errors/nulls/src/app/App.cl:9:20: error: operator '+' cannot be applied to 'null' and 'null'
+    9 |         String s = null + null;
+      |                    ^~~~~~~~~~~
+tests/sema/errors/nulls/src/app/App.cl:11:14: error: type 'null' has no method 'length'
+   11 |         null.length();
+      |              ^~~~~~
+coil: 6 errors

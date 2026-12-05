@@ -1,0 +1,7 @@
+tests/sema/errors/static_cycle/src/app/App.cl:6:17: error: illegal forward reference to field 'second'
+    6 |     Int first = second;
+      |                 ^~~~~~
+tests/sema/errors/static_cycle/src/app/App.cl:4:22: error: circular static initialization involving 'app.App.A'
+    4 |     static final Int A = B + 1;
+      |                      ^
+coil: 2 errors

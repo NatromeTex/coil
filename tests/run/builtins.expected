@@ -1,0 +1,39 @@
+ INFO b.Main : [Hello, Coil!] len=12 charAt(1)=e sub=Coil! sub2=Hello
+ INFO b.Main : indexOf: 2 4 10 -1 last: 10 8
+ INFO b.Main : contains=true starts=true ends=true
+ INFO b.Main : upper=HELLO, COIL! lower=hello, coil! strip=[x]
+ INFO b.Main : empty=true false blank=true false
+ INFO b.Main : replace: HeLLo, CoiL! Hell0, C0il! -a-b-
+ INFO b.Main : repeat: ababab
+ INFO b.Main : split: [a, b, , c] [] [a, b, c] [a, b]
+ INFO b.Main : equals: true false false ignoreCase: true
+ INFO b.Main : compareTo: -1 1 -1 0
+ INFO b.Main : hashCode: 3059343 0 103094734
+ INFO b.Main : unicode: len=11 charAt=é upper=STRASSE ΣΊΣΥΦΟΣ sub=él
+ INFO b.Main : chained: 3
+ INFO b.Main : join: a, b, c | x-y | p/q
+ INFO b.Main : valueOf: 42 2.5 true c
+ INFO b.Main : format: Ann is 31 years, 1.76 m,     r|l    |00042|ff|z|true|%|1,234,567
+ INFO b.Main : format floats: 0.3 1.01 1.234568e+04 3
+ INFO b.Main : format misc: null (1, 2) UP +5 -003.142 null
+ INFO b.Main : parse: -42 1000.0 2.5 true false
+ INFO b.Main : Int: -1 true 7 7 max=9223372036854775807 min=-9223372036854775808
+ INFO b.Main : Double: 0.30000000000000004 1 1 nan=true inf=true hash=1073217536
+ INFO b.Main : Boolean: 1 1237
+ INFO b.Main : Char: true true true true Ä ω -1
+ INFO b.Main : abs: 5 2.5 -9223372036854775808
+ INFO b.Main : min/max: 3 8 1.0 0.0
+ INFO b.Main : pow=1024.0 sqrt=1.4142135623730951 floor=-2.0 ceil=2.0 round: 3 -2 0
+ INFO b.Main : PI=3.141592653589793 E=2.718281828459045
+ INFO b.Main : Objects.equals: true true false true
+ INFO b.Main : Objects.hash: 33759 994 0
+ INFO b.Main : isNull: true true toString: (1, 2) n/a
+ INFO b.Main : requireNonNull: (1, 2)
+ INFO b.Main : points: [(1, 2)]
+ INFO b.Main : random: -1170105035 63 18 0.047939305137387644 true
+ INFO b.Main : same seed: -1170105035
+ INFO b.Main : roll in range: true
+ INFO b.Main : uuid: 123e4567-e89b-12d3-a456-426614174000 hash=1256478162 eq=true cmp=-1
+ INFO b.Main : random uuid: len=36 version=4
+--- stderr
+--- exit 0

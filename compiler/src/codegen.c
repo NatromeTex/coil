@@ -1,0 +1,1069 @@
+#include "coil/codegen.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef struct {
+    StrBuf *out;
+    const SourceFile *src; /* file of the code being emitted (messages) */
+} Gen;
+
+/* ---- Identifiers ---------------------------------------------------------- */
+
+/* C++ keywords and macros from the standard headers the runtime includes.
+ * A user identifier that matches gets a trailing '_'. */
+static const char *const reserved[] = {
+    "alignas", "alignof", "and", "and_eq", "asm", "auto", "bitand", "bitor", "bool", "break",
+    "case", "catch", "char", "char8_t", "char16_t", "char32_t", "class", "compl", "concept",
+    "const", "consteval", "constexpr", "constinit", "const_cast", "continue", "co_await",
+    "co_return", "co_yield", "decltype", "default", "delete", "do", "double", "dynamic_cast",
+    "else", "enum", "explicit", "export", "extern", "false", "float", "for", "friend", "goto",
+    "if", "inline", "int", "long", "mutable", "namespace", "new", "noexcept", "not", "not_eq",
+    "nullptr", "operator", "or", "or_eq", "private", "protected", "public", "register",
+    "reinterpret_cast", "requires", "return", "short", "signed", "sizeof", "static",
+    "static_assert", "static_cast", "struct", "switch", "template", "this", "thread_local",
+    "throw", "true", "try", "typedef", "typeid", "typename", "union", "unsigned", "using",
+    "virtual", "void", "volatile", "wchar_t", "while", "xor", "xor_eq", "final", "override",
+    "import", "module",
+    /* macros */
+    "NULL", "EOF", "BUFSIZ", "FILENAME_MAX", "FOPEN_MAX", "L_tmpnam", "TMP_MAX", "SEEK_SET",
+    "SEEK_CUR", "SEEK_END", "EXIT_SUCCESS", "EXIT_FAILURE", "RAND_MAX", "MB_CUR_MAX",
+    "CLOCKS_PER_SEC", "SIGINT", "SIGTERM", "SIGABRT", "SIGFPE", "SIGILL", "SIGSEGV", "SIG_DFL",
+    "SIG_IGN", "SIG_ERR", "errno", "stdin", "stdout", "stderr", "assert", "offsetof", "setjmp",
+    "va_start", "va_end", "va_arg", "va_copy", "major", "minor", "makedev", "unix", "linux",
+    "INT8_MIN", "INT8_MAX", "INT16_MIN", "INT16_MAX", "INT32_MIN", "INT32_MAX", "INT64_MIN",
+    "INT64_MAX", "UINT8_MAX", "UINT16_MAX", "UINT32_MAX", "UINT64_MAX", "SIZE_MAX", "INTMAX_MAX",
+    "INTMAX_MIN", "UINTMAX_MAX", "INTPTR_MAX", "INTPTR_MIN", "UINTPTR_MAX", "PTRDIFF_MAX",
+    "PTRDIFF_MIN", "CHAR_BIT", "INT_MAX", "INT_MIN", "LONG_MAX", "LONG_MIN", "EDOM", "ERANGE",
+    "EILSEQ",
+};
+
+static void emit_ident(Gen *g, StrView name) {
+    bool escape = false;
+    for (size_t i = 0; i < sizeof reserved / sizeof reserved[0] && !escape; i++) {
+        escape = sv_eq_cstr(name, reserved[i]);
+    }
+    /* Identifiers with "__" or a leading "_X" are reserved in C++. */
+    bool underscore = (name.len > 1 && name.ptr[0] == '_' && name.ptr[1] >= 'A' && name.ptr[1] <= 'Z');
+    for (size_t i = 0; i + 1 < name.len; i++) {
+        if (name.ptr[i] == '_' && name.ptr[i + 1] == '_') underscore = true;
+    }
+    /* "coil_" names belong to generated members (coil_new1, coil_str, ...). */
+    if (name.len >= 5 && memcmp(name.ptr, "coil_", 5) == 0) underscore = true;
+    if (underscore) sb_append(g->out, "u");
+    sb_append_sv(g->out, name);
+    if (escape) sb_append(g->out, "_");
+}
+
+static void emit_ident_cstr(Gen *g, const char *s, size_t len) {
+    StrView v = {s, len};
+    emit_ident(g, v);
+}
+
+/* ::coil_user::a::b */
+static void emit_namespace(Gen *g, const char *package) {
+    sb_append(g->out, "::coil_user");
+    const char *p = package;
+    while (*p) {
+        const char *dot = strchr(p, '.');
+        size_t n = dot ? (size_t)(dot - p) : strlen(p);
+        sb_append(g->out, "::");
+        emit_ident_cstr(g, p, n);
+        p += n + (dot ? 1 : 0);
+    }
+}
+
+static void emit_class_name(Gen *g, const ClassSym *c) {
+    if (c->cpp_name) {
+        sb_append(g->out, c->cpp_name);
+        return;
+    }
+    emit_namespace(g, c->package);
+    sb_append(g->out, "::");
+    emit_ident(g, c->name);
+}
+
+/* Opens "namespace coil_user::a::b {" (C++17 nested namespace). */
+static void open_namespace(Gen *g, const char *package) {
+    sb_append(g->out, "namespace ");
+    StrBuf ns = {0};
+    Gen tmp = {&ns, NULL};
+    emit_namespace(&tmp, package);
+    sb_append(g->out, ns.data + 2); /* drop the leading "::" */
+    sb_free(&ns);
+    sb_append(g->out, " {\n");
+}
+
+/* The plain C++ type of a value. */
+static void emit_type(Gen *g, Type t) {
+    switch (t.kind) {
+    case TY_VOID: sb_append(g->out, "void"); break;
+    case TY_BOOL: sb_append(g->out, "::coil::Boolean"); break;
+    case TY_INT: sb_append(g->out, "::coil::Int"); break;
+    case TY_FLOAT: sb_append(g->out, "::coil::Float"); break;
+    case TY_DOUBLE: sb_append(g->out, "::coil::Double"); break;
+    case TY_CHAR: sb_append(g->out, "::coil::Char"); break;
+    case TY_STRING: sb_append(g->out, "::coil::String"); break;
+    case TY_OBJECT:
+    case TY_CLASS:
+        emit_class_name(g, t.cls);
+        if (t.nargs) {
+            /* ::coil::util::Map<::coil::String, ::coil::Int> */
+            sb_append(g->out, "<");
+            for (unsigned i = 0; i < t.nargs; i++) {
+                if (i) sb_append(g->out, ", ");
+                emit_type(g, t.args[i]);
+            }
+            sb_append(g->out, ">");
+        }
+        break;
+    case TY_PARAM:
+    case TY_NULL:
+    case TY_ERROR: sb_append(g->out, "/*error*/ void"); break;
+    }
+}
+
+/* The C++ type of a variable, field, parameter or return value: every Coil
+ * value may be null, so all storage is Nullable<T> (void stays void). */
+static void emit_storage_type(Gen *g, Type t) {
+    if (t.kind == TY_VOID) {
+        sb_append(g->out, "void");
+        return;
+    }
+    sb_append(g->out, "::coil::Nullable<");
+    emit_type(g, t);
+    sb_append(g->out, ">");
+}
+
+static void indent(Gen *g, int depth) {
+    for (int i = 0; i < depth; i++) sb_append(g->out, "    ");
+}
+
+/* C++ name of a method: overloads get distinct names (name_ovl1, name_ovl2,
+ * ...), so C++ never has to redo Coil's overload resolution. */
+static void emit_method_name(Gen *g, const MethodSym *m) {
+    emit_ident(g, m->name);
+    if (m->overload) sb_printf(g->out, "_ovl%u", m->overload);
+}
+
+/* ---- Expressions ---------------------------------------------------------- */
+/* Three ways to emit an expression:
+ *   emit_expr   as computed: storage reads stay Nullable<T>, operators give T
+ *   emit_value  a plain T, unwrapping storage (NullPointerException if null)
+ *   emit_any    for places that accept null (concat, ==, log args, stores):
+ *               like emit_expr, with the null literal as ::coil::null */
+
+static void emit_expr(Gen *g, const Expr *e);
+static void emit_call(Gen *g, const Expr *e);
+static void emit_new(Gen *g, const Expr *e);
+static void emit_binary(Gen *g, const Expr *e);
+
+/* Does emit_expr produce a Nullable<T> rather than a plain T? */
+static bool is_stored(const Expr *e) {
+    switch (e->kind) {
+    case EXPR_NAME:
+    case EXPR_MEMBER:
+        if (e->ref == REF_LOCAL) return true;
+        return e->ref == REF_FIELD && !e->sym.field->is_logger;
+    case EXPR_CALL: {
+        const MethodSym *m = e->as.call.callee->sym.method;
+        return m->owner->library != LIB_LOGGER && m->ret.kind != TY_VOID && m->kind != MK_EQUALS;
+    }
+    case EXPR_ASSIGN: return true;
+    default: return false;
+    }
+}
+
+/* The expression's Coil source text as a C++ string literal (for messages). */
+static void emit_source_text(Gen *g, Span sp) {
+    const char *s = g->src->text + sp.offset;
+    size_t n = sp.length > 60 ? 57 : sp.length;
+    sb_append(g->out, "\"");
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c == '"' || c == '\\') {
+            char esc[2] = {'\\', (char)c};
+            sb_append_n(g->out, esc, 2);
+        } else if (c < 0x20 || c == 0x7F) {
+            sb_append(g->out, " ");
+        } else if (c == '?') {
+            sb_append(g->out, "\\?"); /* never form a trigraph */
+        } else {
+            sb_append_n(g->out, (const char *)&c, 1);
+        }
+    }
+    if (n < sp.length) sb_append(g->out, "...");
+    sb_append(g->out, "\"");
+}
+
+static void emit_value(Gen *g, const Expr *e) {
+    if (!is_stored(e)) {
+        emit_expr(g, e);
+        return;
+    }
+    sb_append(g->out, "(");
+    emit_expr(g, e);
+    sb_append(g->out, ").get(");
+    emit_source_text(g, e->span);
+    sb_append(g->out, ")");
+}
+
+static void emit_any(Gen *g, const Expr *e) { emit_expr(g, e); }
+
+/* A field's C++ name; renamed when a generated getter (Lombok's isActive()
+ * for a Boolean field named isActive) has the same name. */
+static void emit_field_name(Gen *g, const FieldSym *f) {
+    emit_ident(g, f->name);
+    if (f->renamed) sb_append(g->out, "_coilfield");
+}
+
+/* A field, read through `object` (NULL: this object). Reading an instance
+ * field through a null object throws NullPointerException. */
+static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
+    if (f->modifiers & MOD_STATIC) {
+        emit_class_name(g, f->owner);
+        sb_append(g->out, "::");
+    } else if (object && object->kind == EXPR_THIS) {
+        sb_append(g->out, "this->");
+    } else if (object) {
+        emit_value(g, object);
+        sb_append(g->out, ".");
+    } else {
+        sb_append(g->out, "this->");
+    }
+    emit_field_name(g, f);
+}
+
+/* "..." Coil string literal -> ::coil::String("...", byte_count). */
+static void emit_string(Gen *g, StrView lit) {
+    sb_append(g->out, "::coil::String(\"");
+    size_t bytes = 0;
+    for (size_t i = 1; i + 1 < lit.len; i++) {
+        char c = lit.ptr[i];
+        if (c == '\\') {
+            char n = lit.ptr[++i];
+            if (n == '0') {
+                sb_append(g->out, "\\000"); /* a following digit must not extend it */
+            } else {
+                char esc[2] = {'\\', n};
+                sb_append_n(g->out, esc, 2);
+            }
+        } else if (c == '?') {
+            sb_append(g->out, "\\?");
+        } else {
+            sb_append_n(g->out, &c, 1);
+        }
+        bytes++;
+    }
+    sb_printf(g->out, "\", %zu)", bytes);
+}
+
+static bool is_builtin_type(Type t) {
+    return t.kind == TY_BOOL || t.kind == TY_INT || t.kind == TY_FLOAT || t.kind == TY_DOUBLE ||
+           t.kind == TY_CHAR || t.kind == TY_STRING;
+}
+
+/* Call arguments. In a varargs call the trailing ones are collected into a
+ * List: f(1, ::coil::util::List<::coil::Int>::coil_of(2, 3)). Library
+ * methods are overloaded in C++ too (Math.abs(Int) / abs(Double)), so an
+ * argument for a builtin-typed parameter is converted to exactly that type,
+ * and C++ picks the overload sema chose. `recv`, if given, comes first: the
+ * receiver of a builtin type's method ("s".length() -> length("s")). */
+static void emit_args_with(Gen *g, const Expr *e, const ExprList *args, const Expr *recv) {
+    const MethodSym *m = e->kind == EXPR_CALL ? e->as.call.callee->sym.method : e->sym.method;
+    bool library = m && m->owner->library != LIB_NONE && m->owner->library != LIB_LOGGER;
+    sb_append(g->out, "(");
+    if (recv) {
+        emit_value(g, recv);
+        if (args->count) sb_append(g->out, ", ");
+    }
+    size_t fixed = e->packed ? e->pack_from : args->count;
+    for (size_t i = 0; i < fixed; i++) {
+        if (i) sb_append(g->out, ", ");
+        if (library && i < m->param_count && is_builtin_type(m->params[i])) {
+            emit_storage_type(g, m->params[i]);
+            sb_append(g->out, "(");
+            emit_any(g, args->items[i]);
+            sb_append(g->out, ")");
+        } else {
+            emit_any(g, args->items[i]);
+        }
+    }
+    if (e->packed) {
+        if (fixed) sb_append(g->out, ", ");
+        emit_type(g, e->pack);
+        sb_append(g->out, "::coil_of(");
+        for (size_t i = fixed; i < args->count; i++) {
+            if (i > fixed) sb_append(g->out, ", ");
+            emit_any(g, args->items[i]);
+        }
+        sb_append(g->out, ")");
+    }
+    sb_append(g->out, ")");
+}
+
+static void emit_args(Gen *g, const Expr *e, const ExprList *args) { emit_args_with(g, e, args, NULL); }
+
+/* The receiver of an instance call, as a plain object. */
+static void emit_receiver(Gen *g, const Expr *callee) {
+    if (callee->kind == EXPR_NAME) {
+        sb_append(g->out, "(*this)");
+    } else {
+        emit_value(g, callee->as.member.object);
+    }
+}
+
+static void emit_call_plain(Gen *g, const Expr *e) {
+    const Expr *callee = e->as.call.callee;
+    const MethodSym *m = callee->sym.method;
+    if (callee->kind == EXPR_THIS) {
+        /* this(...): run the other constructor on this object */
+        sb_printf(g->out, "this->coil_init%u", m->overload);
+        emit_args(g, e, &e->as.call.args);
+        return;
+    }
+    if (m->kind == MK_EQUALS) {
+        /* Identity, without copying either side. */
+        sb_append(g->out, "::coil::rt::same(");
+        emit_receiver(g, callee);
+        sb_append(g->out, ", ");
+        emit_any(g, e->as.call.args.items[0]);
+        sb_append(g->out, ")");
+        return;
+    }
+    if (m->owner->library == LIB_BUILTIN && !(m->modifiers & MOD_STATIC)) {
+        /* "s".length() -> ::coil::lang::StringOps::length("s") */
+        emit_class_name(g, m->owner);
+        sb_append(g->out, "::");
+        emit_method_name(g, m);
+        emit_args_with(g, e, &e->as.call.args, callee->as.member.object);
+        return;
+    }
+    if (m->modifiers & MOD_STATIC) {
+        if (e->inst.kind == TY_OBJECT) {
+            emit_type(g, e->inst); /* List<::coil::Int>::of */
+        } else {
+            emit_class_name(g, m->owner);
+        }
+        sb_append(g->out, "::");
+    } else if (callee->kind == EXPR_NAME) {
+        sb_append(g->out, "this->");
+    } else {
+        emit_value(g, callee->as.member.object);
+        sb_append(g->out, ".");
+    }
+    emit_method_name(g, m);
+    emit_args(g, e, &e->as.call.args);
+}
+
+static const char *int_helper(TokenKind op) {
+    switch (op) {
+    case TOK_PLUS: return "::coil::rt::iadd";
+    case TOK_MINUS: return "::coil::rt::isub";
+    case TOK_STAR: return "::coil::rt::imul";
+    case TOK_SLASH: return "::coil::rt::idiv";
+    case TOK_PERCENT: return "::coil::rt::irem";
+    default: return NULL;
+    }
+}
+
+static const char *op_text(TokenKind op) {
+    switch (op) {
+    case TOK_PLUS: return "+";
+    case TOK_MINUS: return "-";
+    case TOK_STAR: return "*";
+    case TOK_SLASH: return "/";
+    case TOK_PERCENT: return "%";
+    case TOK_LT: return "<";
+    case TOK_GT: return ">";
+    case TOK_LE: return "<=";
+    case TOK_GE: return ">=";
+    case TOK_EQ: return "==";
+    case TOK_NE: return "!=";
+    case TOK_AND_AND: return "&&";
+    case TOK_OR_OR: return "||";
+    case TOK_BANG: return "!";
+    default: return "?";
+    }
+}
+
+static void emit_binary_plain(Gen *g, const Expr *e) {
+    TokenKind op = e->as.binary.op;
+    const Expr *l = e->as.binary.lhs, *r = e->as.binary.rhs;
+    if (op == TOK_EQ || op == TOK_NE) {
+        sb_append(g->out, op == TOK_NE ? "!::coil::rt::eq(" : "::coil::rt::eq(");
+        emit_any(g, l);
+        sb_append(g->out, ", ");
+        emit_any(g, r);
+        sb_append(g->out, ")");
+        return;
+    }
+    if (op == TOK_PLUS && e->type.kind == TY_STRING) {
+        sb_append(g->out, "::coil::rt::concat(");
+        emit_any(g, l);
+        sb_append(g->out, ", ");
+        emit_any(g, r);
+        sb_append(g->out, ")");
+        return;
+    }
+    const char *helper = e->type.kind == TY_INT ? int_helper(op) : NULL;
+    if (helper) {
+        sb_printf(g->out, "%s(", helper);
+        emit_value(g, l);
+        sb_append(g->out, ", ");
+        emit_value(g, r);
+        sb_append(g->out, ")");
+        return;
+    }
+    sb_append(g->out, "(");
+    emit_value(g, l);
+    sb_printf(g->out, " %s ", op_text(op));
+    emit_value(g, r);
+    sb_append(g->out, ")");
+}
+
+/* ---- Evaluation order -------------------------------------------------------
+ * Java evaluates operands left to right; C++ leaves the order of function
+ * arguments (and of most operators' operands) unspecified. When it can
+ * matter -- an operand with side effects next to another non-constant one --
+ * the operands are first evaluated into temporaries, in order, inside an
+ * immediately invoked lambda:
+ *   [&]() { auto &&coil_t1 = recv; auto coil_t2 = f(); auto coil_t3 = x;
+ *           return coil_t1.get("recv").m(coil_t2, coil_t3); }()
+ * Receivers are bound by reference (the call may change them); other
+ * operands are copied, which is what passing them does anyway. */
+
+typedef struct {
+    const Expr *e;
+    unsigned id;
+} BoundTemp;
+
+static BoundTemp bound[256];
+static size_t bound_len;
+static unsigned temp_count;
+static bool in_function; /* lambdas outside functions cannot capture */
+
+static unsigned bound_id(const Expr *e) {
+    for (size_t i = bound_len; i-- > 0;) {
+        if (bound[i].e == e) return bound[i].id;
+    }
+    return 0;
+}
+
+/* May evaluating e change state (calls, assignments, new)? */
+static bool impure(const Expr *e) {
+    switch (e->kind) {
+    case EXPR_CALL:
+    case EXPR_ASSIGN:
+    case EXPR_NEW: return true;
+    case EXPR_MEMBER: return impure(e->as.member.object);
+    case EXPR_UNARY: return impure(e->as.unary.operand);
+    case EXPR_BINARY: return impure(e->as.binary.lhs) || impure(e->as.binary.rhs);
+    default: return false;
+    }
+}
+
+/* Values that no side effect can change. */
+static bool is_constant(const Expr *e) {
+    switch (e->kind) {
+    case EXPR_INT:
+    case EXPR_FLOAT:
+    case EXPR_STRING:
+    case EXPR_CHAR:
+    case EXPR_BOOL:
+    case EXPR_NULL:
+    case EXPR_THIS: return true;
+    case EXPR_NAME:
+    case EXPR_MEMBER:
+        return e->ref == REF_CLASS || (e->ref == REF_FIELD && e->sym.field->is_logger);
+    default: return false;
+    }
+}
+
+typedef void (*EmitFn)(Gen *, const Expr *);
+
+/* Emits e with `plain`, first binding ops (in order) if their order matters. */
+static void emit_ordered(Gen *g, const Expr *e, const Expr **ops, const bool *by_ref, size_t n, EmitFn plain) {
+    size_t impure_n = 0, varying = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (impure(ops[i])) impure_n++;
+        if (!is_constant(ops[i])) varying++;
+    }
+    if (impure_n == 0 || varying < 2 || bound_len + n > sizeof bound / sizeof bound[0]) {
+        plain(g, e);
+        return;
+    }
+    size_t mark = bound_len;
+    sb_append(g->out, in_function ? "[&]() { " : "[]() { ");
+    for (size_t i = 0; i < n; i++) {
+        if (is_constant(ops[i])) continue;
+        unsigned id = ++temp_count;
+        sb_printf(g->out, "%s coil_t%u = ", by_ref[i] ? "auto &&" : "auto", id);
+        emit_expr(g, ops[i]);
+        sb_append(g->out, "; ");
+        bound[bound_len].e = ops[i];
+        bound[bound_len].id = id;
+        bound_len++;
+    }
+    sb_append(g->out, "return ");
+    plain(g, e);
+    sb_append(g->out, "; }()");
+    bound_len = mark;
+}
+
+/* Receiver (if evaluated) and arguments of a call or new, in order. */
+static size_t call_operands(const Expr *e, const Expr **ops, bool *by_ref, size_t cap) {
+    size_t n = 0;
+    const ExprList *args = &e->as.new_obj.args;
+    if (e->kind == EXPR_CALL) {
+        const Expr *callee = e->as.call.callee;
+        args = &e->as.call.args;
+        const MethodSym *m = callee->sym.method;
+        if (callee->kind == EXPR_MEMBER && !(m->modifiers & MOD_STATIC)) {
+            ops[n] = callee->as.member.object;
+            by_ref[n++] = true;
+        }
+    }
+    for (size_t i = 0; i < args->count && n < cap; i++) {
+        ops[n] = args->items[i];
+        by_ref[n++] = false;
+    }
+    return n;
+}
+
+static void emit_new_plain(Gen *g, const Expr *e) {
+    if (e->type.cls->library == LIB_UTIL) {
+        emit_type(g, e->type); /* a library class: a C++ constructor */
+    } else {
+        emit_class_name(g, e->type.cls);
+        sb_printf(g->out, "::coil_new%u", e->sym.method->overload);
+    }
+    emit_args(g, e, &e->as.new_obj.args);
+}
+
+static void emit_with_operands(Gen *g, const Expr *e, EmitFn plain) {
+    const Expr *ops[64];
+    bool by_ref[64];
+    size_t n = call_operands(e, ops, by_ref, 64);
+    emit_ordered(g, e, ops, by_ref, n, plain);
+}
+
+static void emit_call(Gen *g, const Expr *e) { emit_with_operands(g, e, emit_call_plain); }
+static void emit_new(Gen *g, const Expr *e) { emit_with_operands(g, e, emit_new_plain); }
+
+static void emit_binary(Gen *g, const Expr *e) {
+    TokenKind op = e->as.binary.op;
+    if (op == TOK_AND_AND || op == TOK_OR_OR) { /* already ordered (and short-circuit) */
+        emit_binary_plain(g, e);
+        return;
+    }
+    const Expr *ops[2] = {e->as.binary.lhs, e->as.binary.rhs};
+    /* == on objects compares identity: keep the objects themselves. */
+    bool same = (op == TOK_EQ || op == TOK_NE);
+    bool by_ref[2] = {same && ops[0]->type.kind == TY_OBJECT, same && ops[1]->type.kind == TY_OBJECT};
+    emit_ordered(g, e, ops, by_ref, 2, emit_binary_plain);
+}
+
+static void emit_expr(Gen *g, const Expr *e) {
+    unsigned id = bound_id(e);
+    if (id) {
+        sb_printf(g->out, "coil_t%u", id);
+        return;
+    }
+    switch (e->kind) {
+    case EXPR_INT: sb_printf(g->out, "::coil::Int(%" PRId64 ")", e->value.i); break;
+    case EXPR_FLOAT: sb_append_sv(g->out, e->as.literal); break;
+    case EXPR_STRING: emit_string(g, e->as.literal); break;
+    case EXPR_CHAR: sb_printf(g->out, "::coil::Char(0x%" PRIX32 ")", e->value.c); break;
+    case EXPR_BOOL: sb_append(g->out, e->as.boolean ? "true" : "false"); break;
+    case EXPR_NULL: sb_append(g->out, "::coil::null"); break;
+    case EXPR_NAME:
+        if (e->ref == REF_FIELD) {
+            emit_field_ref(g, e->sym.field, NULL);
+        } else if (e->ref == REF_CLASS) {
+            emit_class_name(g, e->sym.cls);
+        } else {
+            emit_ident(g, e->as.name);
+        }
+        break;
+    case EXPR_MEMBER: emit_field_ref(g, e->sym.field, e->as.member.object); break;
+    case EXPR_THIS: sb_append(g->out, "(*this)"); break;
+    case EXPR_NEW: emit_new(g, e); break;
+    case EXPR_CALL: emit_call(g, e); break;
+    case EXPR_UNARY:
+        if (e->as.unary.op == TOK_MINUS && e->type.kind == TY_INT) {
+            sb_append(g->out, "::coil::rt::ineg(");
+            emit_value(g, e->as.unary.operand);
+            sb_append(g->out, ")");
+        } else {
+            sb_printf(g->out, "(%s", op_text(e->as.unary.op));
+            emit_value(g, e->as.unary.operand);
+            sb_append(g->out, ")");
+        }
+        break;
+    case EXPR_BINARY: emit_binary(g, e); break;
+    case EXPR_ASSIGN:
+        sb_append(g->out, "(");
+        emit_expr(g, e->as.assign.target);
+        sb_append(g->out, " = ");
+        emit_any(g, e->as.assign.value);
+        sb_append(g->out, ")");
+        break;
+    case EXPR_ERROR:
+    case EXPR_CLASS_LIT:
+    case EXPR_INDEX:
+        /* Rejected by sema. */
+        sb_append(g->out, "/*unsupported*/");
+        break;
+    }
+}
+
+/* ---- Statements ----------------------------------------------------------- */
+
+static void emit_stmt(Gen *g, const Stmt *s, int depth);
+
+/* A local declaration without the terminator. Without an initializer the
+ * local starts as null. */
+static void emit_var(Gen *g, const Stmt *s) {
+    sb_append(g->out, "[[maybe_unused]] ");
+    emit_storage_type(g, s->as.var.resolved);
+    sb_append(g->out, " ");
+    emit_ident(g, s->as.var.name);
+    if (s->as.var.init) {
+        sb_append(g->out, " = ");
+        emit_any(g, s->as.var.init);
+    } else {
+        sb_append(g->out, "{}");
+    }
+}
+
+static void emit_body(Gen *g, const Stmt *s, int depth) {
+    sb_append(g->out, "{\n");
+    if (s->kind == STMT_BLOCK) {
+        for (size_t i = 0; i < s->as.block.count; i++) emit_stmt(g, s->as.block.items[i], depth + 1);
+    } else {
+        emit_stmt(g, s, depth + 1);
+    }
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
+static void emit_if(Gen *g, const Stmt *s, int depth) {
+    sb_append(g->out, "if (");
+    emit_value(g, s->as.if_.cond);
+    sb_append(g->out, ") ");
+    emit_body(g, s->as.if_.then_branch, depth);
+    const Stmt *e = s->as.if_.else_branch;
+    if (e) {
+        sb_append(g->out, " else ");
+        if (e->kind == STMT_IF) {
+            emit_if(g, e, depth);
+        } else {
+            emit_body(g, e, depth);
+        }
+    }
+}
+
+/* Enhanced-for loops in this translation unit, for unique C++ names. */
+static unsigned foreach_count;
+
+/* for (T x : xs) walks xs itself through a Cursor: changing xs inside the
+ * loop throws ConcurrentModificationException at the next element, as in
+ * Java. A null xs throws NullPointerException. */
+static void emit_foreach(Gen *g, const Stmt *s, int depth) {
+    unsigned n = ++foreach_count;
+    const Stmt *var = s->as.foreach.var;
+    sb_append(g->out, "{\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "auto &&coil_src%u = ", n);
+    emit_expr(g, s->as.foreach.iterable);
+    sb_append(g->out, ";\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "auto &coil_seq%u = ::coil::rt::deref(coil_src%u, ", n, n);
+    emit_source_text(g, s->as.foreach.iterable->span);
+    sb_append(g->out, ");\n");
+    indent(g, depth + 1);
+    sb_printf(g->out,
+              "for (::coil::rt::Cursor<std::decay_t<decltype(coil_seq%u)>> coil_cur%u(coil_seq%u); "
+              "coil_cur%u.advance();) {\n",
+              n, n, n, n);
+    indent(g, depth + 2);
+    sb_append(g->out, "[[maybe_unused]] ");
+    emit_storage_type(g, var->as.var.resolved);
+    sb_append(g->out, " ");
+    emit_ident(g, var->as.var.name);
+    sb_printf(g->out, " = coil_cur%u.get();\n", n);
+    const Stmt *body = s->as.foreach.body;
+    if (body->kind == STMT_BLOCK) {
+        for (size_t i = 0; i < body->as.block.count; i++) emit_stmt(g, body->as.block.items[i], depth + 2);
+    } else {
+        emit_stmt(g, body, depth + 2);
+    }
+    indent(g, depth + 1);
+    sb_append(g->out, "}\n");
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
+static void emit_stmt(Gen *g, const Stmt *s, int depth) {
+    indent(g, depth);
+    switch (s->kind) {
+    case STMT_BLOCK:
+        emit_body(g, s, depth);
+        break;
+    case STMT_VAR:
+        emit_var(g, s);
+        sb_append(g->out, ";");
+        break;
+    case STMT_EXPR:
+        emit_expr(g, s->as.expr);
+        sb_append(g->out, ";");
+        break;
+    case STMT_IF: emit_if(g, s, depth); break;
+    case STMT_WHILE:
+        sb_append(g->out, "while (");
+        emit_value(g, s->as.while_.cond);
+        sb_append(g->out, ") ");
+        emit_body(g, s->as.while_.body, depth);
+        break;
+    case STMT_FOR:
+        sb_append(g->out, "for (");
+        if (s->as.for_.init) {
+            if (s->as.for_.init->kind == STMT_VAR) {
+                emit_var(g, s->as.for_.init);
+            } else {
+                emit_expr(g, s->as.for_.init->as.expr);
+            }
+        }
+        sb_append(g->out, "; ");
+        if (s->as.for_.cond) emit_value(g, s->as.for_.cond);
+        sb_append(g->out, "; ");
+        if (s->as.for_.update) emit_expr(g, s->as.for_.update);
+        sb_append(g->out, ") ");
+        emit_body(g, s->as.for_.body, depth);
+        break;
+    case STMT_FOREACH: emit_foreach(g, s, depth); break;
+    case STMT_RETURN:
+        sb_append(g->out, "return");
+        if (s->as.ret) {
+            sb_append(g->out, " ");
+            emit_any(g, s->as.ret);
+        }
+        sb_append(g->out, ";");
+        break;
+    }
+    sb_append(g->out, "\n");
+}
+
+/* ---- Declarations --------------------------------------------------------- */
+
+
+static bool is_static(unsigned mods) { return (mods & MOD_STATIC) != 0; }
+
+/* Static final fields are C++ const, except objects: final fixes the
+ * variable, but the object's methods may still change it, as in Java. */
+static bool is_const_field(const FieldSym *f) {
+    return is_static(f->modifiers) && (f->modifiers & MOD_FINAL) && f->type.kind != TY_OBJECT;
+}
+
+static void emit_param_name(Gen *g, const MethodSym *m, size_t i) {
+    if (m->decl) {
+        emit_ident(g, m->decl->params[i].name);
+    } else {
+        emit_ident(g, m->field->name); /* setter */
+    }
+}
+
+static void emit_params(Gen *g, const MethodSym *m) {
+    sb_append(g->out, "(");
+    for (size_t i = 0; i < m->param_count; i++) {
+        if (i) sb_append(g->out, ", ");
+        sb_append(g->out, "[[maybe_unused]] ");
+        emit_storage_type(g, m->params[i]);
+        sb_append(g->out, " ");
+        emit_param_name(g, m, i);
+    }
+    sb_append(g->out, ")");
+}
+
+/* Implicit equals() has no C++ method: calls compare identities in place. */
+static bool has_cpp_method(const MethodSym *m) { return m->kind != MK_EQUALS; }
+
+static void emit_class_def(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    sb_append(g->out, "class ");
+    emit_ident(g, c->name);
+    sb_append(g->out, " : public ::coil::Object {\npublic:\n");
+    if (c->logger) {
+        sb_printf(g->out, "    static inline const ::coil::Logger log{\"%s\"};\n", c->qualified);
+    }
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        sb_append(g->out, "    ");
+        if (is_static(f->modifiers)) sb_append(g->out, "static ");
+        if (is_const_field(f)) sb_append(g->out, "const ");
+        emit_storage_type(g, f->type);
+        sb_append(g->out, " ");
+        emit_field_name(g, f);
+        sb_append(g->out, ";\n");
+    }
+    /* Constructor k: coil_newk creates an object and runs coil_initk on it. */
+    for (size_t i = 0; i < c->ctor_count; i++) {
+        const MethodSym *m = c->ctors[i];
+        sb_append(g->out, "    static ");
+        emit_ident(g, c->name);
+        sb_printf(g->out, " coil_new%u", m->overload);
+        emit_params(g, m);
+        sb_printf(g->out, ";\n    void coil_init%u", m->overload);
+        emit_params(g, m);
+        sb_append(g->out, ";\n");
+    }
+    sb_append(g->out, "    void coil_fields();\n    ::coil::String coil_str();\n    bool coil_eq(const ");
+    emit_ident(g, c->name);
+    sb_append(g->out, " &o);\n    ::coil::Int coil_hash();\n");
+    for (size_t i = 0; i < c->method_count; i++) {
+        const MethodSym *m = c->methods[i];
+        if (!has_cpp_method(m)) continue;
+        sb_append(g->out, "    ");
+        if (is_static(m->modifiers)) sb_append(g->out, "static ");
+        emit_storage_type(g, m->ret);
+        sb_append(g->out, " ");
+        emit_method_name(g, m);
+        emit_params(g, m);
+        sb_append(g->out, ";\n");
+    }
+    sb_append(g->out, "};\n}\n\n");
+}
+
+static void emit_static_field_def(Gen *g, const FieldSym *f) {
+    g->src = f->owner->src;
+    open_namespace(g, f->owner->package);
+    if (is_const_field(f)) sb_append(g->out, "const ");
+    emit_storage_type(g, f->type);
+    sb_append(g->out, " ");
+    emit_ident(g, f->owner->name);
+    sb_append(g->out, "::");
+    emit_field_name(g, f);
+    if (f->decl->init) {
+        sb_append(g->out, " = ");
+        emit_any(g, f->decl->init);
+    } else {
+        sb_append(g->out, "{}");
+    }
+    sb_append(g->out, ";\n}\n");
+}
+
+/* "Ret Class::name(params) " */
+static void emit_def_head(Gen *g, const ClassSym *c, const char *ret, const char *name, const MethodSym *m) {
+    sb_append(g->out, ret);
+    sb_append(g->out, " ");
+    emit_ident(g, c->name);
+    sb_append(g->out, "::");
+    sb_append(g->out, name);
+    if (m) {
+        emit_params(g, m);
+    } else {
+        sb_append(g->out, "()");
+    }
+    sb_append(g->out, " ");
+}
+
+/* The class's equals(C other): declared, or the implicit one. */
+static const MethodSym *find_equals(const ClassSym *c) {
+    for (size_t i = 0; i < c->method_count; i++) {
+        const MethodSym *m = c->methods[i];
+        if (m->kind == MK_EQUALS) return m;
+        if (m->kind == MK_USER && sv_eq_cstr(m->name, "equals") && m->param_count == 1 &&
+            m->params[0].kind == TY_OBJECT && m->params[0].cls == c) {
+            return m;
+        }
+    }
+    return NULL;
+}
+
+/* Instance field initializers (declaration order), toString support and
+ * the constructors of one class. */
+static void emit_object_support(Gen *g, const ClassSym *c) {
+    g->src = c->src;
+    open_namespace(g, c->package);
+
+    emit_def_head(g, c, "void", "coil_fields", NULL);
+    sb_append(g->out, "{\n");
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (is_static(f->modifiers) || !f->decl->init) continue;
+        sb_append(g->out, "    this->");
+        emit_field_name(g, f);
+        sb_append(g->out, " = ");
+        emit_any(g, f->decl->init);
+        sb_append(g->out, ";\n");
+    }
+    sb_append(g->out, "}\n\n");
+
+    emit_def_head(g, c, "::coil::String", "coil_str", NULL);
+    sb_append(g->out, "{\n    return ::coil::rt::str(this->");
+    emit_method_name(g, c->to_string);
+    sb_append(g->out, "());\n}\n\n");
+
+    /* Equality and hash for Set elements and Map keys: equals(C) and hashCode(). */
+    const MethodSym *eq = find_equals(c);
+    sb_append(g->out, "bool ");
+    emit_ident(g, c->name);
+    sb_append(g->out, "::coil_eq(const ");
+    emit_ident(g, c->name);
+    if (eq->kind == MK_EQUALS) {
+        sb_append(g->out, " &o) {\n    return ::coil::rt::same(*this, o);\n}\n\n");
+    } else {
+        sb_append(g->out, " &o) {\n    return (this->");
+        emit_method_name(g, eq);
+        sb_append(g->out, "(o)).get(\"equals()\");\n}\n\n");
+    }
+    emit_def_head(g, c, "::coil::Int", "coil_hash", NULL);
+    sb_append(g->out, "{\n    return (this->");
+    emit_method_name(g, c->hash_code);
+    sb_append(g->out, "()).get(\"hashCode()\");\n}\n\n");
+
+    for (size_t i = 0; i < c->ctor_count; i++) {
+        const MethodSym *m = c->ctors[i];
+        char name[32];
+        StrBuf cls = {0};
+        Gen cg = {&cls, NULL};
+        emit_ident(&cg, c->name);
+
+        snprintf(name, sizeof name, "coil_new%u", m->overload);
+        emit_def_head(g, c, cls.data, name, m);
+        sb_printf(g->out, "{\n    %s self;\n    self.coil_init%u(", cls.data, m->overload);
+        for (size_t k = 0; k < m->param_count; k++) {
+            sb_append(g->out, k ? ", std::move(" : "std::move(");
+            emit_param_name(g, m, k);
+            sb_append(g->out, ")");
+        }
+        sb_append(g->out, ");\n    return self;\n}\n\n");
+        sb_free(&cls);
+
+        snprintf(name, sizeof name, "coil_init%u", m->overload);
+        emit_def_head(g, c, "void", name, m);
+        sb_append(g->out, "{\n");
+        /* Field initializers run first, unless this(...) runs them. */
+        if (!m->this_call) sb_append(g->out, "    this->coil_fields();\n");
+        if (m->decl) {
+            const StmtList *body = &m->decl->body->as.block;
+            for (size_t k = 0; k < body->count; k++) emit_stmt(g, body->items[k], 1);
+        }
+        sb_append(g->out, "}\n\n");
+    }
+    sb_append(g->out, "}\n\n");
+}
+
+/* Body of a generated or implicit method. */
+static void emit_synthetic_body(Gen *g, const MethodSym *m) {
+    sb_append(g->out, "{\n    ");
+    switch (m->kind) {
+    case MK_GETTER:
+        sb_append(g->out, "return ");
+        emit_field_ref(g, m->field, NULL);
+        break;
+    case MK_SETTER:
+        emit_field_ref(g, m->field, NULL);
+        sb_append(g->out, " = ");
+        emit_ident(g, m->field->name);
+        break;
+    case MK_TO_STRING:
+        /* Java: getClass().getName() + "@" + Integer.toHexString(hashCode()) */
+        sb_printf(g->out, "return ::coil::rt::concat(::coil::String(\"%s@\"), ::coil::rt::hex((this->",
+                  m->owner->qualified);
+        emit_method_name(g, m->owner->hash_code);
+        sb_append(g->out, "()).get(\"hashCode()\")))");
+        break;
+    case MK_HASH_CODE: sb_append(g->out, "return static_cast<::coil::Int>(this->identity())"); break;
+    default: sb_append(g->out, "/*unreachable*/"); break;
+    }
+    sb_append(g->out, ";\n}");
+}
+
+static void emit_method_def(Gen *g, const MethodSym *m) {
+    if (!has_cpp_method(m)) return;
+    g->src = m->owner->src;
+    open_namespace(g, m->owner->package);
+    emit_storage_type(g, m->ret);
+    sb_append(g->out, " ");
+    emit_ident(g, m->owner->name);
+    sb_append(g->out, "::");
+    emit_method_name(g, m);
+    emit_params(g, m);
+    sb_append(g->out, " ");
+    if (m->decl) {
+        emit_body(g, m->decl->body, 0);
+    } else {
+        emit_synthetic_body(g, m);
+    }
+    sb_append(g->out, "\n}\n\n");
+}
+
+static void emit_main(Gen *g, const Program *prog) {
+    const MethodSym *m = prog->entry_main;
+    bool returns_int = m->ret.kind == TY_INT;
+    if (m->param_count) {
+        /* As in Java, the arguments exclude the program name. */
+        sb_append(g->out, "int main(int argc, char **argv) {\n"
+                          "    return ::coil::rt::run_main([&]() -> int {\n"
+                          "        auto coil_args = ::coil::rt::program_args(argc, argv);\n");
+    } else {
+        sb_append(g->out, "int main() {\n    return ::coil::rt::run_main([]() -> int {\n");
+    }
+    StrBuf call = {0};
+    Gen cg = {&call, NULL};
+    if (is_static(m->modifiers)) {
+        emit_class_name(&cg, prog->entry);
+        sb_append(&call, "::");
+    } else {
+        sb_append(g->out, "        auto app = ");
+        emit_class_name(g, prog->entry);
+        sb_printf(g->out, "::coil_new%u();\n", prog->entry_ctor->overload);
+        sb_append(&call, "app.");
+    }
+    emit_method_name(&cg, m);
+    sb_append(&call, m->param_count == 2   ? "(::coil::Int(argc - 1), coil_args)"
+                     : m->param_count == 1 ? "(coil_args)"
+                                           : "()");
+    if (returns_int) {
+        sb_printf(g->out, "        return static_cast<int>((%s).get(\"main()\"));\n", call.data);
+    } else {
+        sb_printf(g->out, "        %s;\n        return 0;\n", call.data);
+    }
+    sb_free(&call);
+    sb_append(g->out, "    });\n}\n");
+}
+
+void codegen_cpp(const Program *prog, StrBuf *out) {
+    Gen g = {out, NULL};
+    foreach_count = 0;
+    temp_count = 0;
+    bound_len = 0;
+    sb_append(out, "// Generated by coil " COIL_VERSION ". Do not edit.\n"
+                   "#include <coil/runtime.hpp>\n\n");
+
+    for (size_t i = 0; i < prog->class_count; i++) {
+        open_namespace(&g, prog->classes[i]->package);
+        sb_append(out, "class ");
+        emit_ident(&g, prog->classes[i]->name);
+        sb_append(out, ";\n}\n");
+    }
+    sb_append(out, "\n");
+
+    /* A class holding another by value needs that one defined first. */
+    for (size_t i = 0; i < prog->class_count; i++) emit_class_def(&g, prog->def_order[i]);
+
+    in_function = false;
+    for (size_t i = 0; i < prog->static_field_count; i++) emit_static_field_def(&g, prog->static_fields[i]);
+    in_function = true;
+    if (prog->static_field_count) sb_append(out, "\n");
+
+    for (size_t i = 0; i < prog->class_count; i++) {
+        const ClassSym *c = prog->classes[i];
+        emit_object_support(&g, c);
+        for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k]);
+    }
+    emit_main(&g, prog);
+}

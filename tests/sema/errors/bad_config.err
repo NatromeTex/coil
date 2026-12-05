@@ -1,0 +1,19 @@
+tests/sema/errors/bad_config/application.toml:1:11: error: 'version' must be a string
+    1 | version = 1
+      |           ^
+tests/sema/errors/bad_config/application.toml:2:8: error: 'name' must be non-empty and contain only letters, digits, '.', '_' or '-'
+    2 | name = "bad name"
+      |        ^~~~~~~~~~
+tests/sema/errors/bad_config/application.toml:3:1: warning: unknown key 'mystery' (ignored)
+    3 | mystery = "x"
+      | ^~~~~~~
+tests/sema/errors/bad_config/application.toml:6:7: error: unsupported C++ standard "C++98" (expected "C++17", "C++20" or "C++23")
+    6 | std = "C++98"
+      |       ^~~~~~~
+tests/sema/errors/bad_config/application.toml:7:1: error: duplicate key 'compiler.std'
+    7 | std = "C++17"
+      | ^~~
+tests/sema/errors/bad_config/application.toml:8:9: error: unterminated array (multi-line arrays are not supported)
+    8 | flags = [1, 2
+      |         ^
+coil: 5 errors

@@ -1,0 +1,64 @@
+tests/sema/errors/generics/src/g/Main.cl:12:5: error: 'List' needs type arguments: List<T>
+   12 |     List raw;
+      |     ^~~~
+tests/sema/errors/generics/src/g/Main.cl:13:5: error: 'Map' takes 2 type arguments (Map<K, V>), found 1
+   13 |     Map<String> half;
+      |     ^~~~~~~~~~~
+tests/sema/errors/generics/src/g/Main.cl:14:5: error: type 'Int' does not take type arguments
+   14 |     Int<String> notGeneric;
+      |     ^~~~~~~~~~~
+tests/sema/errors/generics/src/g/Main.cl:15:5: error: '<>' can only be used with 'new'
+   15 |     List<> diamondType;
+      |     ^~~~~~
+tests/sema/errors/generics/src/g/Main.cl:19:17: error: 'main' must be declared main(), main(List<String> args) or main(Int argc, List<String> argv)
+   19 |     static void main(Int count) {
+      |                 ^~~~
+tests/sema/errors/generics/src/g/Main.cl:21:27: error: cannot convert 'List<Int>' to 'List<Double>'
+   21 |         List<Double> ds = ints;
+      |                           ^~~~
+tests/sema/errors/generics/src/g/Main.cl:23:26: error: cannot convert 'Collection<Int>' to 'List<Int>'
+   23 |         List<Int> back = c;
+      |                          ^
+tests/sema/errors/generics/src/g/Main.cl:24:14: error: no overload of 'add' accepts (String); candidates: add(T), add(Int, T)
+   24 |         ints.add("x");
+      |              ^~~
+tests/sema/errors/generics/src/g/Main.cl:25:18: error: argument 1 of 'get(Int)': cannot convert 'String' to 'Int'
+   25 |         ints.get("0");
+      |                  ^~~
+tests/sema/errors/generics/src/g/Main.cl:26:20: error: cannot convert 'Int' to 'String'
+   26 |         String s = ints.get(0);
+      |                    ^~~~~~~~~~~
+tests/sema/errors/generics/src/g/Main.cl:27:35: error: 'Collection' is abstract; cannot be instantiated
+   27 |         Collection<Int> abs = new Collection<>();
+      |                                   ^~~~~~~~~~~~
+tests/sema/errors/generics/src/g/Main.cl:28:23: error: cannot use '<>' with non-generic class 'g.Item'
+   28 |         Item it = new Item<>();
+      |                       ^~~~~~
+tests/sema/errors/generics/src/g/Main.cl:29:30: error: cannot infer type arguments for 'of': the arguments and the target type do not agree on one type
+   29 |         Set<String> ss = Set.of(1, 2);
+      |                              ^~
+tests/sema/errors/generics/src/g/Main.cl:30:34: error: no overload of 'of' accepts (String, Int, String); candidates: of(), of(K, V), of(K, V, K, V), ... (11 in all)
+   30 |         Map<String, Int> m = Map.of("a", 1, "b");
+      |                                  ^~
+tests/sema/errors/generics/src/g/Main.cl:32:15: error: sort() needs elements with a natural order (Int, Double, String, ...); 'g.Item' has none
+   32 |         items.sort();
+      |               ^~~~
+tests/sema/errors/generics/src/g/Main.cl:33:14: error: cannot call instance method 'size' through class 'List'
+   33 |         List.size();
+      |              ^~~~
+tests/sema/errors/generics/src/g/Main.cl:34:14: error: cannot convert element type 'Int' to 'String'
+   34 |         for (String x : ints) {}
+      |              ^~~~~~~~
+tests/sema/errors/generics/src/g/Main.cl:35:22: error: for-each needs a List, Set or other Iterable, found 'Int'
+   35 |         for (Int y : 5) {}
+      |                      ^
+tests/sema/errors/generics/src/g/Main.cl:36:17: error: argument 2 of 'many(Int...)': cannot convert 'String' to 'Int'
+   36 |         many(1, "two");
+      |                 ^~~~~
+tests/sema/errors/generics/src/g/Main.cl:42:22: error: cannot infer type arguments for 'of'; declare the type of the variable it is assigned to
+   42 |         Int n = List.of();
+      |                      ^~
+tests/sema/errors/generics/src/g/Main.cl:43:24: error: operator '==' cannot be applied to 'List<Int>' and 'Set<Int>'
+   43 |         Boolean same = new List<Int>() == new Set<Int>();
+      |                        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+coil: 21 errors

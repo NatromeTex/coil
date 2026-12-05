@@ -1,0 +1,4 @@
+ INFO t.Main : ok: 17
+--- stderr
+Exception in main: NumberFormatException: For input string: "12abc"
+--- exit 1

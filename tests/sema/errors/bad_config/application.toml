@@ -1,0 +1,8 @@
+version = 1
+name = "bad name"
+mystery = "x"
+
+[compiler]
+std = "C++98"
+std = "C++17"
+flags = [1, 2

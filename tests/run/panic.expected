@@ -1,0 +1,4 @@
+ INFO p.Panic : before
+--- stderr
+Exception in main: ArithmeticException: / by zero
+--- exit 1

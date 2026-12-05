@@ -1,0 +1,82 @@
+tests/sema/errors/objects/src/app/App.cl:37:22: error: final field 'LIMIT' must be initialized
+   37 |     static final Int LIMIT;
+      |                      ^~~~~
+tests/sema/errors/objects/src/app/App.cl:59:12: error: modifier 'static' is not allowed on a constructor
+   59 |     static Bad(Int x) {}
+      |            ^~~
+tests/sema/errors/objects/src/app/App.cl:60:5: error: constructor 'Bad(Int)' is already defined in class 'app.Bad'
+   60 |     Bad(Int y) {}
+      |     ^~~
+tests/sema/errors/objects/src/app/App.cl:61:5: error: constructor 'Bad(Int)' is already defined in class 'app.Bad'
+   61 |     Bad(Int z) {}
+      |     ^~~
+tests/sema/errors/objects/src/app/App.cl:63:5: error: annotation '@Getter' cannot be used on a method
+   63 |     @Getter void m() {}
+      |     ^~~~~~~
+tests/sema/errors/objects/src/app/App.cl:64:13: error: cannot find symbol 'AccessLevel' (missing 'import coil.AccessLevel;'?)
+   64 |     @Setter(AccessLevel.PRIVATE) Int a;
+      |             ^~~~~~~~~~~
+tests/sema/errors/objects/src/app/App.cl:65:13: error: @Getter argument must be an access level such as AccessLevel.PRIVATE
+   65 |     @Getter(Level.PRIVATE) Int b;
+      |             ^~~~~~~~~~~~~
+tests/sema/errors/objects/src/app/App.cl:66:23: error: cannot generate a setter for final field 'c'
+   66 |     @Setter final Int c = 1;
+      |                       ^
+tests/sema/errors/objects/src/app/App.cl:62:9: error: 'toString()' must be declared 'public String toString()'
+   62 |     Int toString() { return 1; }
+      |         ^~~~~~~~
+tests/sema/errors/objects/src/app/App.cl:9:10: error: field 'next' makes 'app.Node' contain itself; objects are values, so a class cannot contain an instance of itself
+    9 |     Node next;
+      |          ^~~~
+tests/sema/errors/objects/src/app/App.cl:17:10: error: field 'ping' makes 'app.Ping' contain itself; objects are values, so a class cannot contain an instance of itself
+   17 |     Ping ping;
+      |          ^~~~
+tests/sema/errors/objects/src/app/App.cl:73:10: error: instance 'main' needs a no-argument constructor in 'app.App' (or make 'main' static)
+   73 |     void main() {
+      |          ^~~~
+tests/sema/errors/objects/src/app/App.cl:30:9: error: call to 'this(...)' must be the first statement in a constructor
+   30 |         this(x);
+      |         ^~~~~~~
+tests/sema/errors/objects/src/app/App.cl:26:15: error: recursive constructor invocation
+   26 |     Chain() { this(1); }
+      |               ^~~~~~~
+tests/sema/errors/objects/src/app/App.cl:27:20: error: recursive constructor invocation
+   27 |     Chain(Int a) { this(); }
+      |                    ^~~~~~
+tests/sema/errors/objects/src/app/App.cl:44:5: error: final field 'other' is not initialized by constructor 'Finals()'
+   44 |     Finals() {
+      |     ^~~~~~
+tests/sema/errors/objects/src/app/App.cl:50:9: error: cannot assign to final field 'id'
+   50 |         this.id = 5;
+      |         ^~~~~~~
+tests/sema/errors/objects/src/app/App.cl:54:9: error: cannot assign to final field 'id'
+   54 |         id = 0;
+      |         ^~
+tests/sema/errors/objects/src/app/App.cl:74:22: error: constructor 'Node()' expects 0 arguments, found 1
+   74 |         Node n = new Node(1);
+      |                      ^~~~
+tests/sema/errors/objects/src/app/App.cl:75:23: error: 'Shape' has private access in 'app.Shape'
+   75 |         Shape s = new Shape(4);
+      |                       ^~~~~
+tests/sema/errors/objects/src/app/App.cl:76:21: error: cannot instantiate builtin type 'Int' with 'new'
+   76 |         Int i = new Int();
+      |                     ^~~
+tests/sema/errors/objects/src/app/App.cl:77:9: error: 'coil.Logger' cannot be used as a type
+   77 |         Logger l = new Logger();
+      |         ^~~~~~
+tests/sema/errors/objects/src/app/App.cl:77:24: error: 'coil.Logger' cannot be instantiated
+   77 |         Logger l = new Logger();
+      |                        ^~~~~~
+tests/sema/errors/objects/src/app/App.cl:80:24: error: operator '==' cannot be applied to 'app.Ping' and 'app.Node'
+   80 |         Boolean same = p == n;
+      |                        ^~~~~~
+tests/sema/errors/objects/src/app/App.cl:81:9: error: class 'app.Node' does not take type arguments
+   81 |         Node<Int> typed = null;
+      |         ^~~~~~~~~
+tests/sema/errors/objects/src/app/App.cl:82:9: error: call to 'this(...)' must be the first statement in a constructor
+   82 |         this(1);
+      |         ^~~~~~~
+tests/sema/errors/objects/src/app/App.cl:86:18: error: cannot use 'this' in a static context
+   86 |         App me = this;
+      |                  ^~~~
+coil: 27 errors

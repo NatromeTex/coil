@@ -252,6 +252,12 @@ static TypeRef *parse_type(Parser *p) {
     }
     t->name = parse_qualname(p, "type name");
     if (t->name.count > 0 && match(p, TOK_LT)) {
+        if (match(p, TOK_GT)) {
+            t->diamond = true;
+            t->span = span_from(p, start);
+            leave(p);
+            return t;
+        }
         TypeVec args = {0};
         do {
             vec_push(&args, parse_type(p));
@@ -286,6 +292,12 @@ static bool looks_like_var_decl(const Parser *p) {
     if (at(p, TOK_KW_FINAL)) return true;
     size_t i = p->pos;
     return skip_type(p, &i, 0) && p->toks[i].kind == TOK_IDENT;
+}
+
+/* `[final] Type name :` starts an enhanced for. */
+static bool looks_like_foreach(const Parser *p) {
+    size_t i = p->pos + (at(p, TOK_KW_FINAL) ? 1 : 0);
+    return skip_type(p, &i, 0) && p->toks[i].kind == TOK_IDENT && p->toks[i + 1].kind == TOK_COLON;
 }
 
 /* ---- Expressions ---------------------------------------------------------- */
@@ -342,6 +354,10 @@ static Expr *parse_primary(Parser *p) {
     case TOK_KW_NULL:
         advance(p);
         e = new_expr(p, EXPR_NULL);
+        break;
+    case TOK_KW_THIS:
+        advance(p);
+        e = new_expr(p, EXPR_THIS);
         break;
     case TOK_IDENT:
         advance(p);
@@ -581,8 +597,17 @@ static Stmt *parse_stmt(Parser *p) {
         break;
     case TOK_KW_FOR:
         advance(p);
-        s = new_stmt(p, STMT_FOR);
         expect(p, TOK_LPAREN, "after 'for'");
+        if (looks_like_foreach(p)) {
+            s = new_stmt(p, STMT_FOREACH);
+            s->as.foreach.var = parse_var_decl(p);
+            expect(p, TOK_COLON, "after enhanced 'for' variable");
+            s->as.foreach.iterable = parse_expr(p);
+            expect(p, TOK_RPAREN, "after enhanced 'for' clause");
+            s->as.foreach.body = parse_stmt(p);
+            break;
+        }
+        s = new_stmt(p, STMT_FOR);
         if (!at(p, TOK_SEMI)) {
             s->as.for_.init = looks_like_var_decl(p) ? parse_var_decl(p) : parse_expr_stmt(p);
         }
@@ -701,6 +726,7 @@ static Param parse_param(Parser *p) {
     FINISH_LIST(p, annots, prm.annotations, prm.annotation_count);
     prm.is_final = match(p, TOK_KW_FINAL);
     prm.type = parse_type(p);
+    prm.is_varargs = match(p, TOK_ELLIPSIS);
     if (at(p, TOK_IDENT)) {
         prm.name = tok_text(p, advance(p));
     } else {
@@ -711,7 +737,7 @@ static Param parse_param(Parser *p) {
 }
 
 /* Returns false if no member could be built. */
-static bool parse_member(Parser *p, Member *m) {
+static bool parse_member(Parser *p, Member *m, StrView class_name) {
     size_t start = p->pos;
     memset(m, 0, sizeof *m);
     parse_prefix(p, &m->annotations, &m->annotation_count, &m->modifiers);
@@ -720,11 +746,16 @@ static bool parse_member(Parser *p, Member *m) {
         error_at(p, peek(p)->offset, peek(p)->length, "nested classes are not supported");
         return false;
     }
+    bool is_ctor = false;
     if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_LPAREN) {
-        error_at(p, peek(p)->offset, peek(p)->length, "constructors are not supported yet");
-        return false;
-    }
-    if (!match(p, TOK_KW_VOID)) {
+        const Token *t = peek(p);
+        StrView n = tok_text(p, t);
+        if (n.len != class_name.len || memcmp(n.ptr, class_name.ptr, n.len) != 0) {
+            error_at(p, t->offset, t->length, "invalid method declaration; return type required");
+            return false;
+        }
+        is_ctor = true;
+    } else if (!match(p, TOK_KW_VOID)) {
         if (!at(p, TOK_IDENT)) {
             error_expected(p, "member declaration");
             return false;
@@ -740,7 +771,7 @@ static bool parse_member(Parser *p, Member *m) {
     m->name_span = tok_span(name);
 
     if (match(p, TOK_LPAREN)) {
-        m->kind = MEMBER_METHOD;
+        m->kind = is_ctor ? MEMBER_CONSTRUCTOR : MEMBER_METHOD;
         ParamVec params = {0};
         if (!at(p, TOK_RPAREN)) {
             do {
@@ -749,6 +780,12 @@ static bool parse_member(Parser *p, Member *m) {
         }
         expect(p, TOK_RPAREN, "to close parameter list");
         FINISH_LIST(p, params, m->params, m->param_count);
+        for (size_t i = 0; i + 1 < m->param_count; i++) {
+            if (m->params[i].is_varargs) {
+                error_at(p, m->params[i].span.offset, m->params[i].span.length,
+                         "only the last parameter can be varargs ('...')");
+            }
+        }
         m->body = parse_block(p, "to begin method body");
     } else {
         m->kind = MEMBER_FIELD;
@@ -781,7 +818,7 @@ static void parse_class(Parser *p, ClassDecl *c, size_t start) {
     while (!at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
         size_t before = p->pos;
         Member m;
-        if (parse_member(p, &m)) vec_push(&members, m);
+        if (parse_member(p, &m, c->name)) vec_push(&members, m);
         sync(p, before, SYNC_MEMBER);
     }
     expect(p, TOK_RBRACE, "to close class body");

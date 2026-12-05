@@ -1,0 +1,4 @@
+ INFO t.Main : get(1) = b
+--- stderr
+Exception in main: IndexOutOfBoundsException: Index 2 out of bounds for length 2
+--- exit 1

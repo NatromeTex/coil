@@ -1,0 +1,10 @@
+tests/sema/errors/entry_main/src/b/B.cl:1:1: error: multiple entry classes ('a.A' is already the entry)
+    1 | entry b.B;
+      | ^~~~~~~~~~
+tests/sema/errors/entry_main/src/a/A.cl:4:12: error: 'main' must be declared main(), main(List<String> args) or main(Int argc, List<String> argv)
+    4 |     String main(Int argc) {
+      |            ^~~~
+tests/sema/errors/entry_main/src/a/A.cl:4:12: error: 'main' must return void or Int, not 'String'
+    4 |     String main(Int argc) {
+      |            ^~~~
+coil: 3 errors

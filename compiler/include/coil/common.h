@@ -68,4 +68,17 @@ void arena_free(Arena *arena);
         (v)->len = (v)->cap = 0; \
     } while (0)
 
+/* Growable NUL-terminated string. Zero-initialise. */
+typedef struct {
+    char *data;
+    size_t len;
+    size_t cap;
+} StrBuf;
+
+void sb_append(StrBuf *sb, const char *s);
+void sb_append_n(StrBuf *sb, const char *s, size_t n);
+void sb_append_sv(StrBuf *sb, StrView sv);
+void sb_printf(StrBuf *sb, const char *fmt, ...) COIL_PRINTF(2, 3);
+void sb_free(StrBuf *sb);
+
 #endif

@@ -1,0 +1,22 @@
+tests/sema/errors/access/src/app/App.cl:3:8: error: class 'lib.Hidden' is not public in package 'lib'
+    3 | import lib.Hidden;
+      |        ^~~~~~~~~~
+tests/sema/errors/access/src/app/App.cl:5:8: error: cannot find class 'lib.Nothing'
+    5 | import lib.Nothing;
+      |        ^~~~~~~~~~~
+tests/sema/errors/access/src/app/App.cl:6:8: error: 'lib' is a package; import a class from it
+    6 | import lib;
+      |        ^~~
+tests/sema/errors/access/src/app/App.cl:10:21: error: 'secret' has private access in 'lib.Api'
+   10 |         Int a = Api.secret;
+      |                     ^~~~~~
+tests/sema/errors/access/src/app/App.cl:11:21: error: 'internal' is not public in 'lib.Api' and cannot be used outside package 'lib'
+   11 |         Int b = Api.internal;
+      |                     ^~~~~~~~
+tests/sema/errors/access/src/app/App.cl:13:13: error: 'privateHelper' has private access in 'lib.Api'
+   13 |         Api.privateHelper();
+      |             ^~~~~~~~~~~~~
+tests/sema/errors/access/src/app/App.cl:14:13: error: 'packageHelper' is not public in 'lib.Api' and cannot be used outside package 'lib'
+   14 |         Api.packageHelper();
+      |             ^~~~~~~~~~~~~
+coil: 7 errors

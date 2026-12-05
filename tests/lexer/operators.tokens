@@ -22,6 +22,8 @@
 1:47 BANG '!'
 1:49 AND_AND '&&'
 1:52 OR_OR '||'
+1:55 COLON ':'
+1:57 ELLIPSIS '...'
 2:1 IDENT 'List'
 2:5 LT '<'
 2:6 IDENT 'List'

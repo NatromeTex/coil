@@ -1,4 +1,4 @@
-tests/parser/errors/constructor.cl:2:5: error: constructors are not supported yet
-    2 |     A() {
+tests/parser/errors/constructor.cl:4:5: error: invalid method declaration; return type required
+    4 |     B(Int x) {
       |     ^
 coil: 1 error

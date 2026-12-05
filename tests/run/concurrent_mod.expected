@@ -1,0 +1,5 @@
+ INFO t.Main : visit 1
+ INFO t.Main : visit 2
+--- stderr
+Exception in main: ConcurrentModificationException
+--- exit 1

@@ -1,0 +1,4 @@
+tests/sema/errors/reserved/src/coil/Mine.cl:1:1: error: package 'coil' is reserved for the Coil library
+    1 | entry coil.Mine;
+      | ^
+coil: 1 error

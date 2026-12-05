@@ -1,0 +1,16 @@
+tests/sema/errors/wrong_args/src/app/App.cl:12:9: error: method 'add(Int, Int)' expects 2 arguments, found 1
+   12 |         add(1);
+      |         ^~~~~~
+tests/sema/errors/wrong_args/src/app/App.cl:13:9: error: method 'add(Int, Int)' expects 2 arguments, found 3
+   13 |         add(1, 2, 3);
+      |         ^~~~~~~~~~~~
+tests/sema/errors/wrong_args/src/app/App.cl:14:13: error: argument 1 of 'add(Int, Int)': cannot convert 'String' to 'Int'
+   14 |         add("1", 2.5);
+      |             ^~~
+tests/sema/errors/wrong_args/src/app/App.cl:14:18: error: argument 2 of 'add(Int, Int)': cannot convert 'Double' to 'Int'
+   14 |         add("1", 2.5);
+      |                  ^~~
+tests/sema/errors/wrong_args/src/app/App.cl:16:13: error: 'coil.Logger' has no method 'trace'
+   16 |         log.trace("x");
+      |             ^~~~~
+coil: 5 errors

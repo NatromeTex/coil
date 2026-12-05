@@ -242,7 +242,15 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         TokenKind kind;
         switch (c) {
         case '@': kind = TOK_AT; break;
-        case '.': kind = TOK_DOT; break;
+        case '.':
+            if (next == '.' && peek(&lx, 1) == '.') {
+                lx.pos += 2;
+                kind = TOK_ELLIPSIS;
+            } else {
+                kind = TOK_DOT;
+            }
+            break;
+        case ':': kind = TOK_COLON; break;
         case ',': kind = TOK_COMMA; break;
         case ';': kind = TOK_SEMI; break;
         case '(': kind = TOK_LPAREN; break;

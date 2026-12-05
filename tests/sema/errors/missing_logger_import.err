@@ -1,0 +1,7 @@
+tests/sema/errors/missing_logger_import/src/app/App.cl:3:1: error: cannot find annotation '@Logger' (missing 'import coil.Logger;'?)
+    3 | @Logger
+      | ^~~~~~~
+tests/sema/errors/missing_logger_import/src/app/App.cl:6:9: error: cannot find symbol 'log'
+    6 |         log.info("hi");
+      |         ^~~
+coil: 2 errors

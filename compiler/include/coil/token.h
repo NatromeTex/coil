@@ -14,6 +14,8 @@
     X(CHAR, "character literal")                \
     X(AT, "'@'")                                \
     X(DOT, "'.'")                               \
+    X(ELLIPSIS, "'...'")                        \
+    X(COLON, "':'")                             \
     X(COMMA, "','")                             \
     X(SEMI, "';'")                              \
     X(LPAREN, "'('")                            \
@@ -58,7 +60,8 @@
     K(FOR, "for")               \
     K(TRUE, "true")             \
     K(FALSE, "false")           \
-    K(NULL, "null")
+    K(NULL, "null")             \
+    K(THIS, "this")
 
 #define COIL_TOK_ENUM_(name, desc) TOK_##name,
 #define COIL_KW_ENUM_(name, spelling) TOK_KW_##name,

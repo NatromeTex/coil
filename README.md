@@ -34,13 +34,15 @@ The compiler is written in C17 and, for now, builds under WSL/Linux with `gcc` a
 ```sh
 wsl make              # release build -> bin/coil
 wsl make DEBUG=1      # debug build with ASan/UBSan
-wsl make test         # lexer/parser golden tests, diagnostics tests, example smoke tests
-wsl ./bin/coil build examples/00_hello
+wsl make test         # lexer/parser/sema goldens, codegen golden, run tests (needs g++)
+wsl ./bin/coil run examples/01_basics     # build to examples/01_basics/build/ and run
+wsl ./bin/coil check examples/02_modules   # type-check only
+wsl ./bin/coil build examples/00_hello --emit-cpp   # just write the generated C++
 wsl ./bin/coil lex examples/00_hello/src/hello/Hello.cl
 wsl ./bin/coil parse examples/00_hello/src/hello/Hello.cl
 ```
 
-Roadmap: see `docs/phase-0.md` (lexer) and `docs/phase-1.md` (parser). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
+Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime) and `docs/phase-3.md` (objects, generics, `coil.util`). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
 and each phase targets the next rung.
 
 ## Documentation

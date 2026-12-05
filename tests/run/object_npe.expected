@@ -1,0 +1,5 @@
+ INFO onpe.Main : box: 7
+ INFO onpe.Main : field: true
+--- stderr
+Exception in main: NullPointerException: 'box' is null
+--- exit 1

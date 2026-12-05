@@ -1,0 +1,4 @@
+ INFO t.Main : ok: 50%
+--- stderr
+Exception in main: IllegalFormatConversionException: d != String
+--- exit 1

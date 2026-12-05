@@ -31,3 +31,23 @@ CompilationUnit tests/parser/declarations.cl
         Return @19:9
           New List<String> @19:16
   Class Second @23:1
+  Class Third @26:1
+    Field x : Int @27:5
+    Constructor Third [public] @29:5
+      Param x : Int @29:18
+      Block @29:25
+        ExprStmt @30:9
+          Assign @30:9
+            Member x @30:9
+              This @30:9
+            Name x @30:18
+    Constructor Third @33:5
+      Block @33:13
+        ExprStmt @34:9
+          Call @34:9
+            This @34:9
+            Int 0 @34:14
+    Method self : Third @37:5
+      Block @37:18
+        Return @38:9
+          This @38:16

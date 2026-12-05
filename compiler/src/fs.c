@@ -1,13 +1,16 @@
 /* POSIX directory walking. A Windows implementation comes with the native
  * Windows build; until then the compiler builds under WSL/Linux. */
-#define _POSIX_C_SOURCE 200809L
+#define _XOPEN_SOURCE 700
 
 #include "coil/fs.h"
 
 #include <dirent.h>
 #include <errno.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #define FS_MAX_DEPTH 64
 
@@ -79,4 +82,87 @@ bool fs_collect_files(const char *dir, const char *ext, PathList *out, Diag *dia
 void fs_free_paths(PathList *paths) {
     for (size_t i = 0; i < paths->len; i++) free(paths->items[i]);
     vec_free(paths);
+}
+
+bool fs_is_file(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+int fs_mkdirs(const char *path) {
+    char *p = xstrdup(path);
+    int err = 0;
+    for (char *s = p + 1;; s++) {
+        if (*s == '/' || *s == '\0') {
+            char saved = *s;
+            *s = '\0';
+            if (mkdir(p, 0777) != 0 && errno != EEXIST) {
+                err = errno;
+                break;
+            }
+            *s = saved;
+            if (saved == '\0') break;
+        }
+    }
+    free(p);
+    if (!err && !fs_is_dir(path)) err = ENOTDIR;
+    return err;
+}
+
+int fs_write_file(const char *path, const char *data, size_t len) {
+    FILE *f = fopen(path, "wb");
+    if (!f) return errno;
+    size_t n = fwrite(data, 1, len, f);
+    int err = n == len ? 0 : (errno ? errno : EIO);
+    if (fclose(f) != 0 && !err) err = errno ? errno : EIO;
+    return err;
+}
+
+char *fs_realpath(const char *path) {
+    char *r = realpath(path, NULL);
+    if (!r) return NULL;
+    char *copy = xstrdup(r);
+    free(r);
+    return copy;
+}
+
+char *fs_exe_dir(void) {
+    char buf[4096];
+    ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
+    if (n <= 0) return NULL;
+    buf[n] = '\0';
+    char *slash = strrchr(buf, '/');
+    if (!slash) return NULL;
+    *slash = '\0';
+    return xstrdup(buf[0] ? buf : "/");
+}
+
+const char *fs_basename(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+int proc_run(char *const argv[]) {
+    fflush(NULL);
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0) {
+        if (errno != EINTR) return -1;
+    }
+    if (WIFEXITED(status)) {
+        if (WEXITSTATUS(status) == 127) errno = ENOENT;
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+    return -1;
+}
+
+void proc_exec(char *const argv[]) {
+    fflush(NULL);
+    execvp(argv[0], argv);
 }

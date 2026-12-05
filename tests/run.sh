@@ -60,10 +60,55 @@ for src in tests/parser/errors/*.cl; do
     compare "$src" "${src%.cl}.err" "$tmp"
 done
 
-# Smoke: every example app parses cleanly.
-for app in examples/*/; do
-    if "$COIL" build "$app" >/dev/null 2>"$tmp"; then ok; else bad "build $app"; cat "$tmp"; fi
+# Smoke: every file of every example app parses cleanly (later rungs need
+# library features that sema does not offer yet).
+while IFS= read -r src; do
+    if "$COIL" parse "$src" >/dev/null 2>"$tmp"; then ok; else bad "parse $src"; cat "$tmp"; fi
+done < <(find examples -name '*.cl' | sort)
+
+# Sema: each case is a small project; diagnostics must match, exit 1.
+for dir in tests/sema/errors/*/; do
+    dir=${dir%/}
+    "$COIL" check "$dir" 2>"$tmp" >/dev/null
+    code=$?
+    [ "$code" -eq 1 ] || bad "$dir exited $code (expected 1)"
+    compare "$dir" "$dir.err" "$tmp"
 done
+
+# Codegen: the generated C++ for a multi-package app.
+"$COIL" build --emit-cpp examples/02_modules >/dev/null 2>"$tmp" || { bad "emit 02_modules"; cat "$tmp"; }
+compare "codegen 02_modules" tests/codegen/02_modules.cpp examples/02_modules/build/gen/02_modules.cpp
+
+# Run: build with strict C++ warnings, run, and compare stdout (timestamps
+# stripped), stderr and the exit code.
+export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
+run_case() { # run_case <project-dir> <golden> [program args...]
+    local dir=$1 golden=$2 out err code
+    shift 2
+    out=$(mktemp); err=$(mktemp)
+    "$COIL" run "$dir" -- "$@" >"$out" 2>"$err"
+    code=$?
+    {
+        sed -E 's/^[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3} //' "$out"
+        echo "--- stderr"
+        cat "$err"
+        echo "--- exit $code"
+    } >"$tmp"
+    rm -f "$out" "$err"
+    compare "run $dir" "$golden" "$tmp"
+}
+for app in 00_hello 01_basics 02_modules; do
+    run_case "examples/$app" "tests/examples/$app.expected"
+done
+run_case examples/03_generics tests/examples/03_generics.expected alpha beta
+# A test's program arguments, if any, are in <dir>.args (one line).
+for dir in tests/run/*/; do
+    dir=${dir%/}
+    args=()
+    [ -f "$dir.args" ] && read -r -a args <"$dir.args"
+    run_case "$dir" "$dir.expected" "${args[@]}"
+done
+unset COIL_CXXFLAGS
 
 # CLI behaviour.
 "$COIL" --version | grep -q '^coil ' && ok || bad "--version"

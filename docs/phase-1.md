@@ -71,7 +71,7 @@ expr       := assignment (right-assoc) > || > && > == != > < > <= >= > + - > * /
   including recovery and deep nesting).
 - Smoke test: `coil build` exits 0 for every example app.
 
-## Out of scope (Phase 2+)
+## Out of scope (Phase 2+, see phase-2.md)
 
 These are the next steps toward making `00_hello` and `01_basics` compile and run:
 

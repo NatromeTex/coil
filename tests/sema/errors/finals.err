@@ -1,0 +1,16 @@
+tests/sema/errors/finals/src/app/App.cl:6:15: error: final field 'missing' must be initialized
+    6 |     final Int missing;
+      |               ^~~~~~~
+tests/sema/errors/finals/src/app/App.cl:9:9: error: cannot assign to final variable 'p'
+    9 |         p = 2;
+      |         ^
+tests/sema/errors/finals/src/app/App.cl:14:9: error: cannot assign to final variable 'x'
+   14 |         x = 2;
+      |         ^
+tests/sema/errors/finals/src/app/App.cl:15:9: error: cannot assign to final field 'LIMIT'
+   15 |         LIMIT = 4;
+      |         ^~~~~
+tests/sema/errors/finals/src/app/App.cl:16:9: error: cannot assign to final field 'name'
+   16 |         name = "y";
+      |         ^~~~
+coil: 5 errors

@@ -1,0 +1,19 @@
+tests/sema/errors/unknown_symbols/src/app/App.cl:5:17: error: cannot find symbol 'missing'
+    5 |         Int x = missing + 1;
+      |                 ^~~~~~~
+tests/sema/errors/unknown_symbols/src/app/App.cl:6:9: error: cannot find method 'undefinedMethod' in class 'app.App'
+    6 |         undefinedMethod();
+      |         ^~~~~~~~~~~~~~~
+tests/sema/errors/unknown_symbols/src/app/App.cl:7:9: error: 'x' is not a method
+    7 |         x();
+      |         ^
+tests/sema/errors/unknown_symbols/src/app/App.cl:8:9: error: cannot find type 'Thing'
+    8 |         Thing t;
+      |         ^~~~~
+tests/sema/errors/unknown_symbols/src/app/App.cl:9:13: error: 'app.App' has no method 'nothing'
+    9 |         App.nothing();
+      |             ^~~~~~~
+tests/sema/errors/unknown_symbols/src/app/App.cl:10:13: error: 'String' has no method 'size'
+   10 |         "s".size();
+      |             ^~~~
+coil: 6 errors

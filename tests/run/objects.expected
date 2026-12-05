@@ -1,0 +1,26 @@
+ INFO obj.Main : a: anon 0 10
+ INFO obj.Main : b: b 10 10
+ INFO obj.Main : copy: a.count=0 c.count=1
+ INFO obj.Main : argument copied: a.count=0
+ INFO obj.Main : bump() returns a copy: a.count=1
+ INFO obj.Main : returned: made 11
+ INFO obj.Main : a == a: true, a == copy: false, a.equals(a): true, a.equals(copy): false
+ INFO obj.Main : a.self() == a: false, null: false false
+ INFO obj.Main : default toString stable: true
+ INFO obj.Main : default toString: obj.Counter@4 hashCode: 4
+ INFO obj.Main : pair: left true
+ INFO obj.Main : pair: 42 right 11
+ INFO obj.Main : deep copy: left changed
+ INFO obj.Main : shared: shared 11
+ INFO obj.Main : this.seen: 1
+ INFO obj.Main : points: pt(0, 0) pt(2, 2) pt(3, 4)
+ INFO obj.Main : concat: pt(4, 5)
+ INFO obj.Main : equals: true false false
+ INFO obj.Main : hashCode: 97
+ INFO obj.Main : setters: pt(13, -1) x=13 y=-1 label=pt
+ INFO obj.Main : account: ann 150 false false
+ INFO obj.Main : audits: 1 other: bob 0
+ INFO obj.Main : peek: s3cret created: 2
+ INFO obj.Main : none: null true
+--- stderr
+--- exit 0

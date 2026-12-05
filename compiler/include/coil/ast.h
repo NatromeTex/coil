@@ -1,6 +1,7 @@
 #ifndef COIL_AST_H
 #define COIL_AST_H
 
+#include <stdint.h>
 #include <stdio.h>
 
 #include "coil/common.h"
@@ -27,11 +28,50 @@ struct TypeRef {
     QualName name;
     TypeRef **args; /* generic arguments: List<String> */
     size_t arg_count;
+    bool diamond;   /* new List<>() */
     Span span;
 };
 
 typedef struct Expr Expr;
 typedef struct Stmt Stmt;
+
+/* ---- Semantic annotations (filled in by sema, see sema.h) ----------------- */
+
+typedef struct ClassSym ClassSym;
+typedef struct FieldSym FieldSym;
+typedef struct MethodSym MethodSym;
+
+typedef enum {
+    TY_ERROR, /* already reported; suppresses follow-on errors */
+    TY_VOID,
+    TY_NULL, /* the `null` literal: assignable to every value type */
+    TY_BOOL, /* spelled Boolean */
+    TY_INT,
+    TY_FLOAT,
+    TY_DOUBLE,
+    TY_CHAR,
+    TY_STRING,
+    TY_OBJECT, /* instance of `cls` */
+    TY_CLASS,  /* the class `cls` itself, as in Calculator.square(7) */
+    TY_PARAM,  /* type parameter `param` of library class `cls` (signatures only) */
+} TypeKind;
+
+typedef struct Type Type;
+struct Type {
+    TypeKind kind;
+    ClassSym *cls;
+    const Type *args; /* TY_OBJECT of a generic class: its type arguments */
+    unsigned nargs;
+    unsigned param;   /* TY_PARAM: index into cls's type parameters */
+};
+
+typedef enum {
+    REF_NONE,
+    REF_LOCAL,  /* a local variable or parameter */
+    REF_FIELD,  /* sym.field */
+    REF_METHOD, /* sym.method; only as a call's callee */
+    REF_CLASS,  /* sym.cls */
+} RefKind;
 
 typedef struct {
     Expr **items;
@@ -51,6 +91,7 @@ typedef enum {
     EXPR_CHAR,
     EXPR_BOOL,
     EXPR_NULL,
+    EXPR_THIS,
     EXPR_NAME,
     EXPR_MEMBER,    /* object.name */
     EXPR_CLASS_LIT, /* Type.class */
@@ -65,6 +106,25 @@ typedef enum {
 struct Expr {
     ExprKind kind;
     Span span;
+    /* Set by sema. */
+    Type type;
+    RefKind ref;
+    /* Calls and new: `inst` is the class of a static call (with inferred type
+     * arguments). When `packed`, the trailing arguments from `pack_from` on
+     * are collected into a List of type `pack` (a varargs call). */
+    Type inst;
+    Type pack;
+    bool packed;
+    size_t pack_from;
+    union {
+        FieldSym *field;
+        MethodSym *method;
+        ClassSym *cls;
+    } sym;
+    union {
+        int64_t i;  /* EXPR_INT */
+        uint32_t c; /* EXPR_CHAR: code point */
+    } value;
     union {
         StrView literal; /* INT FLOAT STRING CHAR: raw lexeme, quotes included */
         bool boolean;
@@ -88,7 +148,7 @@ struct Expr {
         struct {
             TypeRef *type;
             ExprList args;
-        } new_obj;
+        } new_obj; /* sema: sym.method is the constructor */
         struct {
             TokenKind op;
             Expr *operand;
@@ -113,6 +173,7 @@ typedef enum {
     STMT_WHILE,
     STMT_FOR,
     STMT_RETURN,
+    STMT_FOREACH, /* for (Type name : iterable) */
 } StmtKind;
 
 struct Stmt {
@@ -126,6 +187,7 @@ struct Stmt {
             StrView name;
             Span name_span;
             Expr *init; /* may be NULL */
+            Type resolved; /* set by sema */
         } var;
         Expr *expr;
         struct {
@@ -144,6 +206,12 @@ struct Stmt {
             Stmt *body;
         } for_;
         Expr *ret; /* may be NULL */
+        struct {
+            Stmt *var; /* STMT_VAR without initializer */
+            Expr *iterable;
+            Stmt *body;
+            Type elem; /* set by sema: the iterable's element type */
+        } foreach;
     } as;
 };
 
@@ -173,6 +241,7 @@ typedef struct {
     Annotation *annotations;
     size_t annotation_count;
     bool is_final;
+    bool is_varargs; /* Type... name: the parameter is a List<Type> */
     TypeRef *type;
     StrView name;
     Span span;
@@ -181,6 +250,7 @@ typedef struct {
 typedef enum {
     MEMBER_FIELD,
     MEMBER_METHOD,
+    MEMBER_CONSTRUCTOR, /* type is NULL; name is the class name */
 } MemberKind;
 
 typedef struct {

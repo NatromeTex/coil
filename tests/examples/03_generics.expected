@@ -1,0 +1,6 @@
+ INFO generics.Generics : argc = 2
+ INFO generics.Generics : arg: alpha
+ INFO generics.Generics : arg: beta
+ INFO generics.Generics : names: 2
+--- stderr
+--- exit 0

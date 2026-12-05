@@ -1,0 +1,13 @@
+tests/sema/errors/static_context/src/app/App.cl:9:9: error: cannot use instance field 'count' in a static context
+    9 |         count = 1;
+      |         ^~~~~
+tests/sema/errors/static_context/src/app/App.cl:10:9: error: cannot call instance method 'instanceMethod' from a static context
+   10 |         instanceMethod();
+      |         ^~~~~~~~~~~~~~
+tests/sema/errors/static_context/src/app/App.cl:15:13: error: cannot call instance method 'instanceMethod' through class 'app.App'
+   15 |         App.instanceMethod();
+      |             ^~~~~~~~~~~~~~
+tests/sema/errors/static_context/src/app/App.cl:16:21: error: cannot access instance field 'count' through class 'app.App'
+   16 |         Int v = App.count;
+      |                     ^~~~~
+coil: 4 errors

@@ -22,3 +22,19 @@ public final class Controller {
 
 class Second {
 }
+
+class Third {
+    Int x;
+
+    public Third(Int x) {
+        this.x = x;
+    }
+
+    Third() {
+        this(0);
+    }
+
+    Third self() {
+        return this;
+    }
+}

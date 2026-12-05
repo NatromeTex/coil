@@ -1,0 +1,8 @@
+ INFO t.Main : args: 1,2
+ INFO t.Main : operands: -1 56
+ INFO t.Main : log args: 7 7 8
+ INFO t.Main : assignment in operand: 6
+ INFO t.Main : list: true true [9, 10]
+ INFO t.Main : varargs: [11, 12, 13]
+--- stderr
+--- exit 0

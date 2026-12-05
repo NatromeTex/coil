@@ -1,0 +1,16 @@
+tests/sema/errors/unsupported/src/app/App.cl:8:5: error: annotation '@Logger' cannot be used on a member
+    8 |     @Logger
+      |     ^~~~~~~
+tests/sema/errors/unsupported/src/app/App.cl:11:21: error: cannot instantiate builtin type 'Int' with 'new'
+   11 |         Int i = new Int();
+      |                     ^~~
+tests/sema/errors/unsupported/src/app/App.cl:12:17: error: '.class' is not supported yet
+   12 |         Int j = App.class;
+      |                 ^~~~~~~~~
+tests/sema/errors/unsupported/src/app/App.cl:13:17: error: indexing is not supported yet
+   13 |         Int k = i[0];
+      |                 ^~~~
+tests/sema/errors/unsupported/src/app/App.cl:14:17: error: 'app.App' is a class, not a value
+   14 |         Int m = App;
+      |                 ^~~
+coil: 5 errors

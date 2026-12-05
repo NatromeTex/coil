@@ -1,0 +1,4 @@
+ INFO t.Main : ok: bc
+--- stderr
+Exception in main: StringIndexOutOfBoundsException: begin 2, end 5, length 3
+--- exit 1

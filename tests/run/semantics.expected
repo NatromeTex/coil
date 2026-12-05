@@ -1,0 +1,28 @@
+ INFO sem.Main : statics: 42 21
+ INFO sem.Main : fields: 10 11 main
+ INFO sem.Main : bump: 15 -> 15
+ INFO sem.Main : prec: 5
+ INFO sem.Main : neg div: -3 rem: -1
+ INFO sem.Main : wrap: -9223372036854775808
+ INFO sem.Main : hex: 255
+ INFO sem.Main : double: 2.5 float: 1.5 mixed: 6.5
+ INFO sem.Main : whole: 5.0 tiny: 1.0E-7 big: 1.0E21
+ INFO sem.Main : int to double: 3.5
+ INFO sem.Main : char: x unicode: é escapes: [	] "q" \ '
+ INFO sem.Main : bool: true false true true
+ INFO sem.Main : concat order: 12 vs 3
+ INFO sem.Main : built: ab3true
+ INFO sem.Main : short circuit: false true calls=2
+ INFO sem.Main : even sum: 30
+ INFO sem.Main : countdown 3
+ INFO sem.Main : countdown 2
+ INFO sem.Main : countdown 1
+ INFO sem.Main : negative zero positive
+ INFO sem.Main : fib(20) = 6765
+ INFO sem.Main : loop: 7
+ INFO sem.Main : gcd: 12 pi: 3.14159
+ INFO sem.Main : clamp: 10 0
+ WARN sem.Main : defaults: null [null] chained: 44
+ERROR sem.Main : done
+--- stderr
+--- exit 0

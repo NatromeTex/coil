@@ -1,0 +1,26 @@
+ INFO no.Main : received == null: false, missing == null: true
+ INFO no.Main : orDefault: 42 0
+ INFO no.Main : fields: body=null age=null
+ INFO no.Main : set: body=payload age=30
+ INFO no.Main : cleared: body=null isNull=true
+ INFO no.Main : concat: null / value
+ INFO no.Main : eq: true true true true
+ INFO no.Main : value eq: true true
+ INFO no.Main : Int 1
+ INFO no.Main : Double 1.5
+ INFO no.Main : String s
+ INFO no.Main : pair 1,2
+ INFO no.Main : mixed 1.5,2
+ INFO no.Main : Double 2.5
+ INFO no.Main : hello world
+ INFO no.Main : hello coil
+ INFO no.Main : no placeholders
+ INFO no.Main : 2 + 3 = 5
+ INFO no.Main : missing arg: one and {}
+ INFO no.Main : extra args: one
+ INFO no.Main : types: c true 1.0E-7 null
+ WARN no.Main : warn 1
+ERROR no.Main : error 2
+DEBUG no.Main : debug 3
+--- stderr
+--- exit 0

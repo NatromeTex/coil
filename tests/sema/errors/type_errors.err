@@ -1,0 +1,31 @@
+tests/sema/errors/type_errors/src/app/App.cl:8:17: error: cannot convert 'String' to 'Int'
+    8 |         Int x = "five";
+      |                 ^~~~~~
+tests/sema/errors/type_errors/src/app/App.cl:9:20: error: operator '+' cannot be applied to 'Int' and 'Boolean'
+    9 |         String y = 1 + true;
+      |                    ^~~~~~~~
+tests/sema/errors/type_errors/src/app/App.cl:10:13: error: condition must be 'Boolean', found 'Int'
+   10 |         if (x) {
+      |             ^
+tests/sema/errors/type_errors/src/app/App.cl:11:22: error: argument 1 of 'info(String, ...)': cannot convert 'Int' to 'String'
+   11 |             log.info(5);
+      |                      ^
+tests/sema/errors/type_errors/src/app/App.cl:13:9: error: cannot find type 'Bool'
+   13 |         Bool b = !x;
+      |         ^~~~
+tests/sema/errors/type_errors/src/app/App.cl:13:18: error: operator '!' cannot be applied to 'Int'
+   13 |         Bool b = !x;
+      |                  ^~
+tests/sema/errors/type_errors/src/app/App.cl:14:17: error: operator '-' cannot be applied to 'String'
+   14 |         Int z = -"s";
+      |                 ^~~~
+tests/sema/errors/type_errors/src/app/App.cl:16:17: error: cannot convert 'Double' to 'Int'
+   16 |         Int g = 2.5;
+      |                 ^~~
+tests/sema/errors/type_errors/src/app/App.cl:17:18: error: operator '+' cannot be applied to 'Char' and 'Int'
+   17 |         Char c = 'a' + 1;
+      |                  ^~~~~~~
+tests/sema/errors/type_errors/src/app/App.cl:18:13: error: integer literal is too large for Int
+   18 |         x = 99999999999999999999;
+      |             ^~~~~~~~~~~~~~~~~~~~
+coil: 10 errors

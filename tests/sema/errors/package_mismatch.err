@@ -1,0 +1,13 @@
+tests/sema/errors/package_mismatch/src/Root.cl:1:1: error: source files must be inside a package directory under src/
+    1 | module app;
+      | ^
+tests/sema/errors/package_mismatch/src/app/App.cl:1:7: error: package 'other' does not match the file's directory 'src/app'
+    1 | entry other.App;
+      |       ^~~~~~~~~
+tests/sema/errors/package_mismatch/src/app/Helper.cl:1:8: error: package 'wrong.place' does not match the file's directory 'src/app'
+    1 | module wrong.place;
+      |        ^~~~~~~~~~~
+tests/sema/errors/package_mismatch/src/app/NoHeader.cl:1:1: error: missing 'module app;' declaration
+    1 | class NoHeader {}
+      | ^
+coil: 4 errors

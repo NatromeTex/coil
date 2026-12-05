@@ -27,6 +27,7 @@ static void print_type(Dumper *d, const TypeRef *t) {
         return;
     }
     print_qualname(d, &t->name);
+    if (t->diamond) fputs("<>", d->out);
     if (t->arg_count) {
         fputc('<', d->out);
         for (size_t i = 0; i < t->arg_count; i++) {
@@ -81,6 +82,7 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
     case EXPR_CHAR: fprintf(out, "Char " SV_FMT, SV_ARG(e->as.literal)); break;
     case EXPR_BOOL: fprintf(out, "Bool %s", e->as.boolean ? "true" : "false"); break;
     case EXPR_NULL: fputs("Null", out); break;
+    case EXPR_THIS: fputs("This", out); break;
     case EXPR_NAME: fprintf(out, "Name " SV_FMT, SV_ARG(e->as.name)); break;
     case EXPR_MEMBER: fprintf(out, "Member " SV_FMT, SV_ARG(e->as.member.name)); break;
     case EXPR_CLASS_LIT: fputs("ClassLit", out); break;
@@ -175,6 +177,13 @@ static void dump_stmt(Dumper *d, const Stmt *s, int depth) {
         }
         dump_stmt(d, s->as.for_.body, depth + 1);
         break;
+    case STMT_FOREACH:
+        fputs("ForEach", out);
+        end_line(d, s->span);
+        dump_stmt(d, s->as.foreach.var, depth + 1);
+        dump_expr(d, s->as.foreach.iterable, depth + 1);
+        dump_stmt(d, s->as.foreach.body, depth + 1);
+        break;
     case STMT_RETURN:
         fputs("Return", out);
         end_line(d, s->span);
@@ -202,9 +211,13 @@ static void dump_annotations(Dumper *d, const Annotation *a, size_t count, int d
 
 static void dump_member(Dumper *d, const Member *m, int depth) {
     indent(d, depth);
-    fprintf(d->out, "%s " SV_FMT " : ", m->kind == MEMBER_METHOD ? "Method" : "Field",
-            SV_ARG(m->name));
-    print_type(d, m->type);
+    if (m->kind == MEMBER_CONSTRUCTOR) {
+        fprintf(d->out, "Constructor " SV_FMT, SV_ARG(m->name));
+    } else {
+        fprintf(d->out, "%s " SV_FMT " : ", m->kind == MEMBER_METHOD ? "Method" : "Field",
+                SV_ARG(m->name));
+        print_type(d, m->type);
+    }
     print_modifiers(d, m->modifiers);
     end_line(d, m->span);
     dump_annotations(d, m->annotations, m->annotation_count, depth + 1);
@@ -217,6 +230,7 @@ static void dump_member(Dumper *d, const Member *m, int depth) {
         indent(d, depth + 1);
         fprintf(d->out, "Param " SV_FMT " : ", SV_ARG(prm->name));
         print_type(d, prm->type);
+        if (prm->is_varargs) fputs("...", d->out);
         if (prm->is_final) fputs(" [final]", d->out);
         end_line(d, prm->span);
         dump_annotations(d, prm->annotations, prm->annotation_count, depth + 2);

@@ -1,5 +1,6 @@
 #include "coil/common.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -101,4 +102,45 @@ void arena_free(Arena *arena) {
         c = next;
     }
     arena->head = NULL;
+}
+
+/* ---- StrBuf --------------------------------------------------------------- */
+
+static void sb_reserve(StrBuf *sb, size_t extra) {
+    size_t need = sb->len + extra + 1;
+    if (need <= sb->cap) return;
+    size_t cap = sb->cap ? sb->cap : 256;
+    while (cap < need) cap *= 2;
+    sb->data = xrealloc(sb->data, cap);
+    sb->cap = cap;
+}
+
+void sb_append_n(StrBuf *sb, const char *s, size_t n) {
+    sb_reserve(sb, n);
+    if (n) memcpy(sb->data + sb->len, s, n);
+    sb->len += n;
+    sb->data[sb->len] = '\0';
+}
+
+void sb_append(StrBuf *sb, const char *s) { sb_append_n(sb, s, strlen(s)); }
+
+void sb_append_sv(StrBuf *sb, StrView sv) { sb_append_n(sb, sv.ptr, sv.len); }
+
+void sb_printf(StrBuf *sb, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(NULL, 0, fmt, ap);
+    va_end(ap);
+    if (n <= 0) return;
+    sb_reserve(sb, (size_t)n);
+    va_start(ap, fmt);
+    vsnprintf(sb->data + sb->len, (size_t)n + 1, fmt, ap);
+    va_end(ap);
+    sb->len += (size_t)n;
+}
+
+void sb_free(StrBuf *sb) {
+    free(sb->data);
+    sb->data = NULL;
+    sb->len = sb->cap = 0;
 }

@@ -1,0 +1,10 @@
+tests/sema/errors/file_names/src/app/App.cl:3:14: error: public class 'Wrong' must be declared in a file named 'Wrong.cl'
+    3 | public class Wrong {
+      |              ^~~~~
+tests/sema/errors/file_names/src/app/App.cl:7:7: error: class name 'Int' clashes with the builtin type
+    7 | class Int {}
+      |       ^~~
+tests/sema/errors/file_names/src/app/App.cl:1:7: error: entry class 'App' is not declared in this file
+    1 | entry app.App;
+      |       ^~~~~~~
+coil: 3 errors

@@ -1,0 +1,4 @@
+ INFO p.Npe : known + 1 = 2
+--- stderr
+Exception in main: NullPointerException: 'lookup("unknown")' is null
+--- exit 1

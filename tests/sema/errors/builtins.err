@@ -1,0 +1,49 @@
+tests/sema/errors/builtins/src/g/Main.cl:8:5: error: 'coil.util.Math' has only static members; it cannot be used as a type
+    8 |     Math helper;
+      |     ^~~~
+tests/sema/errors/builtins/src/g/Main.cl:11:13: error: 'String' has no method 'foo'
+   11 |         "x".foo();
+      |             ^~~
+tests/sema/errors/builtins/src/g/Main.cl:12:23: error: method 'length()' expects 0 arguments, found 1
+   12 |         Int n = "abc".length(1);
+      |                       ^~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:13:21: error: cannot convert 'Int' to 'Boolean'
+   13 |         Boolean b = "abc".length();
+      |                     ^~~~~~~~~~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:14:30: error: argument 1 of 'parseInt(String)': cannot convert 'Int' to 'String'
+   14 |         Int p = Int.parseInt(5);
+      |                              ^
+tests/sema/errors/builtins/src/g/Main.cl:15:25: error: no overload of 'abs' accepts (String); candidates: abs(Int), abs(Float), abs(Double)
+   15 |         Double a = Math.abs("x");
+      |                         ^~~
+tests/sema/errors/builtins/src/g/Main.cl:16:9: error: cannot assign to final field 'PI'
+   16 |         Math.PI = 3.0;
+      |         ^~~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:17:9: error: 'coil.util.Math' has only static members; it cannot be used as a type
+   17 |         Math m = new Math();
+      |         ^~~~
+tests/sema/errors/builtins/src/g/Main.cl:17:22: error: 'Math' cannot be instantiated; its members are static
+   17 |         Math m = new Math();
+      |                      ^~~~
+tests/sema/errors/builtins/src/g/Main.cl:18:22: error: 'UUID' cannot be instantiated; use its static factory methods
+   18 |         UUID u = new UUID();
+      |                      ^~~~
+tests/sema/errors/builtins/src/g/Main.cl:19:16: error: cannot call instance method 'length' through class 'String'
+   19 |         String.length();
+      |                ^~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:20:29: error: cannot infer type arguments for 'equals': the arguments and the target type do not agree on one type
+   20 |         Boolean e = Objects.equals(1, "a");
+      |                             ^~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:21:17: error: cannot find symbol 'Random'
+   21 |         Int r = Random.nextInt();
+      |                 ^~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:22:19: error: 'Int' has no method 'length'
+   22 |         Int c = n.length();
+      |                   ^~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:23:20: error: cannot convert 'Int' to 'String'
+   23 |         String s = Int.MAX_VALUE;
+      |                    ^~~~~~~~~~~~~
+tests/sema/errors/builtins/src/g/Main.cl:24:32: error: argument 1 of 'charAt(Int)': cannot convert 'String' to 'Int'
+   24 |         Char ch = "abc".charAt("0");
+      |                                ^~~
+coil: 16 errors
