@@ -28,9 +28,20 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <process.h>
+#include <windows.h>
+#else
 #include <pthread.h>
 #include <signal.h>
 #include <unistd.h>
+#endif
 
 namespace coil {
 namespace boot {
@@ -253,6 +264,14 @@ inline void close_all() {
     for (auto it = all.rbegin(); it != all.rend(); ++it) close(**it);
 }
 
+inline long process_id() {
+#ifdef _WIN32
+    return _getpid();
+#else
+    return getpid();
+#endif
+}
+
 inline void exit_on_signal(int sig) {
     close_all();
     std::fflush(stdout);
@@ -272,6 +291,16 @@ inline int after_main(int code) {
     return code;
 }
 
+#ifdef _WIN32
+inline BOOL WINAPI on_console_event(DWORD type) {
+    int sig = type == CTRL_C_EVENT ? 2 : 15; // SIGINT : SIGTERM
+    registry().signal = sig;
+    wake();
+    exit_on_signal(sig);
+    return TRUE;
+}
+#endif
+
 // On the first run(): SIGINT/SIGTERM go to a thread that closes the
 // applications (the JVM's shutdown hooks), and main's end closes them too.
 inline void install() {
@@ -279,6 +308,10 @@ inline void install() {
     if (r.installed) return;
     r.installed = true;
     rt::after_main() = &after_main;
+#ifdef _WIN32
+    // Ctrl+C / Ctrl+Break / console close arrive on a thread Windows creates.
+    ::SetConsoleCtrlHandler(&on_console_event, TRUE);
+#else
     sigset_t set;
     sigemptyset(&set);
     sigaddset(&set, SIGINT);
@@ -292,6 +325,7 @@ inline void install() {
         wake();
         exit_on_signal(sig);
     }).detach();
+#endif
 }
 
 // ---- Lifecycle callbacks (called by generated code) ---------------------------
@@ -689,7 +723,7 @@ inline ApplicationContext start(const std::vector<String> &argv) {
         if (startup_info) {
             String version = s->property_or("coil.application.version", "");
             log.info("Starting {}{} with PID {}", s->simple, version.empty() ? String() : " v" + version,
-                     Int(getpid()));
+                     Int(process_id()));
         }
         Context ctx(*s);
         T::coil_boot_context(ctx);

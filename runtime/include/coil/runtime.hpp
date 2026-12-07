@@ -321,6 +321,15 @@ inline String format(const F &fmt, const A &...args) {
     return out;
 }
 
+// localtime_r is POSIX; Windows has localtime_s with the arguments swapped.
+inline void local_time(std::time_t t, std::tm &out) {
+#ifdef _WIN32
+    localtime_s(&out, &t);
+#else
+    localtime_r(&t, &out);
+#endif
+}
+
 } // namespace rt
 
 // ---- Log levels -------------------------------------------------------------
@@ -408,7 +417,7 @@ private:
         std::time_t secs = system_clock::to_time_t(now);
         auto ms = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
         std::tm tm{};
-        localtime_r(&secs, &tm);
+        rt::local_time(secs, tm);
         char stamp[32];
         std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H:%M:%S", &tm);
 

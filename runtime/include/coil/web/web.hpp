@@ -17,6 +17,24 @@
 #include <memory>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#if !defined(_WIN32_WINNT) || _WIN32_WINNT < 0x0600
+#undef _WIN32_WINNT
+#define _WIN32_WINNT 0x0600 // WSAPoll, inet_pton, inet_ntop
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "ws2_32.lib") // MinGW: coil passes -lws2_32
+#endif
+#else
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netdb.h>
@@ -24,6 +42,7 @@
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#endif
 
 namespace coil {
 namespace http {
@@ -52,6 +71,7 @@ public:
     static inline const Nullable<Int> GONE = Int(410);
     static inline const Nullable<Int> PAYLOAD_TOO_LARGE = Int(413);
     static inline const Nullable<Int> UNSUPPORTED_MEDIA_TYPE = Int(415);
+    static inline const Nullable<Int> IM_A_TEAPOT = Int(418);
     static inline const Nullable<Int> UNPROCESSABLE_ENTITY = Int(422);
     static inline const Nullable<Int> TOO_MANY_REQUESTS = Int(429);
     static inline const Nullable<Int> INTERNAL_SERVER_ERROR = Int(500);
@@ -85,6 +105,7 @@ inline const char *reason_phrase(Int code) {
     case 411: return "Length Required";
     case 413: return "Payload Too Large";
     case 415: return "Unsupported Media Type";
+    case 418: return "I'm a teapot";
     case 422: return "Unprocessable Entity";
     case 429: return "Too Many Requests";
     case 431: return "Request Header Fields Too Large";
@@ -177,6 +198,213 @@ inline Nullable<util::List<String>> strings(const std::vector<String> &v) {
     for (const String &s : v) l.add(Nullable<String>(s));
     return l;
 }
+
+// The socket layer, per platform. Linux has SOCK_CLOEXEC, pipe2 and accept4;
+// other POSIX systems (macOS) set the same flags with fcntl after the call;
+// Windows uses Winsock, with a loopback UDP pair standing in for the pipe.
+namespace net {
+
+#ifdef _WIN32
+using socket_t = SOCKET;
+inline const socket_t invalid = INVALID_SOCKET;
+#else
+using socket_t = int;
+inline const socket_t invalid = -1;
+#endif
+
+#ifdef MSG_NOSIGNAL
+inline constexpr int send_flags = MSG_NOSIGNAL;
+#else
+inline constexpr int send_flags = 0; // macOS: SO_NOSIGPIPE; Windows: no SIGPIPE
+#endif
+
+// Winsock needs WSAStartup before the first call; it stays up until exit.
+inline void init() {
+#ifdef _WIN32
+    static const bool ok = [] {
+        WSADATA data;
+        return ::WSAStartup(MAKEWORD(2, 2), &data) == 0;
+    }();
+    (void)ok;
+#endif
+}
+
+inline int last_error() {
+#ifdef _WIN32
+    return ::WSAGetLastError();
+#else
+    return errno;
+#endif
+}
+
+inline bool would_block(int err) {
+#ifdef _WIN32
+    return err == WSAEWOULDBLOCK || err == WSAEINTR;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK || err == EINTR;
+#endif
+}
+
+inline bool addr_in_use(int err) {
+#ifdef _WIN32
+    return err == WSAEADDRINUSE || err == WSAEACCES; // WSAEACCES: SO_EXCLUSIVEADDRUSE conflict
+#else
+    return err == EADDRINUSE;
+#endif
+}
+
+inline String error_string(int err) {
+#ifdef _WIN32
+    char buf[512] = "";
+    DWORD n = ::FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr,
+                               static_cast<DWORD>(err), 0, buf, sizeof buf, nullptr);
+    while (n > 0 && (buf[n - 1] == '\r' || buf[n - 1] == '\n' || buf[n - 1] == '.')) buf[--n] = '\0';
+    return n > 0 ? String(buf) : "error " + std::to_string(err);
+#else
+    return std::strerror(err);
+#endif
+}
+
+inline void close(socket_t s) {
+    if (s == invalid) return;
+#ifdef _WIN32
+    ::closesocket(s);
+#else
+    ::close(s);
+#endif
+}
+
+inline void set_opt(socket_t s, int level, int name, int value) {
+    ::setsockopt(s, level, name, reinterpret_cast<const char *>(&value), sizeof value);
+}
+
+inline void set_nonblocking(socket_t s) {
+#ifdef _WIN32
+    u_long on = 1;
+    ::ioctlsocket(s, FIONBIO, &on);
+#else
+    ::fcntl(s, F_SETFL, ::fcntl(s, F_GETFL) | O_NONBLOCK);
+#endif
+}
+
+// Not inherited by child processes; no SIGPIPE where the platform needs a socket option.
+inline void set_cloexec(socket_t s) {
+#ifdef _WIN32
+    ::SetHandleInformation(reinterpret_cast<HANDLE>(s), HANDLE_FLAG_INHERIT, 0);
+#else
+    ::fcntl(s, F_SETFD, ::fcntl(s, F_GETFD) | FD_CLOEXEC);
+#endif
+#ifdef SO_NOSIGPIPE
+    set_opt(s, SOL_SOCKET, SO_NOSIGPIPE, 1);
+#endif
+}
+
+// Lets a restarted server rebind at once. On Windows SO_REUSEADDR would let
+// another process steal the port, so it asks for exclusive use instead.
+inline void set_reuse_addr(socket_t s) {
+#ifdef _WIN32
+    set_opt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
+    set_opt(s, SOL_SOCKET, SO_REUSEADDR, 1);
+#endif
+}
+
+inline socket_t tcp_socket(int domain) {
+    init();
+#if defined(SOCK_CLOEXEC)
+    return ::socket(domain, SOCK_STREAM | SOCK_CLOEXEC, 0);
+#else
+    socket_t s = ::socket(domain, SOCK_STREAM, 0);
+    if (s != invalid) set_cloexec(s);
+    return s;
+#endif
+}
+
+inline socket_t accept(socket_t listen_fd, sockaddr *addr, socklen_t *len) {
+#ifdef __linux__
+    return ::accept4(listen_fd, addr, len, SOCK_CLOEXEC | SOCK_NONBLOCK);
+#else
+    socket_t s = ::accept(listen_fd, addr, len);
+    if (s != invalid) {
+        set_cloexec(s);
+        set_nonblocking(s);
+    }
+    return s;
+#endif
+}
+
+inline std::ptrdiff_t recv(socket_t s, char *buf, std::size_t n) {
+#ifdef _WIN32
+    return ::recv(s, buf, static_cast<int>(std::min<std::size_t>(n, 1 << 30)), 0);
+#else
+    return ::recv(s, buf, n, 0);
+#endif
+}
+
+inline std::ptrdiff_t send(socket_t s, const char *buf, std::size_t n) {
+#ifdef _WIN32
+    return ::send(s, buf, static_cast<int>(std::min<std::size_t>(n, 1 << 30)), send_flags);
+#else
+    return ::send(s, buf, n, send_flags);
+#endif
+}
+
+inline int poll(pollfd *fds, std::size_t n, int timeout_ms) {
+#ifdef _WIN32
+    return ::WSAPoll(fds, static_cast<ULONG>(n), timeout_ms);
+#else
+    return ::poll(fds, static_cast<nfds_t>(n), timeout_ms);
+#endif
+}
+
+// A pair that wakes poll(): [0] is polled, a byte written to [1] makes it readable.
+// Windows' WSAPoll only takes sockets, so there it is two connected loopback UDP sockets.
+inline bool wake_pair(socket_t fds[2]) {
+#ifdef _WIN32
+    init();
+    fds[0] = ::socket(AF_INET, SOCK_DGRAM, 0);
+    fds[1] = ::socket(AF_INET, SOCK_DGRAM, 0);
+    sockaddr_in a{};
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int len = sizeof a;
+    bool ok = fds[0] != invalid && fds[1] != invalid &&
+              ::bind(fds[0], reinterpret_cast<sockaddr *>(&a), sizeof a) == 0 &&
+              ::getsockname(fds[0], reinterpret_cast<sockaddr *>(&a), &len) == 0 &&
+              ::connect(fds[1], reinterpret_cast<sockaddr *>(&a), sizeof a) == 0;
+    if (!ok) {
+        close(fds[0]);
+        close(fds[1]);
+        fds[0] = fds[1] = invalid;
+        return false;
+    }
+    for (int i = 0; i < 2; ++i) {
+        set_cloexec(fds[i]);
+        set_nonblocking(fds[i]);
+    }
+    return true;
+#elif defined(__linux__)
+    return ::pipe2(fds, O_CLOEXEC | O_NONBLOCK) == 0;
+#else
+    if (::pipe(fds) != 0) return false;
+    for (int i = 0; i < 2; ++i) {
+        ::fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+        ::fcntl(fds[i], F_SETFL, ::fcntl(fds[i], F_GETFL) | O_NONBLOCK);
+    }
+    return true;
+#endif
+}
+
+inline void wake(socket_t w) {
+    char c = 1;
+#ifdef _WIN32
+    ::send(w, &c, 1, 0);
+#else
+    [[maybe_unused]] auto n = ::write(w, &c, 1);
+#endif
+}
+
+} // namespace net
 
 } // namespace detail
 
@@ -1196,6 +1424,8 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
 
 // ---- The HTTP/1.1 server --------------------------------------------------------
 
+namespace net = http::detail::net;
+
 class Server {
 public:
     explicit Server(std::vector<Route> routes) : routes_(std::move(routes)) {}
@@ -1205,16 +1435,15 @@ public:
 
     // Binds and starts the server thread. Throws if the port is taken.
     void start(const String &address, Int port) {
-        listen_fd_ = ::socket(AF_INET6, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        bool v6 = listen_fd_ >= 0;
-        if (!v6) listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
-        if (listen_fd_ < 0) throw fail("Could not create a socket: " + String(std::strerror(errno)));
-        int one = 1, zero = 0;
-        ::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+        listen_fd_ = net::tcp_socket(AF_INET6);
+        bool v6 = listen_fd_ != net::invalid;
+        if (!v6) listen_fd_ = net::tcp_socket(AF_INET);
+        if (listen_fd_ == net::invalid) throw fail("Could not create a socket: " + net::error_string(net::last_error()));
+        net::set_reuse_addr(listen_fd_);
         sockaddr_storage ss{};
         socklen_t len;
         if (v6) {
-            ::setsockopt(listen_fd_, IPPROTO_IPV6, IPV6_V6ONLY, &zero, sizeof zero);
+            net::set_opt(listen_fd_, IPPROTO_IPV6, IPV6_V6ONLY, 0);
             auto *a = reinterpret_cast<sockaddr_in6 *>(&ss);
             a->sin6_family = AF_INET6;
             a->sin6_port = htons(static_cast<std::uint16_t>(port));
@@ -1223,7 +1452,7 @@ public:
                 in_addr a4{};
                 if (::inet_pton(AF_INET6, address.c_str(), &a->sin6_addr) != 1) {
                     if (::inet_pton(AF_INET, address.c_str(), &a4) != 1) {
-                        ::close(listen_fd_);
+                        net::close(listen_fd_);
                         throw fail("Invalid server.address '" + address + "'");
                     }
                     // ::ffff:a.b.c.d
@@ -1240,35 +1469,38 @@ public:
             a->sin_port = htons(static_cast<std::uint16_t>(port));
             a->sin_addr.s_addr = htonl(INADDR_ANY);
             if (!address.empty() && address != "0.0.0.0" && ::inet_pton(AF_INET, address.c_str(), &a->sin_addr) != 1) {
-                ::close(listen_fd_);
+                net::close(listen_fd_);
                 throw fail("Invalid server.address '" + address + "'");
             }
             len = sizeof(sockaddr_in);
         }
         if (::bind(listen_fd_, reinterpret_cast<sockaddr *>(&ss), len) != 0) {
-            int err = errno;
-            ::close(listen_fd_);
-            listen_fd_ = -1;
-            if (err == EADDRINUSE) {
+            int err = net::last_error();
+            net::close(listen_fd_);
+            listen_fd_ = net::invalid;
+            if (net::addr_in_use(err)) {
                 throw Panic("PortInUseException: Web server failed to start. Port " + rt::str(port) +
                             " was already in use.");
             }
-            throw fail("Could not bind to port " + rt::str(port) + ": " + std::strerror(err));
+            throw fail("Could not bind to port " + rt::str(port) + ": " + net::error_string(err));
         }
         if (::listen(listen_fd_, 128) != 0) {
-            int err = errno;
-            ::close(listen_fd_);
-            throw fail(String("Could not listen: ") + std::strerror(err));
+            int err = net::last_error();
+            net::close(listen_fd_);
+            listen_fd_ = net::invalid;
+            throw fail("Could not listen: " + net::error_string(err));
         }
         len = sizeof ss;
         ::getsockname(listen_fd_, reinterpret_cast<sockaddr *>(&ss), &len);
         port_ = ss.ss_family == AF_INET6 ? ntohs(reinterpret_cast<sockaddr_in6 *>(&ss)->sin6_port)
                                          : ntohs(reinterpret_cast<sockaddr_in *>(&ss)->sin_port);
-        if (::pipe2(wake_, O_CLOEXEC | O_NONBLOCK) != 0) {
-            ::close(listen_fd_);
-            throw fail(String("Could not create a pipe: ") + std::strerror(errno));
+        if (!net::wake_pair(wake_)) {
+            int err = net::last_error();
+            net::close(listen_fd_);
+            listen_fd_ = net::invalid;
+            throw fail("Could not create a pipe: " + net::error_string(err));
         }
-        ::fcntl(listen_fd_, F_SETFL, O_NONBLOCK);
+        net::set_nonblocking(listen_fd_);
         thread_ = std::thread([this] { loop(); });
     }
 
@@ -1280,8 +1512,7 @@ public:
         static const Logger shutdown_log("coil.web.server.GracefulShutdown");
         if (log) shutdown_log.info("Commencing graceful shutdown. Waiting for active requests to complete");
         stopping_ = true;
-        char c = 1;
-        [[maybe_unused]] auto n = ::write(wake_[1], &c, 1);
+        net::wake(wake_[1]);
         if (std::this_thread::get_id() == thread_.get_id()) {
             thread_.detach(); // stopped from a handler: the loop ends after it
         } else {
@@ -1294,7 +1525,7 @@ private:
     static Panic fail(const String &msg) { return Panic("WebServerException: " + msg); }
 
     struct Conn {
-        int fd;
+        net::socket_t fd;
         String in;
         String remote;
         bool sent_continue = false;
@@ -1312,7 +1543,7 @@ private:
             fds.push_back({wake_[0], POLLIN, 0});
             fds.push_back({listen_fd_, POLLIN, 0});
             for (const Conn &c : conns) fds.push_back({c.fd, POLLIN, 0});
-            int n = ::poll(fds.data(), fds.size(), 1000);
+            int n = net::poll(fds.data(), fds.size(), 1000);
             if (stopping_) break;
             if (n < 0) continue;
             if (fds[1].revents & POLLIN) accept_all(conns);
@@ -1327,24 +1558,24 @@ private:
                     open = false;
                 }
                 if (!open) {
-                    ::close(c.fd);
+                    net::close(c.fd);
                     conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
                     i--;
                 }
             }
         }
-        for (Conn &c : conns) ::close(c.fd);
-        ::close(listen_fd_);
-        ::close(wake_[0]);
-        ::close(wake_[1]);
+        for (Conn &c : conns) net::close(c.fd);
+        net::close(listen_fd_);
+        net::close(wake_[0]);
+        net::close(wake_[1]);
     }
 
     void accept_all(std::vector<Conn> &conns) {
         for (;;) {
             sockaddr_storage ss{};
             socklen_t len = sizeof ss;
-            int fd = ::accept4(listen_fd_, reinterpret_cast<sockaddr *>(&ss), &len, SOCK_CLOEXEC | SOCK_NONBLOCK);
-            if (fd < 0) return;
+            net::socket_t fd = net::accept(listen_fd_, reinterpret_cast<sockaddr *>(&ss), &len);
+            if (fd == net::invalid) return;
             char host[INET6_ADDRSTRLEN] = "";
             if (ss.ss_family == AF_INET6) {
                 auto *a = reinterpret_cast<sockaddr_in6 *>(&ss);
@@ -1364,7 +1595,7 @@ private:
     static bool read_some(Conn &c, bool &eof) {
         char buf[16384];
         for (;;) {
-            ssize_t n = ::recv(c.fd, buf, sizeof buf, 0);
+            auto n = net::recv(c.fd, buf, sizeof buf);
             if (n > 0) {
                 c.in.append(buf, static_cast<std::size_t>(n));
                 c.last = std::chrono::steady_clock::now();
@@ -1375,19 +1606,19 @@ private:
                 eof = true;
                 return true;
             }
-            return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR;
+            return net::would_block(net::last_error());
         }
     }
 
-    static bool send_all(int fd, const String &data) {
+    static bool send_all(net::socket_t fd, const String &data) {
         std::size_t off = 0;
         while (off < data.size()) {
-            ssize_t n = ::send(fd, data.data() + off, data.size() - off, MSG_NOSIGNAL);
+            auto n = net::send(fd, data.data() + off, data.size() - off);
             if (n > 0) {
                 off += static_cast<std::size_t>(n);
-            } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) {
+            } else if (n < 0 && net::would_block(net::last_error())) {
                 pollfd p{fd, POLLOUT, 0};
-                if (::poll(&p, 1, 10000) <= 0) return false;
+                if (net::poll(&p, 1, 10000) <= 0) return false;
             } else {
                 return false;
             }
@@ -1565,8 +1796,8 @@ private:
     }
 
     std::vector<Route> routes_;
-    int listen_fd_ = -1;
-    int wake_[2] = {-1, -1};
+    net::socket_t listen_fd_ = net::invalid;
+    net::socket_t wake_[2] = {net::invalid, net::invalid};
     Int port_ = 0;
     std::atomic<bool> stopping_{false};
     std::thread thread_;
