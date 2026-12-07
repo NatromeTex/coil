@@ -65,11 +65,22 @@ startup, sends each request over `/dev/tcp` and records the responses, then send
 signal. Ports come from `server.port = 0` and are read from the startup log. Ports and
 timestamps are masked.
 
+## 5c. JSON request bodies
+
+| Feature | Spring behaviour, as it applies to Coil |
+| --- | --- |
+| `@RequestBody T` | Any type but `String` (raw text) is read as JSON: builtins, project classes (not beans), and `List`/`Set`/`Map` of those (`Map` keys are builtins). `required = false` lets a missing body be `null`. |
+| Classes | Jackson's defaults: created with the no-argument constructor, then each property is set through a public setter (`setX`, including `@Setter`'s; property `x`), else written to a public non-final field. Unknown properties are ignored (Spring Boot turns `FAIL_ON_UNKNOWN_PROPERTIES` off). A class without a no-argument constructor fails at request time: `Cannot construct instance of ...`. |
+| Coercion | Jackson's: `"5"` to `Int`, `2.9` to `Int` (truncated), numbers and booleans to `String`, `"true"`/`"false"` to `Boolean` (numbers are rejected), JSON `null` to `null`. |
+| Errors | 400, logged at WARN as `Resolved [HttpMessageNotReadableException: JSON parse error: ...]`, with Jackson's wording, `[line: L, column: C]` for syntax errors and `(through reference chain: t.Person["address"]->t.Address["zip"])` for property errors. An empty required body: `Required request body is missing`. |
+
+Generated code: every class of a web program gets `coil_json_read(const JsonValue &)` and, when it has a no-argument constructor, `coil_json_new()`. The runtime (`coil/web/web.hpp`) has the parser (`JsonParser`, `JsonValue`) and `read` overloads. Tests: `tests/run/web_json`.
+
 ## Later (not in Phase 5)
 
 - Constructor injection, `@Qualifier`/`@Primary`, `@Bean` methods, `ctx.getBean(...)`
   (needs generic instance methods), interfaces (beans by supertype).
-- JSON request bodies (`@RequestBody User`), `@ResponseStatus`, `@ExceptionHandler`,
+- `@ResponseStatus`, `@ExceptionHandler`,
   content negotiation, `server.servlet.context-path`, HTTPS, wildcard patterns.
 - Profiles and external config files (from Phase 4's list).
 

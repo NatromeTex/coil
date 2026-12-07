@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <defs>
+    
+    <linearGradient id="frontBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#2563EB" />
+      <stop offset="45%" stop-color="#3B82F6" />
+      <stop offset="100%" stop-color="#1D4ED8" />
+    </linearGradient>
+
+    
+    <linearGradient id="backBlue" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#172554" />
+      <stop offset="50%" stop-color="#1E3A8A" />
+      <stop offset="100%" stop-color="#172554" />
+    </linearGradient>
+  </defs>
+
+  
+  <rect width="256" height="256" fill="#FFFFFF" />
+
+  
+  <g fill="url(#backBlue)">
+    
+    <path d="M 206 26 C 148 26, 68 26, 68 44 L 68 54 C 68 38, 144 32, 206 26 Z" />
+    
+    <path d="M 188 54 C 188 38, 68 62, 68 78 L 68 88 C 68 72, 188 48, 188 64 Z" />
+    
+    <path d="M 188 88 C 188 72, 68 96, 68 112 L 68 122 C 68 106, 188 82, 188 98 Z" />
+    
+    <path d="M 188 122 C 188 106, 68 130, 68 146 L 68 156 C 68 140, 188 116, 188 132 Z" />
+    
+    <path d="M 188 156 C 188 140, 68 164, 68 180 L 68 190 C 68 174, 188 150, 188 166 Z" />
+    
+    <path d="M 188 190 C 188 174, 120 218, 50 226 C 120 226, 188 184, 188 200 Z" />
+  </g>
+
+  
+  <g fill="url(#frontBlue)">
+    
+    <path d="M 68 44 C 68 60, 188 70, 188 54 L 188 64 C 188 80, 68 70, 68 54 Z" />
+    
+    <path d="M 68 78 C 68 94, 188 104, 188 88 L 188 98 C 188 114, 68 104, 68 88 Z" />
+    
+    <path d="M 68 112 C 68 128, 188 138, 188 122 L 188 132 C 188 148, 68 138, 68 122 Z" />
+    
+    <path d="M 68 146 C 68 162, 188 172, 188 156 L 188 166 C 188 182, 68 172, 68 156 Z" />
+    
+    <path d="M 68 180 C 68 196, 188 206, 188 190 L 188 200 C 188 216, 68 206, 68 190 Z" />
+  </g>
+</svg>

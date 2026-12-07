@@ -468,6 +468,419 @@ void write(JsonWriter &w, const util::Map<K, V> &m) {
     w.end_object();
 }
 
+// ---- JSON request bodies (Jackson's defaults, as Spring Boot configures them) ----
+// A parsed document, then read into the parameter's type. Unknown properties
+// are ignored (Spring Boot turns FAIL_ON_UNKNOWN_PROPERTIES off). Scalars are
+// coerced as Jackson does: "5" -> 5, 2.0 -> 2, numbers and booleans -> String.
+
+struct JsonError : Panic {
+    explicit JsonError(const String &msg) : Panic(msg) {}
+    std::vector<String> chain; // outermost first: t.Person["address"]
+
+    String message() const {
+        String m = what();
+        if (chain.empty()) return m;
+        m += " (through reference chain: ";
+        for (std::size_t i = 0; i < chain.size(); i++) m += (i ? "->" : "") + chain[i];
+        return m + ")";
+    }
+};
+
+class JsonValue {
+public:
+    enum Kind { NUL, BOOL, NUMBER, STRING, ARRAY, OBJECT };
+    Kind kind = NUL;
+    bool boolean = false;
+    String text; // NUMBER: the literal; STRING: the decoded string
+    std::vector<JsonValue> items;
+    std::vector<std::pair<String, JsonValue>> members;
+
+    const char *kind_name() const {
+        switch (kind) {
+        case NUL: return "null";
+        case BOOL: return "Boolean";
+        case NUMBER: return "Number";
+        case STRING: return "String";
+        case ARRAY: return "Array";
+        default: return "Object";
+        }
+    }
+};
+
+class JsonParser {
+public:
+    explicit JsonParser(const String &s) : s_(s) {}
+
+    JsonValue parse() {
+        JsonValue v = value(0);
+        ws();
+        if (i_ != s_.size()) fail("Unexpected character ('" + String(1, s_[i_]) + "'): expected end-of-input");
+        return v;
+    }
+
+private:
+    [[noreturn]] void fail(const String &msg) {
+        Int line = 1, col = 1;
+        for (std::size_t k = 0; k < i_ && k < s_.size(); k++) {
+            if (s_[k] == '\n') {
+                line++;
+                col = 1;
+            } else {
+                col++;
+            }
+        }
+        throw JsonError(msg + " at [line: " + rt::str(line) + ", column: " + rt::str(col) + "]");
+    }
+    void ws() {
+        while (i_ < s_.size() && (s_[i_] == ' ' || s_[i_] == '\t' || s_[i_] == '\n' || s_[i_] == '\r')) i_++;
+    }
+    JsonValue value(int depth) {
+        if (depth > 512) fail("Document nesting depth exceeds the maximum allowed (512)");
+        ws();
+        if (i_ >= s_.size()) fail("Unexpected end-of-input: expected a value");
+        JsonValue v;
+        char c = s_[i_];
+        if (c == '{') {
+            v.kind = JsonValue::OBJECT;
+            i_++;
+            ws();
+            if (i_ < s_.size() && s_[i_] == '}') {
+                i_++;
+                return v;
+            }
+            for (;;) {
+                ws();
+                if (i_ >= s_.size() || s_[i_] != '"') fail("Unexpected character: was expecting double-quote to start field name");
+                String k = string();
+                ws();
+                if (i_ >= s_.size() || s_[i_] != ':') fail("Unexpected character: was expecting a colon to separate field name and value");
+                i_++;
+                JsonValue m = value(depth + 1);
+                v.members.emplace_back(std::move(k), std::move(m));
+                ws();
+                if (i_ < s_.size() && s_[i_] == ',') {
+                    i_++;
+                    continue;
+                }
+                if (i_ < s_.size() && s_[i_] == '}') {
+                    i_++;
+                    return v;
+                }
+                fail("Unexpected character: was expecting comma to separate Object entries");
+            }
+        }
+        if (c == '[') {
+            v.kind = JsonValue::ARRAY;
+            i_++;
+            ws();
+            if (i_ < s_.size() && s_[i_] == ']') {
+                i_++;
+                return v;
+            }
+            for (;;) {
+                v.items.push_back(value(depth + 1));
+                ws();
+                if (i_ < s_.size() && s_[i_] == ',') {
+                    i_++;
+                    continue;
+                }
+                if (i_ < s_.size() && s_[i_] == ']') {
+                    i_++;
+                    return v;
+                }
+                fail("Unexpected character: was expecting comma to separate Array entries");
+            }
+        }
+        if (c == '"') {
+            v.kind = JsonValue::STRING;
+            v.text = string();
+            return v;
+        }
+        if (c == '-' || (c >= '0' && c <= '9')) {
+            v.kind = JsonValue::NUMBER;
+            std::size_t start = i_;
+            if (s_[i_] == '-') i_++;
+            if (i_ >= s_.size() || !digit()) fail("Unexpected character: expected digit for valid numeric value");
+            if (s_[i_] == '0' && i_ + 1 < s_.size() && s_[i_ + 1] >= '0' && s_[i_ + 1] <= '9') {
+                fail("Invalid numeric value: Leading zeroes not allowed");
+            }
+            while (i_ < s_.size() && digit()) i_++;
+            if (i_ < s_.size() && s_[i_] == '.') {
+                i_++;
+                if (i_ >= s_.size() || !digit()) fail("Unexpected character: Decimal point not followed by a digit");
+                while (i_ < s_.size() && digit()) i_++;
+            }
+            if (i_ < s_.size() && (s_[i_] == 'e' || s_[i_] == 'E')) {
+                i_++;
+                if (i_ < s_.size() && (s_[i_] == '+' || s_[i_] == '-')) i_++;
+                if (i_ >= s_.size() || !digit()) fail("Unexpected character: Exponent indicator not followed by a digit");
+                while (i_ < s_.size() && digit()) i_++;
+            }
+            v.text = s_.substr(start, i_ - start);
+            return v;
+        }
+        if (word("true")) {
+            v.kind = JsonValue::BOOL;
+            v.boolean = true;
+            return v;
+        }
+        if (word("false")) {
+            v.kind = JsonValue::BOOL;
+            return v;
+        }
+        if (word("null")) return v;
+        fail("Unrecognized token: was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false')");
+    }
+    bool digit() const { return s_[i_] >= '0' && s_[i_] <= '9'; }
+    bool word(const char *w) {
+        std::size_t n = std::strlen(w);
+        if (s_.compare(i_, n, w) != 0) return false;
+        i_ += n;
+        return true;
+    }
+    unsigned hex4() {
+        if (i_ + 4 > s_.size()) fail("Unexpected end-of-input in character escape sequence");
+        unsigned u = 0;
+        for (int k = 0; k < 4; k++) {
+            char h = s_[i_++];
+            u <<= 4;
+            if (h >= '0' && h <= '9') u |= unsigned(h - '0');
+            else if (h >= 'a' && h <= 'f') u |= unsigned(h - 'a' + 10);
+            else if (h >= 'A' && h <= 'F') u |= unsigned(h - 'A' + 10);
+            else fail("Unexpected character: expected a hex-digit for character escape sequence");
+        }
+        return u;
+    }
+    static void utf8(String &out, unsigned cp) {
+        if (cp < 0x80) {
+            out += char(cp);
+        } else if (cp < 0x800) {
+            out += char(0xC0 | (cp >> 6));
+            out += char(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += char(0xE0 | (cp >> 12));
+            out += char(0x80 | ((cp >> 6) & 0x3F));
+            out += char(0x80 | (cp & 0x3F));
+        } else {
+            out += char(0xF0 | (cp >> 18));
+            out += char(0x80 | ((cp >> 12) & 0x3F));
+            out += char(0x80 | ((cp >> 6) & 0x3F));
+            out += char(0x80 | (cp & 0x3F));
+        }
+    }
+    String string() {
+        i_++; // opening quote
+        String out;
+        for (;;) {
+            if (i_ >= s_.size()) fail("Unexpected end-of-input: was expecting closing quote for a string value");
+            unsigned char c = static_cast<unsigned char>(s_[i_++]);
+            if (c == '"') return out;
+            if (c < 0x20) fail("Illegal unquoted character: has to be escaped using backslash to be included in string value");
+            if (c != '\\') {
+                out += char(c);
+                continue;
+            }
+            if (i_ >= s_.size()) fail("Unexpected end-of-input in character escape sequence");
+            char e = s_[i_++];
+            switch (e) {
+            case '"': out += '"'; break;
+            case '\\': out += '\\'; break;
+            case '/': out += '/'; break;
+            case 'b': out += '\b'; break;
+            case 'f': out += '\f'; break;
+            case 'n': out += '\n'; break;
+            case 'r': out += '\r'; break;
+            case 't': out += '\t'; break;
+            case 'u': {
+                unsigned cp = hex4();
+                if (cp >= 0xD800 && cp < 0xDC00 && i_ + 1 < s_.size() && s_[i_] == '\\' && s_[i_ + 1] == 'u') {
+                    std::size_t save = i_;
+                    i_ += 2;
+                    unsigned lo = hex4();
+                    if (lo >= 0xDC00 && lo < 0xE000) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                    } else {
+                        i_ = save;
+                    }
+                }
+                utf8(out, cp);
+                break;
+            }
+            default: fail(String("Unrecognized character escape '") + e + "'");
+            }
+        }
+    }
+
+    const String &s_;
+    std::size_t i_ = 0;
+};
+
+namespace detail {
+template <class T, class = void>
+struct has_coil_qualified : std::false_type {};
+template <class T>
+struct has_coil_qualified<T, std::void_t<decltype(T::coil_qualified)>> : std::true_type {};
+
+// Jackson's names for the types in its messages.
+inline const char *json_type(const Int *) { return "Int"; }
+inline const char *json_type(const Double *) { return "Double"; }
+inline const char *json_type(const Float *) { return "Float"; }
+inline const char *json_type(const Boolean *) { return "Boolean"; }
+inline const char *json_type(const Char *) { return "Char"; }
+inline const char *json_type(const String *) { return "String"; }
+template <class T>
+const char *json_type(const T *) {
+    if constexpr (std::is_class_v<T>) {
+        if constexpr (has_coil_qualified<T>::value) return T::coil_qualified;
+    }
+    return "Object";
+}
+
+[[noreturn]] inline void json_mismatch(const char *type, const JsonValue &v) {
+    String token = v.kind == JsonValue::ARRAY    ? "Array value (token `JsonToken.START_ARRAY`)"
+                   : v.kind == JsonValue::OBJECT ? "Object value (token `JsonToken.START_OBJECT`)"
+                   : v.kind == JsonValue::STRING ? "String \"" + v.text + "\""
+                                                 : String(v.kind_name()) + " value";
+    throw JsonError(String("Cannot deserialize value of type `") + type + "` from " + token);
+}
+
+// Builtins: a scalar converted as @Value converts text ("5" -> 5).
+template <class T>
+void json_scalar(const JsonValue &v, Nullable<T> &out) {
+    if (v.kind == JsonValue::ARRAY || v.kind == JsonValue::OBJECT) json_mismatch(json_type((T *)nullptr), v);
+    String text = v.kind == JsonValue::BOOL ? String(v.boolean ? "true" : "false") : v.text;
+    if constexpr (std::is_same_v<T, Int>) {
+        // ACCEPT_FLOAT_AS_INT: 2.7 -> 2
+        if (v.kind == JsonValue::NUMBER && text.find_first_of(".eE") != String::npos) {
+            double d = std::strtod(text.c_str(), nullptr);
+            if (!(d >= -9.2233720368547758e18 && d < 9.2233720368547758e18)) {
+                throw JsonError("Numeric value (" + text + ") out of range of `Int`");
+            }
+            out = static_cast<Int>(d);
+            return;
+        }
+    }
+    if constexpr (std::is_same_v<T, Boolean>) {
+        // Jackson takes "true" / "false" only, not Spring's yes/on/1.
+        if (v.kind == JsonValue::NUMBER) json_mismatch("Boolean", v);
+        if (v.kind == JsonValue::STRING) {
+            String t;
+            for (char ch : text) t += char(ch >= 'A' && ch <= 'Z' ? ch - 'A' + 'a' : ch);
+            if (t == "true" || t == "false") {
+                out = t == "true";
+                return;
+            }
+            throw JsonError("Cannot deserialize value of type `Boolean` from String \"" + text +
+                            "\": only \"true\" or \"false\" recognized");
+        }
+    }
+    try {
+        boot::detail::convert(text, out);
+    } catch (const Panic &) {
+        throw JsonError(String("Cannot deserialize value of type `") + json_type((T *)nullptr) + "` from " +
+                        (v.kind == JsonValue::STRING ? "String \"" + text + "\"" : String(v.kind_name()) + " value " + text) +
+                        ": not a valid `" + json_type((T *)nullptr) + "` value");
+    }
+}
+
+template <class T, class = void>
+struct has_json_read : std::false_type {};
+template <class T>
+struct has_json_read<T, std::void_t<decltype(std::declval<T &>().coil_json_read(std::declval<const JsonValue &>()))>>
+    : std::true_type {};
+template <class T, class = void>
+struct has_json_new : std::false_type {};
+template <class T>
+struct has_json_new<T, std::void_t<decltype(T::coil_json_new())>> : std::true_type {};
+} // namespace detail
+
+template <class T>
+void read(const JsonValue &v, Nullable<T> &out);
+
+template <class T>
+void read_elems(const JsonValue &v, std::vector<Nullable<T>> &out, const char *type) {
+    if (v.kind != JsonValue::ARRAY) detail::json_mismatch(type, v);
+    for (const auto &e : v.items) {
+        Nullable<T> x;
+        read(e, x);
+        out.push_back(std::move(x));
+    }
+}
+
+template <class T>
+void read_into(const JsonValue &v, Nullable<util::List<T>> &out) {
+    std::vector<Nullable<T>> xs;
+    read_elems(v, xs, "coil.util.List");
+    util::List<T> l;
+    for (auto &x : xs) l.add(x);
+    out = std::move(l);
+}
+
+template <class T>
+void read_into(const JsonValue &v, Nullable<util::Set<T>> &out) {
+    std::vector<Nullable<T>> xs;
+    read_elems(v, xs, "coil.util.Set");
+    util::Set<T> s;
+    for (auto &x : xs) s.add(x);
+    out = std::move(s);
+}
+
+template <class K, class V>
+void read_into(const JsonValue &v, Nullable<util::Map<K, V>> &out) {
+    if (v.kind != JsonValue::OBJECT) detail::json_mismatch("coil.util.Map", v);
+    util::Map<K, V> m;
+    for (const auto &p : v.members) {
+        Nullable<K> k;
+        JsonValue key;
+        key.kind = JsonValue::STRING;
+        key.text = p.first;
+        read(key, k);
+        Nullable<V> x;
+        read(p.second, x);
+        m.put(k, x);
+    }
+    out = std::move(m);
+}
+
+template <class T>
+void read_into(const JsonValue &v, Nullable<T> &out) {
+    if constexpr (std::is_same_v<T, Int> || std::is_same_v<T, Double> || std::is_same_v<T, Float> ||
+                  std::is_same_v<T, Boolean> || std::is_same_v<T, Char> || std::is_same_v<T, String>) {
+        detail::json_scalar(v, out);
+    } else if constexpr (detail::has_json_read<T>::value) {
+        if (v.kind != JsonValue::OBJECT) detail::json_mismatch(detail::json_type((T *)nullptr), v);
+        if constexpr (detail::has_json_new<T>::value) {
+            T obj = T::coil_json_new();
+            obj.coil_json_read(v);
+            out = std::move(obj);
+        } else {
+            throw JsonError(String("Cannot construct instance of `") + detail::json_type((T *)nullptr) +
+                            "` (no Creators, like default constructor, exist)");
+        }
+    } else {
+        throw JsonError(String("Cannot deserialize value of type `") + detail::json_type((T *)nullptr) + "`");
+    }
+}
+
+template <class T>
+void read(const JsonValue &v, Nullable<T> &out) {
+    if (v.kind == JsonValue::NUL) {
+        out = null;
+        return;
+    }
+    read_into(v, out);
+}
+
+// A property of a generated coil_json_read(): a field or a setter's argument.
+template <class T>
+void read_property(const JsonValue &v, Nullable<T> &out, const char *cls, const char *name) {
+    try {
+        read(v, out);
+    } catch (JsonError &e) {
+        e.chain.insert(e.chain.begin(), String(cls) + "[\"" + name + "\"]");
+        throw;
+    }
+}
 // ---- Handling a request ---------------------------------------------------------
 
 // A request that a handler cannot be called for (400): Spring's
@@ -539,6 +952,24 @@ public:
             return null;
         }
         return req_->body;
+    }
+
+    // @RequestBody of any other type: the body as JSON, read as Jackson does.
+    template <class T>
+    Nullable<T> json_body(bool required) {
+        Nullable<String> text = body(required);
+        if (text.is_null()) return null;
+        Nullable<T> out;
+        try {
+            JsonValue v = JsonParser(text.unchecked()).parse();
+            read(v, out);
+        } catch (const JsonError &e) {
+            throw BadRequest("HttpMessageNotReadableException", String("JSON parse error: ") + e.message());
+        }
+        if (out.is_null() && required) {
+            throw BadRequest("HttpMessageNotReadableException", "Required request body is missing");
+        }
+        return out;
     }
 
     // void handler: an empty 200 (Coil decision).

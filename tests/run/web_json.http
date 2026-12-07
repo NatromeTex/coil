@@ -1,0 +1,99 @@
+wait main returned
+POST /person
+Content-Type: application/json
+
+{"name":"ann","age":30,"admin":true,"initial":"A","score":1.5,"tags":["x","y"],"counts":{"a":1,"b":2},"address":{"city":"Pune","zip":411001},"nick":"an","unknown":[1,{"deep":null}]}
+###
+POST /person
+Content-Type: application/json
+
+{"fullName":"Ann Lee","age":"41","score":2,"admin":"TRUE","address":null,"nick":null}
+###
+POST /age
+Content-Type: application/json
+
+  { "name" : "béa \"q\"\n", "age" : 2.9 }
+###
+POST /ints
+Content-Type: application/json
+
+[1, 2, 3, null]
+###
+POST /set
+Content-Type: application/json
+
+["a","b","a"]
+###
+POST /map
+Content-Type: application/json
+
+{"pi":3.14,"e":2.71}
+###
+POST /people
+Content-Type: application/json
+
+[{"name":"a"},{"name":"b"}]
+###
+POST /int
+Content-Type: application/json
+
+21
+###
+POST /opt
+###
+POST /opt
+Content-Type: application/json
+
+{"name":"z"}
+###
+POST /person
+Content-Type: application/json
+
+{"name":"ann",}
+###
+POST /person
+Content-Type: application/json
+
+{"age":"old"}
+###
+POST /person
+Content-Type: application/json
+
+{"address":{"zip":[1]}}
+###
+POST /person
+Content-Type: application/json
+
+[1,2]
+###
+POST /person
+Content-Type: application/json
+
+{"admin":1}
+###
+POST /person
+Content-Type: application/json
+
+null
+###
+POST /person
+###
+POST /int
+Content-Type: application/json
+
+1e40
+###
+POST /nodefault
+Content-Type: application/json
+
+{"x":1}
+###
+POST /ints
+Content-Type: application/json
+
+[1] trailing
+###
+POST /person
+Content-Type: application/json
+
+{"admin":"yes"}

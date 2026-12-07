@@ -29,7 +29,7 @@ class Ctrl {
     @Get("/bad/*") void wild() {}
     @Get("/v/{a}/{a}") void twiceVar(@PathVariable String a) {}
     @Get("/obj") void obj(User u) {}
-    @Get("/body") void body(@RequestBody Int n) {}
+    @Get("/body") void body(@RequestBody App a) {}
     @Get("/map") void map(@RequestParam Map<String, Int> m) {}
     @Get("/req") void req(@RequestParam(required = 1) String s) {}
     @Get(path = "/z", value = "/y") void z() {}

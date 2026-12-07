@@ -1,0 +1,191 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ INFO t.App : main returned
+ERROR coil.web.DispatcherServlet : Request processing failed: NullPointerException: 'x' is null [POST /ints]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Unexpected character: was expecting double-quote to start field name at [line: 1, column: 15]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Int` from String "old": not a valid `Int` value (through reference chain: t.Person["age"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Int` from Array value (token `JsonToken.START_ARRAY`) (through reference chain: t.Person["address"]->t.Address["zip"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `t.Person` from Array value (token `JsonToken.START_ARRAY`)]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Boolean` from Number value (through reference chain: t.Person["admin"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: Required request body is missing]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: Required request body is missing]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Numeric value (1e40) out of range of `Int`]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot construct instance of `t.NoDefault` (no Creators, like default constructor, exist)]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Unexpected character ('t'): expected end-of-input at [line: 1, column: 5]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Boolean` from String "yes": only "true" or "false" recognized (through reference chain: t.Person["admin"])]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### POST /person
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 153
+Connection: close
+
+{"name":"ann","age":30,"admin":true,"initial":"A","score":1.5,"tags":["x","y"],"counts":{"a":1,"b":2},"address":{"city":"Pune","zip":411001},"nick":"an"}
+
+### POST /person
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 125
+Connection: close
+
+{"name":"full:Ann Lee","age":41,"admin":true,"initial":null,"score":2.0,"tags":null,"counts":null,"address":null,"nick":null}
+
+### POST /age
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 14
+Connection: close
+
+béa "q"
+ is 2
+
+### POST /ints
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/ints"}
+
+### POST /set
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+2
+
+### POST /map
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 20
+Connection: close
+
+{"pi":3.14,"e":2.71}
+
+### POST /people
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+2
+
+### POST /int
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 2
+Connection: close
+
+42
+
+### POST /opt
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+no body
+
+### POST /opt
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+got z
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+### POST /int
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 94
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/int"}
+
+### POST /nodefault
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/nodefault"}
+
+### POST /ints
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/ints"}
+
+### POST /person
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/person"}
+
+--- stderr
+--- exit 143

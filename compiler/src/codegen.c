@@ -797,6 +797,14 @@ static bool has_cpp_method(const MethodSym *m) { return m->kind != MK_EQUALS; }
 
 static bool is_bean(const ClassSym *c) { return c->is_application || c->is_component; }
 
+/* The no-argument constructor Jackson creates a request body with, if any. */
+static const MethodSym *json_ctor(const ClassSym *c) {
+    for (size_t i = 0; i < c->ctor_count; i++) {
+        if (c->ctors[i]->param_count == 0) return c->ctors[i];
+    }
+    return NULL;
+}
+
 static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     sb_append(g->out, "class ");
@@ -805,7 +813,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     if (c->logger) {
         sb_printf(g->out, "    static inline const ::coil::Logger log{\"%s\"};\n", c->qualified);
     }
-    if (is_bean(c) || c->class_lit_used) {
+    if (is_bean(c) || c->class_lit_used || g->web) {
         /* For Class<X> and coil.boot. */
         sb_printf(g->out, "    static constexpr const char *coil_qualified = \"%s\";\n", c->qualified);
         sb_printf(g->out, "    static constexpr const char *coil_simple = \"" SV_FMT "\";\n", SV_ARG(c->name));
@@ -826,6 +834,14 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x);\n");
     }
     if (g->web) sb_append(g->out, "    void coil_json(::coil::web::JsonWriter &coil_w);\n");
+    if (g->web) {
+        sb_append(g->out, "    void coil_json_read(const ::coil::web::JsonValue &coil_v);\n");
+        if (json_ctor(c)) {
+            sb_append(g->out, "    static ");
+            emit_ident(g, c->name);
+            sb_append(g->out, " coil_json_new();\n");
+        }
+    }
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         sb_append(g->out, "    ");
@@ -1110,7 +1126,15 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
         sb_printf(g->out, "    auto coil_a%zu = coil_x.", k);
         switch (hp->kind) {
         case HP_REQUEST: sb_append(g->out, "request()"); break;
-        case HP_BODY: sb_printf(g->out, "body(%s)", hp->required ? "true" : "false"); break;
+        case HP_BODY:
+            if (m->params[k].kind == TY_STRING) {
+                sb_printf(g->out, "body(%s)", hp->required ? "true" : "false");
+            } else {
+                sb_append(g->out, "json_body<");
+                emit_type(g, m->params[k]);
+                sb_printf(g->out, ">(%s)", hp->required ? "true" : "false");
+            }
+            break;
         case HP_PATH:
         case HP_PARAM:
         case HP_HEADER:
@@ -1222,6 +1246,95 @@ static void emit_json(Gen *g, const ClassSym *c) {
         sb_append(g->out, "());\n");
     }
     sb_append(g->out, "    coil_w.end_object();\n}\n}\n\n");
+}
+
+/* Jackson's property name for a setter: setUserName -> userName. */
+static const char *json_setter_property(const MethodSym *m, char *buf, size_t cap) {
+    if (m->kind != MK_USER && m->kind != MK_SETTER) return NULL;
+    if (m->param_count != 1 || (m->modifiers & MOD_STATIC) || !(m->modifiers & MOD_PUBLIC)) return NULL;
+    if (m->name.len <= 3 || memcmp(m->name.ptr, "set", 3) != 0) return NULL;
+    if (!(m->name.ptr[3] >= 'A' && m->name.ptr[3] <= 'Z')) return NULL;
+    size_t n = m->name.len - 3;
+    if (n + 1 > cap) return NULL;
+    memcpy(buf, m->name.ptr + 3, n);
+    buf[n] = '\0';
+    for (size_t i = 0; i < n && buf[i] >= 'A' && buf[i] <= 'Z'; i++) buf[i] = (char)(buf[i] - 'A' + 'a');
+    return buf;
+}
+
+static void emit_json_setter_branch(Gen *g, const ClassSym *c, const MethodSym *m, const char *prop) {
+    sb_append(g->out, "        if (coil_p.first == ");
+    emit_c_string(g, prop);
+    sb_append(g->out, ") {\n            ");
+    emit_storage_type(g, m->params[0]);
+    sb_printf(g->out, " coil_t;\n            ::coil::web::read_property(coil_p.second, coil_t, \"%s\", ", c->qualified);
+    emit_c_string(g, prop);
+    sb_append(g->out, ");\n            this->");
+    emit_method_name(g, m);
+    sb_append(g->out, "(std::move(coil_t));\n            continue;\n        }\n");
+}
+
+/* coil_json_read: a request body's properties, as Jackson reads them:
+ * through public setters, else into public fields; unknown ones are ignored. */
+static void emit_json_read(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    const MethodSym *ctor = json_ctor(c);
+    if (ctor) {
+        emit_ident(g, c->name);
+        sb_append(g->out, " ");
+        emit_ident(g, c->name);
+        sb_append(g->out, "::coil_json_new() {\n    return ");
+        emit_ident(g, c->name);
+        sb_printf(g->out, "::coil_new%u();\n}\n\n", ctor->overload);
+    }
+    sb_append(g->out, "void ");
+    emit_ident(g, c->name);
+    sb_append(g->out, "::coil_json_read([[maybe_unused]] const ::coil::web::JsonValue &coil_v) {\n"
+                      "    for ([[maybe_unused]] const auto &coil_p : coil_v.members) {\n");
+    bool used[512] = {0};
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (is_static(f->modifiers) || f->autowired || f->is_logger) continue;
+        const MethodSym *setter = NULL;
+        for (size_t k = 0; k < c->method_count && k < 512 && !setter; k++) {
+            char buf[256];
+            const char *p = json_setter_property(c->methods[k], buf, sizeof buf);
+            if (p && sv_eq_cstr(f->name, p)) {
+                setter = c->methods[k];
+                used[k] = true;
+            }
+        }
+        if (setter) {
+            char name[256];
+            snprintf(name, sizeof name, SV_FMT, SV_ARG(f->name));
+            emit_json_setter_branch(g, c, setter, name);
+            continue;
+        }
+        if (!(f->modifiers & MOD_PUBLIC) || (f->modifiers & MOD_FINAL)) continue;
+        sb_printf(g->out, "        if (coil_p.first == \"" SV_FMT "\") {\n"
+                          "            ::coil::web::read_property(coil_p.second, this->", SV_ARG(f->name));
+        emit_field_name(g, f);
+        sb_printf(g->out, ", \"%s\", \"" SV_FMT "\");\n            continue;\n        }\n", c->qualified, SV_ARG(f->name));
+    }
+    for (size_t k = 0; k < c->method_count && k < 512; k++) {
+        char buf[256];
+        const char *p = json_setter_property(c->methods[k], buf, sizeof buf);
+        if (!p || used[k]) continue;
+        bool dup = false;
+        for (size_t j = 0; j < k && !dup; j++) {
+            char b2[256];
+            const char *q = json_setter_property(c->methods[j], b2, sizeof b2);
+            dup = q && strcmp(p, q) == 0;
+        }
+        for (size_t i = 0; i < c->field_count && !dup; i++) {
+            const FieldSym *f = c->fields[i];
+            dup = !is_static(f->modifiers) && sv_eq_cstr(f->name, p) && (f->modifiers & MOD_PUBLIC) &&
+                  !(f->modifiers & MOD_FINAL);
+        }
+        if (dup) continue;
+        emit_json_setter_branch(g, c, c->methods[k], p);
+    }
+    sb_append(g->out, "    }\n}\n}\n\n");
 }
 
 /* The application's settings (application.toml), for coil.boot. */
@@ -1360,7 +1473,10 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k]);
         if (is_bean(c)) emit_boot_support(&g, c);
         if (c->is_application) emit_boot_context(&g, c);
-        if (prog->uses_web) emit_json(&g, c);
+        if (prog->uses_web) {
+            emit_json(&g, c);
+            emit_json_read(&g, c);
+        }
         bool routes = false;
         for (size_t k = 0; k < c->method_count; k++) routes = routes || c->methods[k]->route_path;
         if (routes) {

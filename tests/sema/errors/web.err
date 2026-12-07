@@ -1,8 +1,8 @@
 tests/sema/errors/web/src/w/App.cl:31:27: error: parameter 'u' of handler 'obj' needs @PathVariable, @RequestParam, @RequestHeader or @RequestBody
    31 |     @Get("/obj") void obj(User u) {}
       |                           ^~~~~~
-tests/sema/errors/web/src/w/App.cl:32:42: error: @RequestBody supports only String parameters for now (JSON binding comes later), not 'Int'
-   32 |     @Get("/body") void body(@RequestBody Int n) {}
+tests/sema/errors/web/src/w/App.cl:32:42: error: @RequestBody cannot read JSON into 'w.App'; use String, a builtin type, a class, or a List, Set or Map of those
+   32 |     @Get("/body") void body(@RequestBody App a) {}
       |                                          ^~~
 tests/sema/errors/web/src/w/App.cl:33:41: error: @RequestParam cannot convert to 'Map<String, Int>'; use String, Int, Double, Float, Boolean, Char, or a List or Set of those
    33 |     @Get("/map") void map(@RequestParam Map<String, Int> m) {}

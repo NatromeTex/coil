@@ -2454,6 +2454,23 @@ static bool value_type_ok(Sema *S, Type t) {
     }
 }
 
+/* What a @RequestBody can be read into from JSON: builtins, project classes
+ * (not beans: those belong to the container), and List / Set / Map of those. */
+static bool json_body_type_ok(Sema *S, Type t, int depth) {
+    if (depth > 16) return false;
+    switch (t.kind) {
+    case TY_STRING: case TY_INT: case TY_DOUBLE: case TY_FLOAT: case TY_BOOL: case TY_CHAR: case TY_ERROR: return true;
+    case TY_OBJECT:
+        if (t.cls == S->list_cls || t.cls == S->set_cls) return t.nargs == 1 && json_body_type_ok(S, t.args[0], depth + 1);
+        if (t.cls == S->map_cls) {
+            return t.nargs == 2 && t.args[0].kind != TY_OBJECT && json_body_type_ok(S, t.args[0], depth + 1) &&
+                   json_body_type_ok(S, t.args[1], depth + 1);
+        }
+        return t.cls->library == LIB_NONE && !t.cls->is_component && !t.cls->is_application;
+    default: return false;
+    }
+}
+
 static void check_value_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a) {
     f->value_ann = a;
     if (!needs_component(S, c, a, "its bean receives the values")) {
@@ -2570,9 +2587,10 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
                                                      : HP_PARAM;
         if (t.kind == TY_ERROR) continue;
         if (hp->kind == HP_BODY) {
-            if (t.kind != TY_STRING) {
+            if (!json_body_type_ok(S, t, 0)) {
                 error(S, p->type->span,
-                      "@RequestBody supports only String parameters for now (JSON binding comes later), not '%s'",
+                      "@RequestBody cannot read JSON into '%s'; use String, a builtin type, a class, or a List, Set "
+                      "or Map of those",
                       type_name(t));
             }
         } else if (!value_type_ok(S, t)) {
