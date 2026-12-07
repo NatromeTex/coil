@@ -284,6 +284,9 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     vec_push(&args, file.data);
     vec_push(&args, "-o");
     vec_push(&args, bin);
+#ifdef _WIN32
+    vec_push(&args, "-lws2_32"); /* coil.web's Winsock server */
+#endif
     vec_push(&args, NULL);
 
     if (!opt->quiet) printf("coil: compiling %s\n", file.data);

@@ -514,7 +514,7 @@ public:
     static Nullable<Date> now() {
         std::time_t t = std::time(nullptr);
         std::tm tm{};
-        localtime_r(&t, &tm);
+        rt::local_time(t, tm);
         return raw(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
     }
     static Nullable<Date> of(const Nullable<Int> &y, const Nullable<Int> &m, const Nullable<Int> &d) {
@@ -647,7 +647,7 @@ public:
         auto us = duration_cast<microseconds>(system_clock::now().time_since_epoch()).count();
         std::time_t secs = static_cast<std::time_t>(rt::tm::floor_div(us, 1000000));
         std::tm tm{};
-        localtime_r(&secs, &tm);
+        rt::local_time(secs, tm);
         return make(tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec > 59 ? 59 : tm.tm_sec,
                     rt::tm::floor_mod(us, 1000000) * 1000);
     }
