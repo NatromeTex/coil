@@ -35,6 +35,7 @@ The compiler is written in C17 and, for now, builds under WSL/Linux with `gcc` a
 wsl make              # release build -> bin/coil
 wsl make DEBUG=1      # debug build with ASan/UBSan
 wsl make test         # lexer/parser/sema goldens, codegen golden, run tests (needs g++)
+wsl -u root bash tests/data/setup-servers.sh   # once: local PostgreSQL/MySQL for the coil.data tests
 wsl ./bin/coil run examples/01_basics     # build to examples/01_basics/build/ and run
 wsl ./bin/coil check examples/02_modules   # type-check only
 wsl ./bin/coil build examples/00_hello --emit-cpp   # just write the generated C++
@@ -42,7 +43,7 @@ wsl ./bin/coil lex examples/00_hello/src/hello/Hello.cl
 wsl ./bin/coil parse examples/00_hello/src/hello/Hello.cl
 ```
 
-Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime), `docs/phase-3.md` (objects, generics, `coil.util`) and `docs/phase-4.md` (`coil.boot`: applications, lifecycle, configuration). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
+Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime), `docs/phase-3.md` (objects, generics, `coil.util`) `docs/phase-4.md` (`coil.boot`: applications, lifecycle, configuration), `docs/phase-5.md` (components, DI, `coil.web`) and `docs/phase-7.md` (`coil.data`: database drivers, JDBC, repositories). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
 and each phase targets the next rung.
 
 ## Documentation

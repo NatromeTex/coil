@@ -220,6 +220,48 @@ for dir in tests/run/*/; do
 done
 unset COIL_CXXFLAGS
 
+# coil.data drivers: C++ tests against the runtime headers. The SQLite
+# object is compiled once into build/data. The conformance suite always runs
+# on SQLite, and on PostgreSQL / MySQL when their servers are reachable:
+#   COIL_TEST_PG_URL     default jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil
+#   COIL_TEST_MYSQL_URL  default jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true
+# (tests/data/setup-servers.sh creates those databases and users.)
+if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
+    data_out=build/data
+    mkdir -p "$data_out"
+    sqlite_src=runtime/vendor/sqlite3/sqlite3.c
+    if [ ! -f "$data_out/sqlite3.o" ] || [ "$sqlite_src" -nt "$data_out/sqlite3.o" ]; then
+        ${CC:-gcc} -O2 -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 "$sqlite_src" -o "$data_out/sqlite3.o" ||
+            bad "compiling sqlite3.c"
+    fi
+    data_flags=(-std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include -Iruntime/vendor/sqlite3)
+    for t in unit_test driver_test; do
+        if ! ${CXX:-g++} "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" 2>"$tmp"; then
+            bad "tests/data/$t.cpp does not compile"
+            head -30 "$tmp"
+        fi
+    done
+    data_run() { # <label> <program> [args...]
+        local label=$1
+        shift
+        if "$@" >"$tmp" 2>&1; then ok; else bad "data: $label"; cat "$tmp"; fi
+    }
+    data_run unit "$data_out/unit_test"
+    data_run sqlite "$data_out/driver_test" "jdbc:sqlite::memory:"
+    data_file=$(mktemp -u "$data_out/file-XXXXXX.db")
+    data_run sqlite-file "$data_out/driver_test" "jdbc:sqlite:$data_file"
+    rm -f "$data_file"
+    data_server() { # <label> <url> <port>
+        if (exec 3<>"/dev/tcp/127.0.0.1/$3") 2>/dev/null; then
+            data_run "$1" "$data_out/driver_test" "$2"
+        else
+            echo "SKIP: data: $1 (no server on 127.0.0.1:$3)"
+        fi
+    }
+    data_server postgresql "${COIL_TEST_PG_URL:-jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil}" 5432
+    data_server mysql "${COIL_TEST_MYSQL_URL:-jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true}" 3306
+fi
+
 # CLI behaviour.
 "$COIL" --version | grep -q '^coil ' && ok || bad "--version"
 "$COIL" >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "no args should exit 2"

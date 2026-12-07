@@ -2,3 +2,5 @@
 * text=auto eol=lf
 # Deliberately CRLF lexer input.
 tests/lexer/crlf.cl -text
+# Vendored third-party sources.
+runtime/vendor/** linguist-vendored
