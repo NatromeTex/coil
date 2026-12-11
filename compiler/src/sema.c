@@ -27,6 +27,10 @@ typedef struct {
     StrView name;
     Type type;
     bool is_final;
+    unsigned id;     /* nonzero: a pattern variable (codegen names it uniquely) */
+    unsigned lambda; /* depth of lambda nesting it was declared at */
+    bool captured;   /* used by a lambda declared after it */
+    bool reassigned; /* assigned after its declaration */
 } Local;
 
 typedef Vec(ClassSym *) ClassVec;
@@ -44,6 +48,9 @@ typedef struct {
     ClassVec libs;     /* Logger, Getter, Setter, AccessLevel, coil.util classes */
     ClassSym *list_cls, *set_cls, *map_cls, *iterable_cls;
     ClassSym *class_cls;    /* coil.lang.Class: implicitly imported */
+    ClassSym *object_cls;   /* coil.lang.Object: implicitly imported */
+    ClassSym *comparable_cls; /* coil.lang.Comparable */
+    ClassSym *override_cls; /* coil.lang.Override: implicitly imported */
     ClassSym *coil_app_cls; /* coil.boot.CoilApplication */
     ClassSym *request_cls;  /* coil.http.Request */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
@@ -58,6 +65,12 @@ typedef struct {
     bool is_static;
     bool this_call_ok; /* checking the first statement of a constructor */
     LocalVec locals;
+    MethodSym *tp_method;  /* generic method whose type parameters are in scope */
+    unsigned next_local_id;
+    unsigned lambda_depth; /* > 0 inside a lambda body */
+    LambdaInfo *lambda;    /* innermost lambda being checked */
+    /* Overload numbers of hierarchy methods: C++ names unique program-wide. */
+    Vec(struct SlotCount { StrView name; unsigned n; }) slots;
     /* Target typing: the type `expect_expr` is being converted to, which
      * infers `new List<>()` and `List.of()` type arguments. */
     const Expr *expect_expr;
@@ -66,6 +79,9 @@ typedef struct {
 
 /* Types built during checking (substitutions) live in this arena. */
 static Arena *type_arena;
+/* coil.lang.Object, for assignability (every value converts to it). */
+static ClassSym *object_class;
+static ClassSym *comparable_class; /* builtins are Comparable<themselves> */
 
 static Type ty(TypeKind k) {
     Type t;
@@ -93,7 +109,8 @@ static Type ty_generic(ClassSym *c, const Type *args, unsigned n) {
 
 static bool type_eq(Type a, Type b) {
     if (a.kind != b.kind) return false;
-    if (a.kind == TY_PARAM) return a.cls == b.cls && a.param == b.param;
+    if (a.kind == TY_PARAM) return a.cls == b.cls && a.meth == b.meth && a.param == b.param;
+    if (a.kind == TY_LAMBDA) return false;
     if (a.kind != TY_OBJECT && a.kind != TY_CLASS) return true;
     if (a.cls != b.cls || a.nargs != b.nargs) return false;
     for (unsigned i = 0; i < a.nargs; i++) {
@@ -102,35 +119,87 @@ static bool type_eq(Type a, Type b) {
     return true;
 }
 
-/* t with the type parameters of its library class replaced by targs. */
-static Type subst(Type t, const Type *targs) {
-    if (!targs) return t;
-    if (t.kind == TY_PARAM) return targs[t.param];
+/* t with the type parameters of class `cls` replaced by cargs and those of
+ * generic method `m` by margs (either may be NULL). */
+static Type subst_in(Type t, const ClassSym *cls, const Type *cargs, const MethodSym *m, const Type *margs) {
+    if (t.kind == TY_PARAM) {
+        if (t.meth) return (m && t.meth == m && margs) ? margs[t.param] : t;
+        return (cargs && t.cls == cls) ? cargs[t.param] : t;
+    }
     if (t.kind != TY_OBJECT || !t.nargs) return t;
     Type tmp[8];
-    for (unsigned i = 0; i < t.nargs && i < 8; i++) tmp[i] = subst(t.args[i], targs);
+    for (unsigned i = 0; i < t.nargs && i < 8; i++) tmp[i] = subst_in(t.args[i], cls, cargs, m, margs);
     return ty_generic(t.cls, tmp, t.nargs);
 }
 
-/* The instance of supertype class `sup` that t (an object type) is, if any:
- * List<String> as Collection -> Collection<String>. */
+static Type subst(Type t, const ClassSym *cls, const Type *targs) { return subst_in(t, cls, targs, NULL, NULL); }
+
+/* The bounds of a type parameter (none: Object). */
+static unsigned param_bounds(Type t, const Type **out) {
+    if (t.meth) {
+        *out = t.meth->tbounds ? t.meth->tbounds[t.param] : NULL;
+        return t.meth->tbound_counts ? t.meth->tbound_counts[t.param] : 0;
+    }
+    *out = t.cls->tbounds ? t.cls->tbounds[t.param] : NULL;
+    return t.cls->tbound_counts ? t.cls->tbound_counts[t.param] : 0;
+}
+
+/* The instance of supertype class `sup` that t is, if any: List<String> as
+ * Collection -> Collection<String>; a type parameter through its bounds. */
 static bool as_super(Type t, const ClassSym *sup, Type *out) {
+    if (t.kind == TY_PARAM) {
+        const Type *b;
+        unsigned n = param_bounds(t, &b);
+        for (unsigned i = 0; i < n; i++) {
+            if (as_super(b[i], sup, out)) return true;
+        }
+        return false;
+    }
+    if (sup == comparable_class && comparable_class &&
+        (t.kind == TY_INT || t.kind == TY_DOUBLE || t.kind == TY_FLOAT || t.kind == TY_CHAR || t.kind == TY_BOOL ||
+         t.kind == TY_STRING)) {
+        /* Integer, String, ... implement Comparable<themselves>. */
+        *out = ty_generic(comparable_class, &t, 1);
+        return true;
+    }
     if (t.kind != TY_OBJECT) return false;
     if (t.cls == sup) {
         *out = t;
         return true;
     }
     for (size_t i = 0; i < t.cls->super_count; i++) {
-        if (as_super(subst(t.cls->supers[i], t.args), sup, out)) return true;
+        if (as_super(subst(t.cls->supers[i], t.cls, t.args), sup, out)) return true;
     }
     return false;
 }
 
-/* Java subtyping for objects: same class and type arguments (generics are
- * invariant), or a library supertype (List<T> is a Collection<T>). */
+/* Java subtyping for objects: the same class and type arguments (generics
+ * are invariant), or a supertype (List<T> is a Collection<T>; a Dog is an
+ * Animal); a type parameter through its bounds. */
 static bool is_subtype(Type from, Type to) {
     Type up;
+    if (to.kind != TY_OBJECT) return type_eq(from, to);
     return as_super(from, to.cls, &up) && type_eq(up, to);
+}
+
+static bool is_object_type(Type t) { return t.kind == TY_OBJECT && t.cls == object_class; }
+
+/* A class's own type: Box<T> inside Box. */
+static Type self_type(ClassSym *c) {
+    Type args[8];
+    for (unsigned i = 0; i < c->tparam_count && i < 8; i++) {
+        args[i] = ty_cls(TY_PARAM, c);
+        args[i].param = i;
+    }
+    return ty_generic(c, args, c->tparam_count);
+}
+
+/* The type arguments of `owner` as seen from receiver type recv (for members
+ * inherited from a generic supertype), or NULL. */
+static const Type *owner_args(Type recv, const ClassSym *owner) {
+    Type up;
+    if (!owner->tparam_count || !as_super(recv, owner, &up)) return NULL;
+    return up.args;
 }
 
 static void *zalloc(Sema *S, size_t size) {
@@ -210,7 +279,8 @@ static void type_text(StrBuf *b, Type t) {
     case TY_DOUBLE: sb_append(b, "Double"); return;
     case TY_CHAR: sb_append(b, "Char"); return;
     case TY_STRING: sb_append(b, "String"); return;
-    case TY_PARAM: sb_append(b, t.cls->tparams[t.param]); return;
+    case TY_PARAM: sb_append(b, t.meth ? t.meth->tparams[t.param] : t.cls->tparams[t.param]); return;
+    case TY_LAMBDA: sb_append(b, "lambda"); return;
     case TY_OBJECT:
     case TY_CLASS:
         sb_append(b, t.cls->display ? t.cls->display : t.cls->qualified);
@@ -227,6 +297,10 @@ static void type_text(StrBuf *b, Type t) {
 }
 
 /* Rotating buffers: a message may name a few types at once. */
+Type type_in_class(Type t, const ClassSym *owner, const ClassSym *c) {
+    return subst(t, owner, owner_args(self_type((ClassSym *)c), owner));
+}
+
 const char *type_name(Type t) {
     static char bufs[8][256];
     static unsigned next;
@@ -243,7 +317,7 @@ static bool is_numeric(Type t) { return t.kind == TY_INT || t.kind == TY_FLOAT |
 /* Builtins, null, and objects (through toString()). */
 static bool is_printable(Type t) {
     return t.kind == TY_NULL || t.kind == TY_BOOL || t.kind == TY_CHAR || t.kind == TY_STRING ||
-           is_numeric(t) || (t.kind == TY_OBJECT && t.cls->library != LIB_LOGGER);
+           is_numeric(t) || t.kind == TY_PARAM || (t.kind == TY_OBJECT && t.cls->library != LIB_LOGGER);
 }
 
 static int numeric_rank(Type t) { return t.kind == TY_INT ? 1 : t.kind == TY_FLOAT ? 2 : 3; }
@@ -267,8 +341,14 @@ static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
         ClassSym *c = S->classes.items[i];
         if (strcmp(c->package, f->package) == 0 && sv_eq(c->name, name)) return c;
     }
-    /* java.lang.Class: visible everywhere, like the builtin types. */
+    /* java.lang's classes: visible everywhere, like the builtin types. */
+    for (size_t i = 0; i < S->libs.len; i++) {
+        ClassSym *l = S->libs.items[i];
+        if (l->package && strcmp(l->package, "coil.lang") == 0 && sv_eq(name, l->name)) return l;
+    }
     if (S->class_cls && sv_eq(name, S->class_cls->name)) return S->class_cls;
+    if (S->object_cls && sv_eq(name, S->object_cls->name)) return S->object_cls;
+    if (S->override_cls && sv_eq(name, S->override_cls->name)) return S->override_cls;
     return NULL;
 }
 
@@ -299,19 +379,47 @@ static Type set_type(Expr *e, Type t) {
 static bool is_static_field(const FieldSym *f) { return (f->modifiers & MOD_STATIC) != 0; }
 static bool is_static_method(const MethodSym *m) { return (m->modifiers & MOD_STATIC) != 0; }
 
-static FieldSym *find_field(ClassSym *c, StrView name) {
+/* A field of c or (inherited) of its supertypes: the superclass chain,
+ * then interface constants. */
+static FieldSym *find_field_depth(ClassSym *c, StrView name, int depth) {
+    if (depth > 64) return NULL;
     if (c->logger && sv_eq(c->logger->name, name)) return c->logger;
     for (size_t i = 0; i < c->field_count; i++) {
         if (sv_eq(c->fields[i]->name, name)) return c->fields[i];
     }
+    if (c->library != LIB_NONE) return NULL;
+    for (size_t i = 0; i < c->super_count; i++) {
+        FieldSym *f = find_field_depth(c->supers[i].cls, name, depth + 1);
+        if (f) return f;
+    }
     return NULL;
 }
 
+static FieldSym *find_field(ClassSym *c, StrView name) { return find_field_depth(c, name, 0); }
+
+/* The methods visible on a class: its own and inherited ones (project
+ * classes), or its declared ones (library classes). */
+static MethodSym **class_methods(const ClassSym *c, size_t *n) {
+    if (c->vis) {
+        *n = c->vis_count;
+        return c->vis;
+    }
+    *n = c->method_count;
+    return c->methods;
+}
+
 static MethodSym *find_method(ClassSym *c, StrView name) {
-    for (size_t i = 0; i < c->method_count; i++) {
-        if (sv_eq(c->methods[i]->name, name)) return c->methods[i];
+    size_t n;
+    MethodSym **ms = class_methods(c, &n);
+    for (size_t i = 0; i < n; i++) {
+        if (sv_eq(ms[i]->name, name)) return ms[i];
     }
     return NULL;
+}
+
+/* A field's type as seen through receiver type recv (inherited generic fields). */
+static Type field_type(const FieldSym *f, Type recv) {
+    return subst(f->type, f->owner, owner_args(recv, f->owner));
 }
 
 static Local *find_local(Sema *S, StrView name) {
@@ -319,6 +427,20 @@ static Local *find_local(Sema *S, StrView name) {
         if (sv_eq(S->locals.items[i].name, name)) return &S->locals.items[i];
     }
     return NULL;
+}
+
+static void error(Sema *S, Span sp, const char *fmt, ...);
+
+/* A lambda reading a local of an enclosing scope copies it, so the local
+ * must be effectively final, as in Java. */
+static bool capture_ok(Sema *S, Local *l, Span sp) {
+    if (l->reassigned) {
+        error(S, sp, "local variable '" SV_FMT "' is assigned after its declaration, so a lambda cannot use it "
+              "(variables a lambda uses must be final or effectively final)", SV_ARG(l->name));
+        return false;
+    }
+    l->captured = true;
+    return true;
 }
 
 /* The class holding a builtin type's methods ("s".length()), or NULL. */
@@ -340,8 +462,56 @@ static bool builtin_type_as_class(Sema *S, Expr *object) {
     return true;
 }
 
+/* A type parameter named `name` in scope: the current generic method's,
+ * then the current class's. */
+static bool lookup_tparam(Sema *S, StrView name, Type *out) {
+    MethodSym *m = S->tp_method;
+    for (unsigned i = 0; m && i < m->tparam_count; i++) {
+        if (sv_eq_cstr(name, m->tparams[i])) {
+            *out = ty(TY_PARAM);
+            out->meth = m;
+            out->param = i;
+            return true;
+        }
+    }
+    ClassSym *c = S->cls;
+    for (unsigned i = 0; c && c->library == LIB_NONE && i < c->tparam_count; i++) {
+        if (sv_eq_cstr(name, c->tparams[i])) {
+            *out = ty_cls(TY_PARAM, c);
+            out->param = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool assignable(Type from, Type to, const Expr *e);
+
+/* Does each type argument fit its parameter's bounds? */
+static bool check_bounds(Sema *S, ClassSym *c, const Type *args, const TypeRef *t) {
+    for (unsigned i = 0; c->tbounds && i < c->tparam_count; i++) {
+        for (unsigned k = 0; k < c->tbound_counts[i]; k++) {
+            Type b = subst(c->tbounds[i][k], c, args);
+            if (args[i].kind != TY_ERROR && b.kind != TY_ERROR && !assignable(args[i], b, NULL) &&
+                !is_subtype(args[i], b)) {
+                error(S, t->args[i]->span, "type argument '%s' is not within the bounds of type parameter '%s' "
+                      "(it must be a '%s')", type_name(args[i]), c->tparams[i], type_name(b));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 static Type resolve_type(Sema *S, const TypeRef *t) {
     Type out;
+    if (t->name.count == 1 && lookup_tparam(S, t->name.parts[0], &out)) {
+        if (t->arg_count) {
+            error(S, t->span, "type parameter '" SV_FMT "' does not take type arguments", SV_ARG(t->name.parts[0]));
+            return ty(TY_ERROR);
+        }
+        return out;
+    }
     if (t->name.count == 1 && builtin_type(t->name.parts[0], &out)) {
         if (t->arg_count) {
             error(S, t->span, "type '%s' does not take type arguments", type_name(out));
@@ -400,11 +570,26 @@ static Type resolve_type(Sema *S, const TypeRef *t) {
         error(S, t->span, "class '%s' is not public in package '%s'", c->qualified, c->package);
         return ty(TY_ERROR);
     }
-    if (t->arg_count) {
-        error(S, t->span, "class '%s' does not take type arguments", c->qualified);
+    if (t->arg_count != c->tparam_count) {
+        if (c->tparam_count == 0) {
+            error(S, t->span, "class '%s' does not take type arguments", c->qualified);
+        } else {
+            StrBuf want = {0};
+            for (unsigned i = 0; i < c->tparam_count; i++) sb_printf(&want, "%s%s", i ? ", " : "", c->tparams[i]);
+            error(S, t->span, "'%s' takes %u type argument%s (" SV_FMT "<%s>), found %zu", c->qualified,
+                  c->tparam_count, c->tparam_count == 1 ? "" : "s", SV_ARG(c->name), want.data, t->arg_count);
+            sb_free(&want);
+        }
         return ty(TY_ERROR);
     }
-    return ty_cls(TY_OBJECT, c);
+    if (!c->tparam_count) return ty_cls(TY_OBJECT, c);
+    Type args[8];
+    for (size_t i = 0; i < t->arg_count && i < 8; i++) {
+        args[i] = resolve_type(S, t->args[i]);
+        if (args[i].kind == TY_ERROR) return args[i];
+    }
+    if (!check_bounds(S, c, args, t)) return ty(TY_ERROR);
+    return ty_generic(c, args, c->tparam_count);
 }
 
 /* Can code in the current class use a member of `owner` with `mods`? */
@@ -414,7 +599,13 @@ static bool check_access(Sema *S, ClassSym *owner, unsigned mods, StrView name, 
         error(S, sp, "'" SV_FMT "' has private access in '%s'", SV_ARG(name), owner->qualified);
         return false;
     }
+    Type up;
+    if ((mods & MOD_PROTECTED) && as_super(self_type(S->cls), owner, &up)) return true; /* a subclass */
     if (strcmp(owner->package, S->cls->package) != 0) {
+        if (mods & MOD_PROTECTED) {
+            error(S, sp, "'" SV_FMT "' has protected access in '%s'", SV_ARG(name), owner->qualified);
+            return false;
+        }
         error(S, sp, "'" SV_FMT "' is not public in '%s' and cannot be used outside package '%s'",
               SV_ARG(name), owner->qualified, owner->package);
         return false;
@@ -475,10 +666,18 @@ static Type check_value_to(Sema *S, Expr *e, Type expect) {
 
 static bool assignable(Type from, Type to, const Expr *e) {
     if (from.kind == TY_ERROR || to.kind == TY_ERROR) return true;
+    if (from.kind == TY_LAMBDA) {
+        /* A lambda converts to a functional interface of the same arity. */
+        return to.kind == TY_OBJECT && to.cls->is_functional &&
+               (from.param == ~0u || from.param == to.cls->sam->param_count);
+    }
     /* Every Coil value may be null. */
     if (from.kind == TY_NULL) return to.kind != TY_VOID && to.kind != TY_CLASS;
+    if (from.kind == TY_VOID || from.kind == TY_CLASS) return false;
+    /* Every value is an Object (builtins too: they are boxed). */
+    if (is_object_type(to)) return true;
+    if (from.kind == TY_PARAM && to.kind == TY_OBJECT) return is_subtype(from, to);
     if (from.kind == to.kind) {
-        if (from.kind == TY_VOID || from.kind == TY_CLASS) return false;
         if (from.kind == TY_PARAM) return type_eq(from, to);
         return from.kind != TY_OBJECT || is_subtype(from, to);
     }
@@ -567,7 +766,11 @@ static Type check_name(Sema *S, Expr *e) {
     StrView name = e->as.name;
     Local *l = find_local(S, name);
     if (l) {
+        if (S->lambda_depth && l->lambda < S->lambda_depth && !capture_ok(S, l, e->span)) {
+            return set_type(e, ty(TY_ERROR));
+        }
         e->ref = REF_LOCAL;
+        e->local_id = l->id;
         return set_type(e, l->type);
     }
     FieldSym *f = find_field(S->cls, name);
@@ -577,14 +780,23 @@ static Type check_name(Sema *S, Expr *e) {
                   SV_ARG(name));
             return set_type(e, ty(TY_ERROR));
         }
+        if (f->owner != S->cls && !check_access(S, f->owner, f->modifiers, name, e->span)) {
+            return set_type(e, ty(TY_ERROR));
+        }
+        if (!is_static_field(f) && S->lambda) S->lambda->uses_this = true;
         note_field_use(S, f, e->span);
         e->ref = REF_FIELD;
         e->sym.field = f;
-        return set_type(e, f->type);
+        return set_type(e, field_type(f, self_type(S->cls)));
     }
     if (find_method(S->cls, name)) {
         error(S, e->span, "method '" SV_FMT "' must be called: " SV_FMT "(...)", SV_ARG(name),
               SV_ARG(name));
+        return set_type(e, ty(TY_ERROR));
+    }
+    Type tp;
+    if (lookup_tparam(S, name, &tp)) {
+        error(S, e->span, "type parameter '" SV_FMT "' is not a value", SV_ARG(name));
         return set_type(e, ty(TY_ERROR));
     }
     ClassSym *c = lookup_class_name(S, S->file, name);
@@ -600,9 +812,19 @@ static Type check_name(Sema *S, Expr *e) {
 static Type check_member(Sema *S, Expr *e) {
     StrView name = e->as.member.name;
     Span nsp = e->as.member.name_span;
+    if (e->as.member.object->kind == EXPR_SUPER) {
+        error(S, e->span, "'super." SV_FMT "' is not supported; fields are inherited, so use '" SV_FMT "'",
+              SV_ARG(name), SV_ARG(name));
+        return set_type(e, ty(TY_ERROR));
+    }
     Type ot = builtin_type_as_class(S, e->as.member.object) ? e->as.member.object->type
                                                             : check_expr(S, e->as.member.object);
     if (ot.kind == TY_ERROR) return set_type(e, ot);
+    if (ot.kind == TY_PARAM) {
+        error(S, nsp, "type parameter '%s' has no fields; it is not known to be a class with field '" SV_FMT "'",
+              type_name(ot), SV_ARG(name));
+        return set_type(e, ty(TY_ERROR));
+    }
     if (ot.kind != TY_CLASS && ot.kind != TY_OBJECT) {
         error(S, nsp, "type '%s' has no member '" SV_FMT "'", type_name(ot), SV_ARG(name));
         return set_type(e, ty(TY_ERROR));
@@ -628,7 +850,7 @@ static Type check_member(Sema *S, Expr *e) {
     if (is_static_field(f) || e->as.member.object->kind == EXPR_THIS) note_field_use(S, f, e->span);
     e->ref = REF_FIELD;
     e->sym.field = f;
-    return set_type(e, f->type);
+    return set_type(e, ot.kind == TY_OBJECT ? field_type(f, ot) : f->type);
 }
 
 static const char *class_label(const ClassSym *c) { return c->display ? c->display : c->qualified; }
@@ -651,8 +873,10 @@ static const char *signature(Sema *S, const MethodSym *m) {
 }
 
 static bool has_method(const ClassSym *c, StrView name) {
-    for (size_t i = 0; i < c->method_count; i++) {
-        if (sv_eq(c->methods[i]->name, name)) return true;
+    size_t n;
+    MethodSym **ms = class_methods(c, &n);
+    for (size_t i = 0; i < n; i++) {
+        if (sv_eq(ms[i]->name, name) && ms[i]->kind != MK_BRIDGE) return true;
     }
     return false;
 }
@@ -661,6 +885,8 @@ static bool has_method(const ClassSym *c, StrView name) {
 typedef struct {
     MethodSym *m;
     const Type *targs; /* bindings of the owner's type parameters, or NULL */
+    Type *margs;       /* bindings of a generic method's own type parameters */
+    bool *mbound;      /* which of those are known (the rest come from lambdas) */
     Type *params;      /* parameter types after substitution */
     Type ret;
     bool infer_failed;
@@ -671,6 +897,7 @@ typedef struct {
 typedef struct {
     MethodSym *m;
     const Type *targs;
+    const Type *margs;
     Type ret;
     bool packed; /* variable-arity call: trailing arguments become a List */
     Type pack;   /* that List's type */
@@ -686,86 +913,142 @@ static Type param_at(const Type *params, const MethodSym *m, size_t i, bool var)
     return params[i];
 }
 
-/* Infers type parameters by matching pattern p against actual type a. */
-static bool unify(Type p, Type a, Type *bind, bool *bound) {
-    if (p.kind == TY_PARAM) {
-        if (a.kind == TY_NULL || a.kind == TY_ERROR || a.kind == TY_VOID || a.kind == TY_CLASS) return true;
-        if (!bound[p.param]) {
-            bind[p.param] = a;
-            bound[p.param] = true;
-            return true;
-        }
-        Type *b = &bind[p.param];
-        if (type_eq(*b, a)) return true;
-        if (is_numeric(*b) && is_numeric(a)) {
-            if (numeric_rank(a) > numeric_rank(*b)) *b = a;
-            return true;
-        }
-        return false;
+/* Bindings being inferred: the owner's type parameters (when not fixed by a
+ * receiver) and the method's own. */
+typedef struct {
+    const ClassSym *cls; /* NULL: the owner's parameters are not inferred */
+    Type *cb;
+    bool *cbd;
+    const MethodSym *m;
+    Type *mb;
+    bool *mbd;
+} Binds;
+
+static bool bind_one(Type *b, bool *bound, Type a) {
+    if (a.kind == TY_NULL || a.kind == TY_ERROR || a.kind == TY_VOID || a.kind == TY_CLASS || a.kind == TY_LAMBDA) {
+        return true;
     }
-    if (p.kind == TY_OBJECT && p.nargs && a.kind == TY_OBJECT) {
+    if (!*bound) {
+        *b = a;
+        *bound = true;
+        return true;
+    }
+    if (type_eq(*b, a)) return true;
+    if (is_numeric(*b) && is_numeric(a)) {
+        if (numeric_rank(a) > numeric_rank(*b)) *b = a;
+        return true;
+    }
+    return false;
+}
+
+/* Infers type parameters by matching pattern p against actual type a. */
+static bool unify(const Binds *B, Type p, Type a) {
+    if (p.kind == TY_PARAM) {
+        if (p.meth && p.meth == B->m) return bind_one(&B->mb[p.param], &B->mbd[p.param], a);
+        if (!p.meth && B->cls && p.cls == B->cls) return bind_one(&B->cb[p.param], &B->cbd[p.param], a);
+        return true;
+    }
+    if (p.kind == TY_OBJECT && p.nargs && (a.kind == TY_OBJECT || a.kind == TY_PARAM)) {
         Type up;
         if (!as_super(a, p.cls, &up)) return true; /* assignability reports it */
         for (unsigned i = 0; i < p.nargs; i++) {
-            if (!unify(p.args[i], up.args[i], bind, bound)) return false;
+            if (!unify(B, p.args[i], up.args[i])) return false;
         }
     }
     return true;
 }
 
-/* Does t mention type parameter `param`? */
-static bool mentions(Type t, unsigned param) {
-    if (t.kind == TY_PARAM) return t.param == param;
+/* Does t mention type parameter `param` of class `cls` (or of method m)? */
+static bool mentions(Type t, const ClassSym *cls, const MethodSym *m, unsigned param) {
+    if (t.kind == TY_PARAM) return t.param == param && (m ? t.meth == m : (!t.meth && t.cls == cls));
     for (unsigned i = 0; i < t.nargs; i++) {
-        if (mentions(t.args[i], param)) return true;
+        if (mentions(t.args[i], cls, m, param)) return true;
     }
     return false;
 }
 
-static bool method_mentions(const MethodSym *m, unsigned param) {
-    if (mentions(m->ret, param)) return true;
+static bool method_mentions(const MethodSym *m, const ClassSym *cls, const MethodSym *gm, unsigned param) {
+    if (mentions(m->ret, cls, gm, param)) return true;
     for (size_t i = 0; i < m->param_count; i++) {
-        if (mentions(m->params[i], param)) return true;
+        if (mentions(m->params[i], cls, gm, param)) return true;
     }
     return false;
 }
 
-/* Binds m's type parameters (from the receiver, or inferred for a static
- * generic method from the target type and the arguments) and substitutes. */
+/* Binds m's type parameters (the owner's from the receiver, or inferred for
+ * a static method or constructor of a generic class; the method's own from
+ * the target type and the arguments) and substitutes. Method type
+ * parameters used only in lambda results stay open (mbound false) until the
+ * lambdas are checked. */
 static bool prepare(MethodSym *m, const Type *targs, const Type *args, size_t argc, bool var,
                     const Type *expect, Cand *c) {
     memset(c, 0, sizeof *c);
     c->m = m;
-    unsigned tn = m->owner->tparam_count;
-    if (tn && !targs) {
-        Type *bind = arena_alloc(type_arena, tn * sizeof *bind);
-        bool bound[8] = {0};
+    unsigned tn = m->owner->tparam_count, mn = m->tparam_count;
+    bool infer_cls = tn && !targs;
+    if (infer_cls || mn) {
+        Binds B = {0};
+        bool cbd[8] = {0};
+        if (infer_cls) {
+            B.cls = m->owner;
+            B.cb = arena_alloc(type_arena, tn * sizeof *B.cb);
+            B.cbd = cbd;
+        }
+        if (mn) {
+            B.m = m;
+            B.mb = arena_alloc(type_arena, mn * sizeof *B.mb);
+            B.mbd = arena_alloc(type_arena, mn * sizeof *B.mbd);
+            memset(B.mbd, 0, mn * sizeof *B.mbd);
+            for (unsigned i = 0; i < mn; i++) B.mb[i] = ty(TY_ERROR);
+        }
         if (expect && expect->kind == TY_OBJECT && m->ret.kind == TY_OBJECT) {
             Type up;
-            if (as_super(m->ret, expect->cls, &up)) unify(up, *expect, bind, bound);
+            Type r = infer_cls ? m->ret : subst(m->ret, m->owner, targs);
+            if (as_super(r, expect->cls, &up)) unify(&B, up, *expect);
         }
         for (size_t i = 0; i < argc; i++) {
             if (!var && i >= m->param_count) break;
             if (var && !m->varargs) break;
-            if (!unify(param_at(m->params, m, i, var), args[i], bind, bound)) {
+            Type pt = param_at(m->params, m, i, var);
+            if (!infer_cls) pt = subst(pt, m->owner, targs);
+            if (!unify(&B, pt, args[i])) {
                 c->infer_failed = c->infer_conflict = true;
                 return false;
             }
         }
-        for (unsigned i = 0; i < tn; i++) {
-            if (bound[i]) continue;
-            if (method_mentions(m, i)) {
+        for (unsigned i = 0; i < tn && infer_cls; i++) {
+            if (cbd[i]) continue;
+            if (method_mentions(m, m->owner, NULL, i)) {
                 c->infer_failed = true;
                 return false;
             }
-            bind[i] = ty(TY_ERROR); /* unused by this method */
+            B.cb[i] = ty(TY_ERROR); /* unused by this method */
         }
-        targs = bind;
+        for (unsigned i = 0; i < mn; i++) {
+            if (B.mbd[i] || !method_mentions(m, NULL, m, i)) continue;
+            /* Open: allowed only if a lambda argument's result can supply it. */
+            bool from_lambda = false;
+            for (size_t k = 0; k < argc && !from_lambda; k++) {
+                if (args[k].kind == TY_LAMBDA && (var || k < m->param_count)) {
+                    from_lambda = mentions(param_at(m->params, m, k, var), NULL, m, i);
+                }
+            }
+            if (!from_lambda) {
+                c->infer_failed = true;
+                return false;
+            }
+            B.mb[i] = ty_cls(TY_PARAM, NULL);
+            B.mb[i].meth = m;
+            B.mb[i].param = i;
+        }
+        if (infer_cls) targs = B.cb;
+        c->margs = B.mb;
+        c->mbound = B.mbd;
     }
     c->targs = targs;
     c->params = m->param_count ? arena_alloc(type_arena, m->param_count * sizeof *c->params) : NULL;
-    for (size_t i = 0; i < m->param_count; i++) c->params[i] = subst(m->params[i], targs);
-    c->ret = subst(m->ret, targs);
+    for (size_t i = 0; i < m->param_count; i++) c->params[i] = subst_in(m->params[i], m->owner, targs, m, c->margs);
+    c->ret = subst_in(m->ret, m->owner, targs, m, c->margs);
     return true;
 }
 
@@ -779,7 +1062,13 @@ static bool applicable(const Cand *c, const Type *args, Expr **arg_exprs, size_t
     }
     for (size_t i = 0; i < argc; i++) {
         if (var || i < pc) {
-            if (!assignable(args[i], param_at(c->params, m, i, var), arg_exprs[i])) return false;
+            Type pt = param_at(c->params, m, i, var);
+            /* A lambda's target may still mention an open method type parameter. */
+            if (args[i].kind == TY_LAMBDA && pt.kind == TY_OBJECT && pt.cls->is_functional) {
+                if (args[i].param != ~0u && args[i].param != pt.cls->sam->param_count) return false;
+                continue;
+            }
+            if (!assignable(args[i], pt, arg_exprs[i])) return false;
         } else if (!is_printable(args[i]) && args[i].kind != TY_ERROR) {
             return false;
         }
@@ -808,11 +1097,79 @@ static bool more_specific(const Cand *a, const Cand *b, bool var) {
 
 typedef Vec(Cand) CandVec;
 
+static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret);
+
+/* After choosing c: checks the lambda arguments against their parameter
+ * types, binding the method type parameters their results determine. */
+static bool finish_lambdas(Sema *S, Cand *c, const Type *args, Expr **arg_exprs, size_t argc, bool var) {
+    MethodSym *m = c->m;
+    bool ok = true;
+    for (size_t i = 0; i < argc; i++) {
+        if (args[i].kind != TY_LAMBDA) continue;
+        Type pt = param_at(c->params, m, i, var);
+        bool open = false;
+        for (unsigned k = 0; k < m->tparam_count; k++) open = open || (!c->mbound[k] && mentions(pt, NULL, m, k));
+        Type got = check_lambda(S, arg_exprs[i], pt, open);
+        if (got.kind == TY_ERROR) {
+            ok = false;
+            continue;
+        }
+        if (!open) continue;
+        /* The interface method's result, in terms of the open parameters. */
+        LambdaInfo *li = arg_exprs[i]->kind == EXPR_LAMBDA ? arg_exprs[i]->as.lambda.info
+                                                            : arg_exprs[i]->as.mref.lowered->as.lambda.info;
+        Binds B = {0};
+        B.m = m;
+        B.mb = c->margs;
+        B.mbd = c->mbound;
+        if (!unify(&B, li->ret, got) || got.kind == TY_VOID) {
+            error(S, arg_exprs[i]->span, "cannot infer type arguments for '" SV_FMT "' from this lambda's result",
+                  SV_ARG(m->name));
+            return false;
+        }
+        for (size_t k = 0; k < m->param_count; k++) c->params[k] = subst_in(c->params[k], NULL, NULL, m, c->margs);
+        c->ret = subst_in(c->ret, NULL, NULL, m, c->margs);
+        li->ret = subst_in(li->ret, NULL, NULL, m, c->margs);
+        li->iface = subst_in(li->iface, NULL, NULL, m, c->margs);
+        for (size_t k = 0; k < li->param_count; k++) li->params[k] = subst_in(li->params[k], NULL, NULL, m, c->margs);
+    }
+    for (unsigned k = 0; ok && k < m->tparam_count; k++) {
+        if (!c->mbound[k] && method_mentions(m, NULL, m, k)) {
+            bool still = false;
+            for (size_t i = 0; i < m->param_count; i++) still = still || mentions(c->params[i], NULL, m, k);
+            if (still || mentions(c->ret, NULL, m, k)) {
+                error(S, arg_exprs[0] ? arg_exprs[0]->span : arg_exprs[0]->span,
+                      "cannot infer type argument '%s' of '" SV_FMT "'", m->tparams[k], SV_ARG(m->name));
+                return false;
+            }
+        }
+    }
+    return ok;
+}
+
+/* The inferred type arguments of a generic method must fit their bounds. */
+static bool method_bounds_ok(Sema *S, const Cand *c, Span sp) {
+    const MethodSym *m = c->m;
+    for (unsigned i = 0; m->tbounds && i < m->tparam_count; i++) {
+        Type arg = c->margs[i];
+        if (arg.kind == TY_ERROR) continue;
+        for (unsigned k = 0; k < m->tbound_counts[i]; k++) {
+            Type b = subst_in(m->tbounds[i][k], m->owner, c->targs, m, c->margs);
+            if (b.kind == TY_ERROR || assignable(arg, b, NULL) || is_subtype(arg, b)) continue;
+            error(S, sp, "inferred type '%s' for type parameter '%s' of '" SV_FMT "' is not within its bounds (it "
+                  "must be a '%s')", type_name(arg), m->tparams[i], SV_ARG(m->name), type_name(b));
+            return false;
+        }
+    }
+    return true;
+}
+
 /* Picks the overload of `name` among `list` for the given arguments, or
  * reports why none fits. Java rules: first without variable arity, then
  * with it; among the applicable candidates, the unique most specific one.
- * `targs` are the receiver's type arguments (NULL: infer them). */
-static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span sp, const Type *targs,
+ * `recv` is the receiver's type (TY_ERROR: none, so a generic owner's type
+ * arguments are inferred); inherited methods see it as their owner. */
+static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span sp, Type recv,
                        const Type *expect, const Type *args, Expr **arg_exprs, size_t argc, Resolved *out) {
     MethodVec cands = {0};
     CandVec fits = {0};
@@ -821,7 +1178,7 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
     const char *what = ctor ? "constructor" : "method";
     memset(out, 0, sizeof *out);
     for (size_t i = 0; i < n; i++) {
-        if (sv_eq(list[i]->name, name)) vec_push(&cands, list[i]);
+        if (sv_eq(list[i]->name, name) && list[i]->kind != MK_BRIDGE) vec_push(&cands, list[i]);
     }
     for (size_t i = 0; i < argc; i++) {
         if (args[i].kind == TY_ERROR) goto done; /* already reported */
@@ -831,6 +1188,7 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
         for (size_t i = 0; i < cands.len; i++) {
             Cand c;
             if (var && !cands.items[i]->varargs) continue;
+            const Type *targs = recv.kind != TY_ERROR ? owner_args(recv, cands.items[i]->owner) : NULL;
             if (!prepare(cands.items[i], targs, args, argc, var, expect, &c)) {
                 if (c.infer_failed) infer_failed = true;
                 if (c.infer_conflict) infer_conflict = true;
@@ -850,13 +1208,16 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
             if (beats_all) vec_push(&best, i);
         }
         if (best.len == 1) {
-            const Cand *c = &fits.items[best.items[0]];
-            out->m = c->m;
-            out->targs = c->targs;
-            out->ret = c->ret;
-            out->packed = var;
-            if (var) out->pack = c->params[c->m->param_count - 1];
-            found = true;
+            Cand *c = &fits.items[best.items[0]];
+            if (finish_lambdas(S, c, args, arg_exprs, argc, var) && method_bounds_ok(S, c, sp)) {
+                out->m = c->m;
+                out->targs = c->targs;
+                out->margs = c->margs;
+                out->ret = c->ret;
+                out->packed = var;
+                if (var) out->pack = c->params[c->m->param_count - 1];
+                found = true;
+            }
         } else {
             StrBuf names = {0};
             for (size_t i = 0; i < fits.len; i++) {
@@ -876,7 +1237,7 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
         /* One candidate: say exactly what is wrong. */
         MethodSym *m = cands.items[0];
         Cand c;
-        prepare(m, targs, args, argc, m->varargs, expect, &c);
+        prepare(m, recv.kind != TY_ERROR ? owner_args(recv, m->owner) : NULL, args, argc, m->varargs, expect, &c);
         size_t pc = m->param_count;
         size_t min = m->varargs ? pc - 1 : pc;
         bool count_ok = (m->variadic || m->varargs) ? argc >= min : argc == pc;
@@ -886,9 +1247,13 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
         } else {
             for (size_t i = 0; i < argc; i++) {
                 bool printable_only = m->variadic && i >= pc;
-                Type want = printable_only ? ty(TY_STRING) : param_at(c.params, m, i, m->varargs);
+                Type want = printable_only ? ty(TY_STRING) : param_at(c.params ? c.params : m->params, m, i, m->varargs);
                 if (printable_only ? !is_printable(args[i]) : !assignable(args[i], want, arg_exprs[i])) {
-                    if (!printable_only) {
+                    if (!printable_only && args[i].kind == TY_LAMBDA) {
+                        error(S, arg_exprs[i]->span, "argument %zu of '%s': a lambda needs a functional interface "
+                              "with a method of %u parameter%s, not '%s'", i + 1, signature(S, m), args[i].param,
+                              args[i].param == 1 ? "" : "s", type_name(want));
+                    } else if (!printable_only) {
                         error(S, arg_exprs[i]->span, "argument %zu of '%s': cannot convert '%s' to '%s'",
                               i + 1, signature(S, m), type_name(args[i]), type_name(want));
                     } else {
@@ -932,23 +1297,41 @@ static Type *check_args(Sema *S, const ExprList *args) {
     return types;
 }
 
-/* this(...): delegation to another constructor of the same class. */
+/* this(...): delegation to another constructor of the same class;
+ * super(...): the superclass constructor that starts this one. */
 static Type check_this_call(Sema *S, Expr *e) {
     Expr *callee = e->as.call.callee;
     ExprList *args = &e->as.call.args;
+    bool is_super = callee->kind == EXPR_SUPER;
+    const char *kw = is_super ? "super" : "this";
     bool ok = S->this_call_ok;
     S->this_call_ok = false;
-    if (!ok) error(S, e->span, "call to 'this(...)' must be the first statement in a constructor");
+    if (!ok) error(S, e->span, "call to '%s(...)' must be the first statement in a constructor", kw);
+    if (!ok && is_super && S->method && S->method->kind == MK_CTOR) S->method->super_call = e; /* reported */
+    ClassSym *c = S->cls;
+    Type recv = self_type(c);
+    if (is_super) {
+        if (!c->superclass) {
+            Type *types = check_args(S, args);
+            free(types);
+            error(S, e->span, "'%s' has no superclass to call with 'super(...)'", c->qualified);
+            return set_type(e, ty(TY_ERROR));
+        }
+        recv = *c->superclass;
+        c = recv.cls;
+    }
     Type *types = check_args(S, args);
     Resolved r;
-    bool found = resolve_in(S, S->cls->ctors, S->cls->ctor_count, S->cls->name, e->span, NULL, NULL, types,
-                            args->items, args->count, &r);
+    bool found = resolve_in(S, c->ctors, c->ctor_count, c->name, e->span, recv, NULL, types, args->items,
+                            args->count, &r);
     free(types);
     if (!found) return set_type(e, ty(TY_ERROR));
+    if (is_super && !check_access(S, c, r.m->modifiers, c->name, e->span)) return set_type(e, ty(TY_ERROR));
     note_packing(e, &r);
     callee->ref = REF_METHOD;
     callee->sym.method = r.m;
-    if (ok) S->method->delegate = r.m;
+    if (ok && is_super) S->method->super_ctor = r.m;
+    if (ok && !is_super) S->method->delegate = r.m;
     return set_type(e, ty(TY_VOID));
 }
 
@@ -996,7 +1379,8 @@ static Type check_new(Sema *S, Expr *e) {
         if (c && c->library != LIB_NONE && c->library != LIB_UTIL) {
             error(S, t->span, "'%s' cannot be instantiated", c->qualified);
         } else if (c && c->is_abstract) {
-            error(S, t->span, "'%s' is abstract; cannot be instantiated", class_label(c));
+            error(S, t->span, "'%s' is %s; cannot be instantiated", class_label(c),
+                  c->is_interface ? "an interface" : "abstract");
         } else if (c && c->library == LIB_UTIL && c->ctor_count == 0) {
             error(S, t->span, "'%s' cannot be instantiated%s", class_label(c),
                   c->static_only ? "; its members are static" : "; use its static factory methods");
@@ -1016,13 +1400,25 @@ static Type check_new(Sema *S, Expr *e) {
     if (diamond) {
         /* new List<>(...): type arguments from the target type and arguments. */
         const Type *expect = S->expect_expr == e ? &S->expect : NULL;
-        found = resolve_in(S, diamond->ctors, diamond->ctor_count, diamond->name, t->span, NULL, expect, types,
-                           args->items, args->count, &r);
-        if (found) ct = ty_generic(diamond, r.targs, diamond->tparam_count);
+        found = resolve_in(S, diamond->ctors, diamond->ctor_count, diamond->name, t->span, ty(TY_ERROR), expect,
+                           types, args->items, args->count, &r);
+        if (found && diamond->library == LIB_NONE && !check_access(S, diamond, r.m->modifiers, diamond->name, t->span)) {
+            found = false;
+        }
+        if (found) {
+            ct = ty_generic(diamond, r.targs, diamond->tparam_count);
+            for (unsigned i = 0; i < diamond->tparam_count; i++) {
+                if (r.targs[i].kind == TY_ERROR) {
+                    error(S, t->span, "cannot infer the type arguments of '%s'; write them out", class_label(diamond));
+                    found = false;
+                    break;
+                }
+            }
+        }
     } else if (ct.kind == TY_OBJECT) {
         ClassSym *c = ct.cls;
-        found = resolve_in(S, c->ctors, c->ctor_count, c->name, t->span, ct.nargs ? ct.args : NULL, NULL, types,
-                           args->items, args->count, &r);
+        found = resolve_in(S, c->ctors, c->ctor_count, c->name, t->span, ct, NULL, types, args->items, args->count,
+                           &r);
         if (found && !check_access(S, c, r.m->modifiers, c->name, t->span)) found = false;
     }
     free(types);
@@ -1039,21 +1435,63 @@ static bool has_static_method(const ClassSym *c, StrView name) {
     return false;
 }
 
+static bool castable(Type from, Type to);
+
+/* Elements sort() can order without a Comparator: builtins, library value
+ * classes with compareTo, and classes implementing Comparable. */
+static bool has_natural_order(Sema *S, Type t) {
+    if (t.kind == TY_PARAM) {
+        const Type *b;
+        unsigned n = param_bounds(t, &b);
+        for (unsigned i = 0; i < n; i++) {
+            if (has_natural_order(S, b[i])) return true;
+        }
+        return false;
+    }
+    if (t.kind != TY_OBJECT) return true;
+    if (t.cls->library == LIB_UTIL && has_method(t.cls, sv_from_cstr("compareTo"))) return true;
+    Type up;
+    return S->comparable_cls && as_super(t, S->comparable_cls, &up);
+}
+
+/* The class whose methods a receiver of type t offers: its class, a
+ * builtin's, a type parameter's bound (or Object). Sets *recv to the type
+ * the methods are seen through. */
+static ClassSym *receiver_class(Sema *S, Type t, StrView name, Type *recv) {
+    *recv = t;
+    if (t.kind == TY_CLASS || t.kind == TY_OBJECT) return t.cls;
+    if (t.kind == TY_PARAM) {
+        const Type *b;
+        unsigned n = param_bounds(t, &b);
+        for (unsigned i = 0; i < n; i++) {
+            if (b[i].kind == TY_OBJECT && has_method(b[i].cls, name)) {
+                *recv = b[i];
+                return b[i].cls;
+            }
+        }
+        *recv = ty_cls(TY_OBJECT, S->object_cls);
+        return S->object_cls;
+    }
+    *recv = ty(TY_ERROR);
+    return builtin_class(S, t);
+}
+
 static Type check_call(Sema *S, Expr *e) {
     Expr *callee = e->as.call.callee;
     ExprList *args = &e->as.call.args;
-    if (callee->kind == EXPR_THIS) return check_this_call(S, e);
+    if (callee->kind == EXPR_THIS || callee->kind == EXPR_SUPER) return check_this_call(S, e);
 
     /* Receiver first, then arguments (source order). */
     ClassSym *target = NULL;
-    const Type *targs = NULL;
-    bool through_class = false;
+    Type recv = ty(TY_ERROR);
+    bool through_class = false, via_super = false;
     StrView name = {NULL, 0};
     Span nsp = callee->span;
     if (callee->kind == EXPR_NAME) {
         name = callee->as.name;
         if (has_method(S->cls, name)) {
             target = S->cls;
+            recv = self_type(S->cls);
         } else if (find_local(S, name) || find_field(S->cls, name)) {
             error(S, callee->span, "'" SV_FMT "' is not a method", SV_ARG(name));
         } else {
@@ -1064,8 +1502,25 @@ static Type check_call(Sema *S, Expr *e) {
         name = callee->as.member.name;
         nsp = callee->as.member.name_span;
         Expr *object = callee->as.member.object;
-        Type ot = builtin_type_as_class(S, object) ? object->type : check_expr(S, object);
-        ClassSym *oc = (ot.kind == TY_CLASS || ot.kind == TY_OBJECT) ? ot.cls : builtin_class(S, ot);
+        Type ot;
+        if (object->kind == EXPR_SUPER) {
+            /* super.m(): the superclass's method, without dynamic dispatch. */
+            via_super = true;
+            if (S->is_static) {
+                error(S, object->span, "cannot use 'super' in a static context");
+                ot = ty(TY_ERROR);
+            } else if (!S->cls->superclass) {
+                ot = ty_cls(TY_OBJECT, S->object_cls);
+            } else {
+                ot = *S->cls->superclass;
+            }
+            if (S->lambda) S->lambda->uses_this = true;
+            set_type(object, ot);
+        } else {
+            ot = builtin_type_as_class(S, object) ? object->type : check_expr(S, object);
+        }
+        Type orecv;
+        ClassSym *oc = ot.kind == TY_ERROR ? NULL : receiver_class(S, ot, name, &orecv);
         if (ot.kind == TY_ERROR) {
             /* reported */
         } else if (!oc) {
@@ -1079,7 +1534,7 @@ static Type check_call(Sema *S, Expr *e) {
         } else {
             target = oc;
             through_class = ot.kind == TY_CLASS;
-            if (ot.kind == TY_OBJECT && ot.nargs) targs = ot.args;
+            if (!through_class) recv = orecv;
         }
     } else {
         check_expr(S, callee);
@@ -1092,12 +1547,22 @@ static Type check_call(Sema *S, Expr *e) {
     if (target) {
         Span where = callee->kind == EXPR_MEMBER ? nsp : e->span;
         const Type *expect = S->expect_expr == e ? &S->expect : NULL;
-        found = resolve_in(S, target->methods, target->method_count, name, where, targs, expect, types,
-                           args->items, args->count, &r);
+        size_t n;
+        MethodSym **ms = class_methods(target, &n);
+        found = resolve_in(S, ms, n, name, where, recv, expect, types, args->items, args->count, &r);
     }
     free(types);
     if (!found) return set_type(e, ty(TY_ERROR));
     MethodSym *m = r.m;
+    if (via_super) {
+        if (m->is_abstract) {
+            error(S, nsp, "abstract method '%s' cannot be called through 'super'", signature(S, m));
+            return set_type(e, ty(TY_ERROR));
+        }
+        e->super_call = true;
+    }
+    if (callee->kind == EXPR_NAME && !is_static_method(m) && S->lambda) S->lambda->uses_this = true;
+    e->margs = r.margs;
 
     if (callee->kind == EXPR_NAME && !is_static_method(m) && S->is_static) {
         error(S, callee->span, "cannot call instance method '" SV_FMT "' from a static context",
@@ -1109,12 +1574,12 @@ static Type check_call(Sema *S, Expr *e) {
               class_label(target));
         return set_type(e, ty(TY_ERROR));
     }
-    if (callee->kind == EXPR_MEMBER && !check_access(S, target, m->modifiers, name, nsp)) {
+    if (callee->kind == EXPR_MEMBER && !check_access(S, m->owner, m->modifiers, name, nsp)) {
         return set_type(e, ty(TY_ERROR));
     }
-    if (target->library == LIB_UTIL && sv_eq_cstr(name, "sort") && r.targs) {
+    if (target->library == LIB_UTIL && sv_eq_cstr(name, "sort") && r.targs && m->param_count == 0) {
         Type el = r.targs[0];
-        if (el.kind == TY_OBJECT && !(el.cls->library == LIB_UTIL && has_method(el.cls, sv_from_cstr("compareTo")))) {
+        if ((el.kind == TY_OBJECT || el.kind == TY_PARAM) && !has_natural_order(S, el)) {
             error(S, nsp, "sort() needs elements with a natural order (Int, Double, String, Date, ...); "
                   "'%s' has none", type_name(el));
             return set_type(e, ty(TY_ERROR));
@@ -1129,8 +1594,8 @@ static Type check_call(Sema *S, Expr *e) {
         }
     }
     note_packing(e, &r);
-    if (is_static_method(m) && target->library == LIB_UTIL && target->tparam_count && !target->static_only) {
-        e->inst = ty_generic(target, r.targs, target->tparam_count);
+    if (is_static_method(m) && m->owner->tparam_count && !m->owner->static_only && r.targs) {
+        e->inst = ty_generic(m->owner, r.targs, m->owner->tparam_count);
     }
     callee->ref = REF_METHOD;
     callee->sym.method = m;
@@ -1172,7 +1637,7 @@ static Type check_binary(Sema *S, Expr *e) {
     case TOK_NE:
         if ((is_numeric(l) && is_numeric(r)) || l.kind == TY_NULL || r.kind == TY_NULL ||
             (l.kind == r.kind && (l.kind == TY_BOOL || l.kind == TY_CHAR || l.kind == TY_STRING)) ||
-            (l.kind == TY_OBJECT && r.kind == TY_OBJECT && (is_subtype(l, r) || is_subtype(r, l)))) {
+            castable(l, r)) {
             /* Objects compare by identity, as in Java. */
             result = ty(TY_BOOL);
         }
@@ -1211,6 +1676,11 @@ static Type check_assign(Sema *S, Expr *e) {
                 if (l && l->is_final) {
                     error(S, target->span, "cannot assign to final variable '" SV_FMT "'",
                           SV_ARG(l->name));
+                } else if (l && (l->captured || (S->lambda_depth && l->lambda < S->lambda_depth))) {
+                    error(S, target->span, "cannot assign to local variable '" SV_FMT "': a lambda uses it, so it "
+                          "must be final or effectively final", SV_ARG(l->name));
+                } else if (l) {
+                    l->reassigned = true;
                 }
             } else if (target->ref == REF_FIELD) {
                 if (target->sym.field->autowired) {
@@ -1230,8 +1700,369 @@ static Type check_assign(Sema *S, Expr *e) {
         error(S, target->span, "cannot assign to this expression");
     }
     Type vt = check_value_to(S, e->as.assign.value, tt);
+    const Expr *val = e->as.assign.value;
+    if ((val->kind == EXPR_LAMBDA || val->kind == EXPR_METHOD_REF) && vt.kind != TY_ERROR && S->method &&
+        S->method->kind == MK_CTOR && !S->lambda && target->ref == REF_FIELD && !is_static_field(target->sym.field)) {
+        const LambdaInfo *li = val->kind == EXPR_LAMBDA ? val->as.lambda.info : val->as.mref.lowered->as.lambda.info;
+        if (li && li->uses_this) {
+            error(S, val->span, "a %s stored in a field by a constructor cannot use 'this': the object is copied "
+                  "when the constructor returns; create it in a method instead",
+                  val->kind == EXPR_LAMBDA ? "lambda" : "method reference");
+        }
+    }
     check_assignable(S, vt, tt, e->as.assign.value, "");
     return set_type(e, tt);
+}
+
+/* Java's cast legality between reference types (and Object/type parameters
+ * to anything): could a value of type `from` be a `to`? */
+static bool castable(Type from, Type to) {
+    if (from.kind == TY_ERROR || to.kind == TY_ERROR) return true;
+    if (type_eq(from, to)) return from.kind != TY_VOID && from.kind != TY_CLASS && from.kind != TY_LAMBDA;
+    if (from.kind == TY_NULL || to.kind == TY_NULL) return to.kind != TY_VOID && from.kind != TY_VOID;
+    bool fref = from.kind == TY_OBJECT || from.kind == TY_PARAM, tref = to.kind == TY_OBJECT || to.kind == TY_PARAM;
+    if (is_object_type(from) || from.kind == TY_PARAM) return to.kind != TY_VOID && to.kind != TY_CLASS && to.kind != TY_LAMBDA;
+    if (is_object_type(to) || to.kind == TY_PARAM) return from.kind != TY_VOID && from.kind != TY_CLASS && from.kind != TY_LAMBDA;
+    if (!fref || !tref) return false;
+    if (is_subtype(from, to) || is_subtype(to, from)) return true;
+    /* An interface and a class that is not final (some subclass may implement it). */
+    if ((from.cls->is_interface && !to.cls->is_final && to.cls->library == LIB_NONE) ||
+        (to.cls->is_interface && !from.cls->is_final && from.cls->library == LIB_NONE) ||
+        (from.cls->is_interface && to.cls->is_interface)) {
+        return true;
+    }
+    return false;
+}
+
+static bool is_cast_numeric(Type t) { return is_numeric(t) || t.kind == TY_CHAR; }
+
+/* Pattern-variable bindings an expression introduces when true / false. */
+typedef Vec(Local) Bindings;
+
+static Type check_flow(Sema *S, Expr *e, Bindings *t, Bindings *f);
+
+static void bind_all(Sema *S, const Bindings *b) {
+    for (size_t i = 0; i < b->len; i++) vec_push(&S->locals, b->items[i]);
+}
+
+static bool is_builtin_kind(Type t);
+#define is_builtin_kind_t is_builtin_kind
+static bool always_returns(const Stmt *s);
+static void check_stmt(Sema *S, Stmt *s);
+
+/* x instanceof T [name] */
+static Type check_instanceof(Sema *S, Expr *e, Bindings *t) {
+    Type ot = check_value(S, e->as.instanceof_.object);
+    Type tt = resolve_type(S, e->as.instanceof_.type);
+    e->inst = tt;
+    if (ot.kind != TY_ERROR && tt.kind != TY_ERROR) {
+        if (!castable(ot, tt) || ot.kind == TY_NULL) {
+            error(S, e->span, "incompatible types: '%s' cannot be a '%s'", type_name(ot), type_name(tt));
+        } else if (!(tt.kind == TY_OBJECT || tt.kind == TY_PARAM || is_builtin_kind_t(tt))) {
+            error(S, e->as.instanceof_.type->span, "'%s' cannot be tested with instanceof", type_name(tt));
+        }
+    }
+    if (e->as.instanceof_.binding.len) {
+        Local l = {0};
+        l.name = e->as.instanceof_.binding;
+        l.type = tt;
+        l.id = ++S->next_local_id;
+        l.lambda = S->lambda_depth;
+        e->as.instanceof_.binding_id = l.id;
+        if (find_local(S, l.name)) {
+            error(S, e->as.instanceof_.binding_span, "variable '" SV_FMT "' is already defined in this method",
+                  SV_ARG(l.name));
+        } else if (t) {
+            vec_push(t, l);
+        }
+    }
+    return set_type(e, ty(TY_BOOL));
+}
+
+/* (T) x */
+static Type check_cast(Sema *S, Expr *e) {
+    Type tt = resolve_type(S, e->as.cast.type);
+    Type ot = check_value(S, e->as.cast.operand);
+    if (ot.kind == TY_ERROR || tt.kind == TY_ERROR) return set_type(e, tt);
+    bool ok = (is_cast_numeric(ot) && is_cast_numeric(tt)) || castable(ot, tt);
+    if (ok && is_builtin_kind_t(tt) && !type_eq(ot, tt) && !(is_cast_numeric(ot) && is_cast_numeric(tt)) &&
+        !is_object_type(ot) && ot.kind != TY_PARAM && ot.kind != TY_NULL) {
+        ok = false;
+    }
+    if (!ok) error(S, e->span, "incompatible types: cannot cast '%s' to '%s'", type_name(ot), type_name(tt));
+    return set_type(e, tt);
+}
+
+static Type check_flow(Sema *S, Expr *e, Bindings *t, Bindings *f) {
+    if (e->kind == EXPR_INSTANCEOF) return check_instanceof(S, e, t);
+    if (e->kind == EXPR_UNARY && e->as.unary.op == TOK_BANG) {
+        Type ot = check_flow(S, e->as.unary.operand, f, t);
+        if (ot.kind == TY_ERROR) return set_type(e, ot);
+        if (ot.kind != TY_BOOL) {
+            error(S, e->span, "operator %s cannot be applied to '%s'", token_kind_desc(TOK_BANG), type_name(ot));
+            return set_type(e, ty(TY_ERROR));
+        }
+        return set_type(e, ot);
+    }
+    if (e->kind == EXPR_BINARY && (e->as.binary.op == TOK_AND_AND || e->as.binary.op == TOK_OR_OR)) {
+        bool and = e->as.binary.op == TOK_AND_AND;
+        Bindings lt = {0}, lf = {0}, rt = {0}, rf = {0};
+        Type l = check_flow(S, e->as.binary.lhs, &lt, &lf);
+        size_t mark = S->locals.len;
+        for (size_t i = 0; i < (and ? lt.len : lf.len); i++) vec_push(&S->locals, (and ? lt : lf).items[i]);
+        Type r = check_flow(S, e->as.binary.rhs, &rt, &rf);
+        S->locals.len = mark;
+        Bindings *keep_l = and ? &lt : &lf, *keep_r = and ? &rt : &rf, *out = and ? t : f;
+        for (size_t i = 0; out && i < keep_l->len; i++) vec_push(out, keep_l->items[i]);
+        for (size_t i = 0; out && i < keep_r->len; i++) vec_push(out, keep_r->items[i]);
+        vec_free(&lt);
+        vec_free(&lf);
+        vec_free(&rt);
+        vec_free(&rf);
+        if (l.kind == TY_ERROR || r.kind == TY_ERROR) return set_type(e, ty(TY_ERROR));
+        if (l.kind != TY_BOOL || r.kind != TY_BOOL) {
+            error(S, e->span, "operator %s cannot be applied to '%s' and '%s'", token_kind_desc(e->as.binary.op),
+                  type_name(l), type_name(r));
+            return set_type(e, ty(TY_ERROR));
+        }
+        return set_type(e, ty(TY_BOOL));
+    }
+    return check_expr(S, e);
+}
+
+/* ---- Lambdas ------------------------------------------------------------------ */
+
+static Expr *mk_expr(Sema *S, ExprKind k, Span sp) {
+    Expr *e = ZNEW(S, Expr);
+    e->kind = k;
+    e->span = sp;
+    return e;
+}
+
+static bool is_class_path(Sema *S, const Expr *e) {
+    const Expr *head = e;
+    while (head->kind == EXPR_MEMBER) head = head->as.member.object;
+    if (head->kind != EXPR_NAME) return false;
+    if (find_local(S, head->as.name) || find_field(S->cls, head->as.name)) return false;
+    Type bt;
+    if (e->kind == EXPR_NAME && builtin_type(e->as.name, &bt)) return true;
+    const char *path = expr_path(S, e);
+    if (!path) return false;
+    return (strchr(path, '.') ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path))) != NULL;
+}
+
+/* Is `name` a method of the class `path` names: static with n parameters
+ * (want_static), or an instance method with n (or any number: n == ~0)? */
+static bool has_arity(Sema *S, const Expr *path, StrView name, size_t n, bool want_static) {
+    ClassSym *c = NULL;
+    Type bt;
+    if (path->kind == EXPR_NAME && builtin_type(path->as.name, &bt)) {
+        c = builtin_class(S, bt);
+    } else {
+        const char *p = expr_path(S, path);
+        c = strchr(p, '.') ? find_class(S, p) : lookup_class_name(S, S->file, sv_from_cstr(p));
+    }
+    if (!c) return false;
+    size_t cnt;
+    MethodSym **ms = class_methods(c, &cnt);
+    for (size_t i = 0; i < cnt; i++) {
+        if (sv_eq(ms[i]->name, name) && is_static_method(ms[i]) == want_static &&
+            (n == (size_t)~0 || ms[i]->param_count == n || (ms[i]->varargs && n + 1 >= ms[i]->param_count))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* X::m, x::m, X::new as the lambda it stands for, with `arity` parameters. */
+static Expr *lower_mref(Sema *S, Expr *e, size_t arity) {
+    Span sp = e->span;
+    Expr *lam = mk_expr(S, EXPR_LAMBDA, sp);
+    lam->as.lambda.param_count = arity;
+    lam->as.lambda.params = arity ? zalloc(S, arity * sizeof *lam->as.lambda.params) : NULL;
+    Expr **pnames = arity ? zalloc(S, arity * sizeof *pnames) : NULL;
+    for (size_t i = 0; i < arity; i++) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "coil_mr%zu", i);
+        lam->as.lambda.params[i].name = sv_from_cstr(arena_strdup(S->arena, buf));
+        lam->as.lambda.params[i].span = sp;
+        pnames[i] = mk_expr(S, EXPR_NAME, sp);
+        pnames[i]->as.name = lam->as.lambda.params[i].name;
+    }
+    Expr *obj = e->as.mref.object;
+    StrView name = e->as.mref.name;
+    Expr *body;
+    size_t first = 0;
+    if (!name.len) {
+        /* X::new */
+        body = mk_expr(S, EXPR_NEW, sp);
+        TypeRef *t = ZNEW(S, TypeRef);
+        const char *path = expr_path(S, obj);
+        if (path) {
+            size_t parts = 1;
+            for (const char *c = path; *c; c++) parts += *c == '.';
+            t->name.parts = zalloc(S, parts * sizeof *t->name.parts);
+            const char *c = path;
+            for (size_t i = 0; i < parts; i++) {
+                const char *dot = strchr(c, '.');
+                size_t n = dot ? (size_t)(dot - c) : strlen(c);
+                t->name.parts[i].ptr = c;
+                t->name.parts[i].len = n;
+                c += n + 1;
+            }
+            t->name.count = parts;
+            ClassSym *cls = lookup_qualname_class(S, &t->name);
+            t->diamond = cls && cls->tparam_count > 0;
+        }
+        t->span = obj->span;
+        t->name.span = obj->span;
+        body->as.new_obj.type = t;
+        body->as.new_obj.args.items = pnames;
+        body->as.new_obj.args.count = arity;
+    } else {
+        Expr *recv = obj;
+        /* X::m: a static method taking every argument, else an instance
+         * method of the first (String::length is s -> s.length()). */
+        if (obj->kind != EXPR_THIS && obj->kind != EXPR_SUPER && is_class_path(S, obj) && arity > 0 &&
+            !has_arity(S, obj, name, arity, true) &&
+            (has_arity(S, obj, name, arity - 1, false) || !has_arity(S, obj, name, (size_t)~0, true))) {
+            recv = pnames[0];
+            first = 1;
+        }
+        Expr *callee = mk_expr(S, EXPR_MEMBER, sp);
+        callee->as.member.object = recv;
+        callee->as.member.name = name;
+        callee->as.member.name_span = e->as.mref.name_span;
+        body = mk_expr(S, EXPR_CALL, sp);
+        body->as.call.callee = callee;
+        body->as.call.args.items = pnames ? pnames + first : NULL;
+        body->as.call.args.count = arity - first;
+    }
+    lam->as.lambda.expr = body;
+    e->as.mref.lowered = lam;
+    return lam;
+}
+
+/* Checks a lambda (or method reference) against its target type. Returns
+ * the target, or with infer_ret the type its body produces (the target's
+ * result mentions a type parameter still being inferred). */
+static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
+    if (target.kind == TY_ERROR) return set_type(e, target);
+    if (target.kind != TY_OBJECT || !target.cls->is_functional) {
+        error(S, e->span, "a %s needs a functional interface type (an interface with one abstract method), not '%s'",
+              e->kind == EXPR_LAMBDA ? "lambda" : "method reference", type_name(target));
+        return set_type(e, ty(TY_ERROR));
+    }
+    MethodSym *sam = target.cls->sam;
+    Expr *lam = e;
+    if (e->kind == EXPR_METHOD_REF) {
+        if (e->as.mref.object->kind == EXPR_SUPER && !S->cls->superclass) {
+            error(S, e->span, "'%s' has no superclass for 'super::'", S->cls->qualified);
+            return set_type(e, ty(TY_ERROR));
+        }
+        lam = lower_mref(S, e, sam->param_count);
+    }
+    size_t n = lam->as.lambda.param_count;
+    if (n != sam->param_count) {
+        error(S, e->span, "lambda has %zu parameter%s, but '%s' takes %zu", n, n == 1 ? "" : "s",
+              signature(S, sam), sam->param_count);
+        return set_type(e, ty(TY_ERROR));
+    }
+    const Type *targs = owner_args(target, sam->owner);
+    LambdaInfo *li = ZNEW(S, LambdaInfo);
+    li->iface = target;
+    li->method = sam;
+    li->param_count = n;
+    li->params = n ? zalloc(S, n * sizeof *li->params) : NULL;
+    for (size_t i = 0; i < n; i++) li->params[i] = subst(sam->params[i], sam->owner, targs);
+    li->ret = subst(sam->ret, sam->owner, targs);
+    lam->as.lambda.info = li;
+    MethodSym *ms = ZNEW(S, MethodSym);
+    ms->kind = MK_LAMBDA;
+    ms->name = sv_from_cstr("lambda");
+    ms->ret = li->ret;
+    li->infer_ret = infer_ret;
+    li->inferred = ty(TY_VOID);
+    ms->lambda = li;
+    ms->owner = S->cls;
+    ms->modifiers = S->method ? S->method->modifiers & MOD_STATIC : (S->is_static ? MOD_STATIC : 0);
+    li->sym = ms;
+
+    /* Parameters: explicit types must match; others are inferred. */
+    size_t mark = S->locals.len;
+    for (size_t i = 0; i < n; i++) {
+        LambdaParam *lp = &lam->as.lambda.params[i];
+        if (lp->type) {
+            Type pt = resolve_type(S, lp->type);
+            if (pt.kind != TY_ERROR && !type_eq(pt, li->params[i])) {
+                error(S, lp->type->span, "lambda parameter '" SV_FMT "' must have type '%s', not '%s'",
+                      SV_ARG(lp->name), type_name(li->params[i]), type_name(pt));
+            }
+        }
+        if (find_local(S, lp->name)) {
+            error(S, lp->span, "variable '" SV_FMT "' is already defined in this method", SV_ARG(lp->name));
+        }
+        Local l = {0};
+        l.name = lp->name;
+        l.type = li->params[i];
+        l.lambda = S->lambda_depth + 1;
+        vec_push(&S->locals, l);
+    }
+    /* Locals declared inside the body belong to the lambda too. */
+    MethodSym *saved_m = S->method;
+    LambdaInfo *saved_l = S->lambda;
+    FieldSym *saved_f = S->field;
+    bool saved_this = S->this_call_ok;
+    const Expr *saved_ee = S->expect_expr;
+    Type saved_et = S->expect;
+    S->method = ms;
+    S->lambda = li;
+    S->field = NULL;
+    S->this_call_ok = false;
+    S->expect_expr = NULL;
+    S->lambda_depth++;
+    Type result = ty(TY_VOID);
+    if (lam->as.lambda.expr) {
+        Expr *body = lam->as.lambda.expr;
+        if (!infer_ret && li->ret.kind == TY_VOID) {
+            Type bt = check_expr(S, body);
+            if (bt.kind != TY_ERROR && body->kind != EXPR_CALL && body->kind != EXPR_ASSIGN && body->kind != EXPR_NEW) {
+                error(S, body->span, "a lambda for '%s' returns nothing; its body must be a statement such as a call",
+                      signature(S, sam));
+            }
+        } else if (infer_ret) {
+            result = check_value(S, body);
+        } else {
+            result = check_value_to(S, body, li->ret);
+            check_assignable(S, result, li->ret, body, " in lambda result");
+        }
+    } else {
+        check_stmt(S, lam->as.lambda.block);
+        result = infer_ret ? li->inferred : li->ret;
+        Type need = result;
+        if (need.kind != TY_VOID && need.kind != TY_ERROR && !always_returns(lam->as.lambda.block)) {
+            error(S, e->span, "missing return statement in lambda");
+        }
+    }
+    S->lambda_depth--;
+    S->method = saved_m;
+    S->lambda = saved_l;
+    S->field = saved_f;
+    S->this_call_ok = saved_this;
+    S->expect_expr = saved_ee;
+    S->expect = saved_et;
+    S->locals.len = mark;
+    if (lam != e) set_type(lam, target);
+    if (li->uses_this && saved_l) saved_l->uses_this = true;
+    if (li->uses_this && !saved_l && saved_f && !is_static_field(saved_f)) {
+        /* The object is copied out of its constructor (objects are values),
+         * so the `this` such a lambda holds would not be the object's. */
+        error(S, e->span, "a %s in a field initializer cannot use 'this' (fields or methods of the object): the "
+              "object is copied when the constructor returns; create it in a method instead",
+              e->kind == EXPR_LAMBDA ? "lambda" : "method reference");
+    }
+    set_type(e, target);
+    return infer_ret ? result : target;
 }
 
 static Type check_expr(Sema *S, Expr *e) {
@@ -1248,7 +2079,8 @@ static Type check_expr(Sema *S, Expr *e) {
             error(S, e->span, "cannot use 'this' in a static context");
             return set_type(e, ty(TY_ERROR));
         }
-        return set_type(e, ty_cls(TY_OBJECT, S->cls));
+        if (S->lambda) S->lambda->uses_this = true;
+        return set_type(e, self_type(S->cls));
     case EXPR_NAME: return check_name(S, e);
     case EXPR_MEMBER: return check_member(S, e);
     case EXPR_CALL: return check_call(S, e);
@@ -1258,6 +2090,7 @@ static Type check_expr(Sema *S, Expr *e) {
         return set_type(e, ty(TY_ERROR));
     case EXPR_NEW: return check_new(S, e);
     case EXPR_UNARY: {
+        if (e->as.unary.op == TOK_BANG) return check_flow(S, e, NULL, NULL);
         Type t = check_value(S, e->as.unary.operand);
         if (t.kind == TY_ERROR) return set_type(e, t);
         if (e->as.unary.op == TOK_BANG ? t.kind == TY_BOOL : is_numeric(t)) return set_type(e, t);
@@ -1265,8 +2098,23 @@ static Type check_expr(Sema *S, Expr *e) {
               type_name(t));
         return set_type(e, ty(TY_ERROR));
     }
-    case EXPR_BINARY: return check_binary(S, e);
+    case EXPR_BINARY:
+        if (e->as.binary.op == TOK_AND_AND || e->as.binary.op == TOK_OR_OR) return check_flow(S, e, NULL, NULL);
+        return check_binary(S, e);
     case EXPR_ASSIGN: return check_assign(S, e);
+    case EXPR_INSTANCEOF: return check_instanceof(S, e, NULL);
+    case EXPR_CAST: return check_cast(S, e);
+    case EXPR_SUPER:
+        error(S, e->span, "'super' must be followed by '.' or '('");
+        return set_type(e, ty(TY_ERROR));
+    case EXPR_LAMBDA:
+    case EXPR_METHOD_REF:
+        if (S->expect_expr == e) return check_lambda(S, e, S->expect, false);
+        {
+            Type t = ty(TY_LAMBDA);
+            t.param = e->kind == EXPR_LAMBDA ? (unsigned)e->as.lambda.param_count : ~0u;
+            return set_type(e, t);
+        }
     }
     return set_type(e, ty(TY_ERROR));
 }
@@ -1282,11 +2130,24 @@ static void check_cond(Sema *S, Expr *cond, const char *what) {
     }
 }
 
+static void check_cond_flow(Sema *S, Expr *cond, Bindings *t, Bindings *f) {
+    Type ct = check_flow(S, cond, t, f);
+    if (ct.kind == TY_CLASS || ct.kind == TY_VOID) {
+        error(S, cond->span, "condition must be 'Boolean', found '%s'", type_name(ct));
+    } else if (ct.kind != TY_ERROR && ct.kind != TY_BOOL) {
+        error(S, cond->span, "condition must be 'Boolean', found '%s'", type_name(ct));
+    }
+}
+
 static void declare_local(Sema *S, StrView name, Span sp, Type type, bool is_final) {
     if (find_local(S, name)) {
         error(S, sp, "variable '" SV_FMT "' is already defined in this method", SV_ARG(name));
     }
-    Local l = {name, type, is_final};
+    Local l = {0};
+    l.name = name;
+    l.type = type;
+    l.is_final = is_final;
+    l.lambda = S->lambda_depth;
     vec_push(&S->locals, l);
 }
 
@@ -1333,20 +2194,37 @@ static void check_stmt(Sema *S, Stmt *s) {
         break;
     case STMT_VAR: check_var(S, s); break;
     case STMT_EXPR: check_expr(S, s->as.expr); break;
-    case STMT_IF:
-        check_cond(S, s->as.if_.cond, "condition");
+    case STMT_IF: {
+        /* Pattern variables: in the branch where the test holds, and after
+         * the if when the other branch cannot complete (if (!(o instanceof
+         * T t)) return; t...). */
+        Bindings t = {0}, f = {0};
+        check_cond_flow(S, s->as.if_.cond, &t, &f);
+        bind_all(S, &t);
         check_stmt(S, s->as.if_.then_branch);
         S->locals.len = mark;
         if (s->as.if_.else_branch) {
+            bind_all(S, &f);
             check_stmt(S, s->as.if_.else_branch);
             S->locals.len = mark;
         }
-        break;
-    case STMT_WHILE:
-        check_cond(S, s->as.while_.cond, "condition");
+        if (always_returns(s->as.if_.then_branch) && !s->as.if_.else_branch) bind_all(S, &f);
+        else if (s->as.if_.else_branch && always_returns(s->as.if_.else_branch) &&
+                 !always_returns(s->as.if_.then_branch)) bind_all(S, &t);
+        vec_free(&t);
+        vec_free(&f);
+        return; /* keeps the bindings after the if */
+    }
+    case STMT_WHILE: {
+        Bindings t = {0}, f = {0};
+        check_cond_flow(S, s->as.while_.cond, &t, &f);
+        bind_all(S, &t);
         check_stmt(S, s->as.while_.body);
         S->locals.len = mark;
+        vec_free(&t);
+        vec_free(&f);
         break;
+    }
     case STMT_FOR:
         if (s->as.for_.init) check_stmt(S, s->as.for_.init);
         if (s->as.for_.cond) check_cond(S, s->as.for_.cond, "condition");
@@ -1356,7 +2234,21 @@ static void check_stmt(Sema *S, Stmt *s) {
         break;
     case STMT_FOREACH: check_foreach(S, s); S->locals.len = mark; break;
     case STMT_RETURN: {
-        Type ret = S->method->ret;
+        if (!S->method) break;
+        Type ret = S->method->kind == MK_CTOR ? ty(TY_VOID) : S->method->ret;
+        LambdaInfo *li = S->method->kind == MK_LAMBDA ? S->method->lambda : NULL;
+        if (li && li->infer_ret) {
+            /* The result decides an open type parameter: take the first. */
+            if (s->as.ret) {
+                Type t = check_value(S, s->as.ret);
+                if (li->inferred.kind == TY_VOID) li->inferred = t;
+                else if (!assignable(t, li->inferred, s->as.ret)) {
+                    error(S, s->as.ret->span, "lambda returns both '%s' and '%s'", type_name(li->inferred),
+                          type_name(t));
+                }
+            }
+            break;
+        }
         if (s->as.ret) {
             Type t = check_value_to(S, s->as.ret, ret);
             if (ret.kind == TY_VOID) {
@@ -1442,14 +2334,15 @@ static const char *const list_members[] = {
     "List()", "List(Collection<T>)",
     "Int size()", "Boolean isEmpty()", "T get(Int)", "T set(Int, T)", "Boolean add(T)", "void add(Int, T)",
     "T remove(Int)", "Boolean contains(T)", "Int indexOf(T)", "Int lastIndexOf(T)", "void clear()",
-    "Boolean addAll(Collection<T>)", "List<T> subList(Int, Int)", "void sort()",
+    "Boolean addAll(Collection<T>)", "List<T> subList(Int, Int)", "void sort()", "void sort(Comparator<T>)",
+    "void forEach(Consumer<T>)", "Boolean removeIf(Predicate<T>)",
     "String toString()", "Int hashCode()", "Boolean equals(List<T>)",
     "static List<T> of(T...)", NULL,
 };
 static const char *const set_members[] = {
     "Set()", "Set(Collection<T>)",
     "Int size()", "Boolean isEmpty()", "Boolean add(T)", "Boolean remove(T)", "Boolean contains(T)",
-    "void clear()", "Boolean addAll(Collection<T>)",
+    "void clear()", "Boolean addAll(Collection<T>)", "void forEach(Consumer<T>)", "Boolean removeIf(Predicate<T>)",
     "String toString()", "Int hashCode()", "Boolean equals(Set<T>)",
     "static Set<T> of(T...)", NULL,
 };
@@ -1458,7 +2351,7 @@ static const char *const map_members[] = {
     "Int size()", "Boolean isEmpty()", "V get(K)", "V getOrDefault(K, V)", "V put(K, V)",
     "V putIfAbsent(K, V)", "V remove(K)", "Boolean containsKey(K)", "Boolean containsValue(V)",
     "Set<K> keySet()", "Collection<V> values()", "Set<Map.Entry<K, V>> entrySet()", "void clear()",
-    "void putAll(Map<K, V>)", "String toString()", "Int hashCode()", "Boolean equals(Map<K, V>)", NULL,
+    "void putAll(Map<K, V>)", "void forEach(BiConsumer<K, V>)", "String toString()", "Int hashCode()", "Boolean equals(Map<K, V>)", NULL,
 };
 static const char *const entry_members[] = {
     "K getKey()", "V getValue()", "String toString()", "Int hashCode()", "Boolean equals(Map.Entry<K, V>)",
@@ -1536,6 +2429,11 @@ static const char *const duration_members[] = {
 };
 static const char *const duration_fields[] = {"Duration ZERO", NULL};
 
+/* java.lang.Object (runtime/include/coil/lang/any.hpp). */
+static const char *const object_members[] = {
+    "String toString()", "Int hashCode()", "Boolean equals(Object)", NULL,
+};
+
 /* java.lang.Class: the type of X.class (runtime/include/coil/lang/class.hpp). */
 static const char *const class_members[] = {
     "String getName()", "String getSimpleName()", "String toString()", "Int hashCode()", "Boolean equals(Class<T>)",
@@ -1562,49 +2460,86 @@ static const char *const environment_members[] = {
 
 typedef struct {
     const char *display, *name, *qualified, *cpp;
-    const char *tparams[2];
+    const char *tparams[3];
     unsigned tparam_count;
     const char *super;
     bool is_abstract;
-    const char *const *members;
+    const char *const *members; /* "abstract R apply(T)": an interface's abstract method */
     bool static_only;
     const char *const *fields; /* static final constants: "Double PI" */
+    bool is_interface;
 } LibDef;
 
+/* java.lang.Runnable / Comparable, java.util.Comparator, java.util.function
+ * (runtime/include/coil/util/function.hpp). */
+static const char *const runnable_members[] = {"abstract void run()", NULL};
+static const char *const comparable_members[] = {"abstract Int compareTo(T)", NULL};
+static const char *const comparator_members[] = {
+    "abstract Int compare(T, T)", "Comparator<T> reversed()", "Comparator<T> thenComparing(Comparator<T>)", NULL,
+};
+static const char *const supplier_members[] = {"abstract T get()", NULL};
+static const char *const consumer_members[] = {"abstract void accept(T)", NULL};
+static const char *const biconsumer_members[] = {"abstract void accept(T, U)", NULL};
+static const char *const function_members[] = {"abstract R apply(T)", NULL};
+static const char *const bifunction_members[] = {"abstract R apply(T, U)", NULL};
+static const char *const predicate_members[] = {"abstract Boolean test(T)", "Predicate<T> negate()", NULL};
+
+static const LibDef function_defs[] = {
+    {"Runnable", "Runnable", "coil.lang.Runnable", "::coil::lang::Runnable", {0}, 0, NULL, true, runnable_members,
+     false, NULL, true},
+    {"Comparable", "Comparable", "coil.lang.Comparable", "::coil::lang::Comparable", {"T"}, 1, NULL, true,
+     comparable_members, false, NULL, true},
+    {"Comparator", "Comparator", "coil.util.Comparator", "::coil::util::Comparator", {"T"}, 1, NULL, true,
+     comparator_members, false, NULL, true},
+    {"Supplier", "Supplier", "coil.util.function.Supplier", "::coil::util::function::Supplier", {"T"}, 1, NULL,
+     true, supplier_members, false, NULL, true},
+    {"Consumer", "Consumer", "coil.util.function.Consumer", "::coil::util::function::Consumer", {"T"}, 1, NULL,
+     true, consumer_members, false, NULL, true},
+    {"BiConsumer", "BiConsumer", "coil.util.function.BiConsumer", "::coil::util::function::BiConsumer", {"T", "U"},
+     2, NULL, true, biconsumer_members, false, NULL, true},
+    {"Function", "Function", "coil.util.function.Function", "::coil::util::function::Function", {"T", "R"}, 2, NULL,
+     true, function_members, false, NULL, true},
+    {"BiFunction", "BiFunction", "coil.util.function.BiFunction", "::coil::util::function::BiFunction",
+     {"T", "U", "R"}, 3, NULL, true, bifunction_members, false, NULL, true},
+    {"Predicate", "Predicate", "coil.util.function.Predicate", "::coil::util::function::Predicate", {"T"}, 1, NULL,
+     true, predicate_members, false, NULL, true},
+};
+
 static const LibDef util_defs[] = {
-    {"Iterable", "Iterable", "coil.util.Iterable", "::coil::util::Iterable", {"T"}, 1, NULL, true, iterable_members, false, NULL},
+    {"Iterable", "Iterable", "coil.util.Iterable", "::coil::util::Iterable", {"T"}, 1, NULL, true, iterable_members, false, NULL, false},
     {"Collection", "Collection", "coil.util.Collection", "::coil::util::Collection", {"T"}, 1, "Iterable<T>", true,
-     collection_members, false, NULL},
-    {"List", "List", "coil.util.List", "::coil::util::List", {"T"}, 1, "Collection<T>", false, list_members, false, NULL},
-    {"Set", "Set", "coil.util.Set", "::coil::util::Set", {"T"}, 1, "Collection<T>", false, set_members, false, NULL},
-    {"Map", "Map", "coil.util.Map", "::coil::util::Map", {"K", "V"}, 2, NULL, false, map_members, false, NULL},
+     collection_members, false, NULL, false},
+    {"List", "List", "coil.util.List", "::coil::util::List", {"T"}, 1, "Collection<T>", false, list_members, false, NULL, false},
+    {"Set", "Set", "coil.util.Set", "::coil::util::Set", {"T"}, 1, "Collection<T>", false, set_members, false, NULL, false},
+    {"Map", "Map", "coil.util.Map", "::coil::util::Map", {"K", "V"}, 2, NULL, false, map_members, false, NULL, false},
     {"Map.Entry", "Entry", "coil.util.Map.Entry", "::coil::util::MapEntry", {"K", "V"}, 2, NULL, true,
-     entry_members, false, NULL},
-    {"Math", "Math", "coil.util.Math", "::coil::util::Math", {0}, 0, NULL, false, math_members, true, math_fields},
+     entry_members, false, NULL, false},
+    {"Math", "Math", "coil.util.Math", "::coil::util::Math", {0}, 0, NULL, false, math_members, true, math_fields, false},
     {"Objects", "Objects", "coil.util.Objects", "::coil::util::Objects", {"T"}, 1, NULL, false, objects_members,
-     true, NULL},
-    {"Random", "Random", "coil.util.Random", "::coil::util::Random", {0}, 0, NULL, false, random_members, false, NULL},
-    {"UUID", "UUID", "coil.util.UUID", "::coil::util::UUID", {0}, 0, NULL, false, uuid_members, false, NULL},
-    {"Date", "Date", "coil.util.Date", "::coil::util::Date", {0}, 0, NULL, false, date_members, false, NULL},
+     true, NULL, false},
+    {"Random", "Random", "coil.util.Random", "::coil::util::Random", {0}, 0, NULL, false, random_members, false, NULL, false},
+    {"UUID", "UUID", "coil.util.UUID", "::coil::util::UUID", {0}, 0, NULL, false, uuid_members, false, NULL, false},
+    {"Date", "Date", "coil.util.Date", "::coil::util::Date", {0}, 0, NULL, false, date_members, false, NULL, false},
     {"DateTime", "DateTime", "coil.util.DateTime", "::coil::util::DateTime", {0}, 0, NULL, false, datetime_members,
-     false, NULL},
+     false, NULL, false},
     {"Instant", "Instant", "coil.util.Instant", "::coil::util::Instant", {0}, 0, NULL, false, instant_members, false,
-     instant_fields},
+     instant_fields, false},
     {"Duration", "Duration", "coil.util.Duration", "::coil::util::Duration", {0}, 0, NULL, false, duration_members,
-     false, duration_fields},
+     false, duration_fields, false},
 };
 
 static const LibDef lang_defs[] = {
-    {"Class", "Class", "coil.lang.Class", "::coil::lang::Class", {"T"}, 1, NULL, false, class_members, false, NULL},
+    {"Object", "Object", "coil.lang.Object", "::coil::Any", {0}, 0, NULL, false, object_members, false, NULL, false},
+    {"Class", "Class", "coil.lang.Class", "::coil::lang::Class", {"T"}, 1, NULL, false, class_members, false, NULL, false},
 };
 
 static const LibDef boot_defs[] = {
     {"CoilApplication", "CoilApplication", "coil.boot.CoilApplication", "::coil::boot::CoilApplication", {"T"}, 1,
-     NULL, false, coil_application_members, true, NULL},
+     NULL, false, coil_application_members, true, NULL, false},
     {"ApplicationContext", "ApplicationContext", "coil.boot.ApplicationContext", "::coil::boot::ApplicationContext",
-     {0}, 0, NULL, false, context_members, false, NULL},
+     {0}, 0, NULL, false, context_members, false, NULL, false},
     {"Environment", "Environment", "coil.boot.Environment", "::coil::boot::Environment", {0}, 0, NULL, false,
-     environment_members, false, NULL},
+     environment_members, false, NULL, false},
 };
 
 /* coil.web and coil.http (runtime/include/coil/web/web.hpp). */
@@ -1647,13 +2582,13 @@ static const char *const media_type_fields[] = {
 
 static const LibDef web_defs[] = {
     {"Request", "Request", "coil.http.Request", "::coil::http::Request", {0}, 0, NULL, false, request_members, false,
-     NULL},
+     NULL, false},
     {"ResponseEntity", "ResponseEntity", "coil.http.ResponseEntity", "::coil::http::ResponseEntity", {"T"}, 1, NULL,
-     false, response_entity_members, false, NULL},
+     false, response_entity_members, false, NULL, false},
     {"HttpStatus", "HttpStatus", "coil.http.HttpStatus", "::coil::http::HttpStatus", {0}, 0, NULL, false, no_members,
-     true, http_status_fields},
+     true, http_status_fields, false},
     {"MediaType", "MediaType", "coil.web.MediaType", "::coil::web::MediaType", {0}, 0, NULL, false, no_members, true,
-     media_type_fields},
+     media_type_fields, false},
 };
 
 /* Library annotations beyond coil.Logger/Getter/Setter. */
@@ -1730,14 +2665,14 @@ static const char *const char_members[] = {
 };
 
 static const LibDef builtin_defs[] = {
-    {"String", "String", "String", "::coil::lang::StringOps", {"T"}, 1, NULL, false, string_members, true, NULL},
-    {"Int", "Int", "Int", "::coil::lang::IntOps", {0}, 0, NULL, false, int_members, true, int_fields},
+    {"String", "String", "String", "::coil::lang::StringOps", {"T"}, 1, NULL, false, string_members, true, NULL, false},
+    {"Int", "Int", "Int", "::coil::lang::IntOps", {0}, 0, NULL, false, int_members, true, int_fields, false},
     {"Double", "Double", "Double", "::coil::lang::DoubleOps", {0}, 0, NULL, false, double_members, true,
-     double_fields},
-    {"Float", "Float", "Float", "::coil::lang::FloatOps", {0}, 0, NULL, false, float_members, true, float_fields},
+     double_fields, false},
+    {"Float", "Float", "Float", "::coil::lang::FloatOps", {0}, 0, NULL, false, float_members, true, float_fields, false},
     {"Boolean", "Boolean", "Boolean", "::coil::lang::BooleanOps", {0}, 0, NULL, false, boolean_members, true,
-     NULL},
-    {"Char", "Char", "Char", "::coil::lang::CharOps", {0}, 0, NULL, false, char_members, true, NULL},
+     NULL, false},
+    {"Char", "Char", "Char", "::coil::lang::CharOps", {0}, 0, NULL, false, char_members, true, NULL, false},
 };
 
 typedef struct {
@@ -1808,6 +2743,9 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     if (strncmp(sig, "static ", 7) == 0) {
         m->modifiers |= MOD_STATIC;
         sp.p += 7;
+    } else if (strncmp(sig, "abstract ", 9) == 0) {
+        m->is_abstract = m->is_virtual = true;
+        sp.p += 9;
     }
     const char *save = sp.p;
     StrView first = sig_word(&sp);
@@ -1895,6 +2833,7 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         c->tparam_count = d->tparam_count;
         c->is_abstract = d->is_abstract;
         c->static_only = d->static_only;
+        c->is_interface = c->in_hierarchy = c->is_poly = d->is_interface;
         Type bt;
         if (kind == LIB_BUILTIN && builtin_type(c->name, &bt)) {
             S->builtin_cls[bt.kind] = c; /* not importable: reached through the type */
@@ -1907,6 +2846,8 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Map") == 0) S->map_cls = c;
         if (strcmp(d->display, "Iterable") == 0) S->iterable_cls = c;
         if (strcmp(d->display, "Class") == 0) S->class_cls = c;
+        if (strcmp(d->display, "Object") == 0) S->object_cls = object_class = c;
+        if (strcmp(d->display, "Comparable") == 0) S->comparable_cls = comparable_class = c;
         if (strcmp(d->display, "CoilApplication") == 0) S->coil_app_cls = c;
         if (strcmp(d->qualified, "coil.http.Request") == 0) S->request_cls = c;
     }
@@ -1948,6 +2889,18 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         }
         c->methods = arena_memdup(S->arena, methods.items, methods.len * sizeof *methods.items);
         c->method_count = methods.len;
+        if (d->is_interface) {
+            /* A functional interface: one abstract method (lambdas implement it). */
+            size_t abstracts = 0;
+            for (size_t k = 0; k < methods.len; k++) {
+                if (methods.items[k]->is_abstract) {
+                    abstracts++;
+                    c->sam = methods.items[k];
+                }
+            }
+            c->is_functional = abstracts == 1;
+            if (!c->is_functional) c->sam = NULL;
+        }
         c->ctors = arena_memdup(S->arena, ctors.items, ctors.len * sizeof *ctors.items);
         c->ctor_count = ctors.len;
         vec_free(&methods);
@@ -2024,15 +2977,39 @@ static void declare_file(Sema *S, FileScope *f) {
         c->file = f;
         c->src = u->src;
         c->is_public = (d->modifiers & MOD_PUBLIC) != 0;
+        c->is_interface = d->kind == CLASS_INTERFACE;
+        c->is_abstract = c->is_interface || (d->modifiers & MOD_ABSTRACT);
+        c->is_final = (d->modifiers & MOD_FINAL) != 0;
+        const char *kind = c->is_interface ? "an interface" : "a class";
+        if (c->is_interface && (d->modifiers & MOD_FINAL)) error(S, d->name_span, "an interface cannot be 'final'");
+        if (!c->is_interface && (d->modifiers & MOD_ABSTRACT) && (d->modifiers & MOD_FINAL)) {
+            error(S, d->name_span, "a class cannot be both 'abstract' and 'final'");
+        }
+        if (d->modifiers & MOD_DEFAULT) error(S, d->name_span, "%s cannot be 'default'", kind);
+        if (d->tparam_count) {
+            if (d->tparam_count > 8) error(S, d->name_span, "a class can have at most 8 type parameters");
+            c->tparam_count = d->tparam_count > 8 ? 8 : (unsigned)d->tparam_count;
+            const char **names = arena_alloc(S->arena, c->tparam_count * sizeof *names);
+            for (unsigned k = 0; k < c->tparam_count; k++) {
+                names[k] = arena_strndup(S->arena, d->tparams[k].name.ptr, d->tparams[k].name.len);
+                for (unsigned j = 0; j < k; j++) {
+                    if (strcmp(names[j], names[k]) == 0) {
+                        error(S, d->tparams[k].span, "duplicate type parameter '%s'", names[k]);
+                    }
+                }
+            }
+            c->tparams = names;
+        }
 
         Type bt;
         if (builtin_type(d->name, &bt)) {
             error(S, d->name_span, "class name '" SV_FMT "' clashes with the builtin type",
                   SV_ARG(d->name));
         }
-        if (d->modifiers & MOD_STATIC) error(S, d->name_span, "a class cannot be 'static'");
+        if (d->modifiers & MOD_STATIC) error(S, d->name_span, "%s cannot be 'static'", kind);
         if (d->modifiers & (MOD_PRIVATE | MOD_PROTECTED)) {
-            error(S, d->name_span, "a top-level class cannot be private or protected");
+            error(S, d->name_span, "a top-level %s cannot be private or protected",
+                  c->is_interface ? "interface" : "class");
         }
         if (c->is_public && !sv_eq(d->name, f->stem)) {
             error(S, d->name_span, "public class '" SV_FMT "' must be declared in a file named '" SV_FMT ".cl'",
@@ -2115,6 +3092,111 @@ static void resolve_imports(Sema *S, FileScope *f) {
     f->imports = arena_memdup(S->arena, list.items, list.len * sizeof *list.items);
     f->import_count = list.len;
     vec_free(&list);
+}
+
+/* Pass 2b: the bounds of a class's type parameters. */
+static Type *resolve_bounds(Sema *S, const TypeParam *tp, size_t n, unsigned **counts) {
+    Type **out = arena_alloc(S->arena, n * sizeof *out);
+    *counts = arena_alloc(S->arena, n * sizeof **counts);
+    for (size_t i = 0; i < n; i++) {
+        (*counts)[i] = (unsigned)tp[i].bound_count;
+        out[i] = tp[i].bound_count ? arena_alloc(S->arena, tp[i].bound_count * sizeof **out) : NULL;
+        for (size_t k = 0; k < tp[i].bound_count; k++) {
+            Type b = resolve_type(S, tp[i].bounds[k]);
+            if (b.kind != TY_ERROR && b.kind != TY_OBJECT) {
+                error(S, tp[i].bounds[k]->span, "a type parameter's bound must be a class or interface, not '%s'",
+                      type_name(b));
+                b = ty(TY_ERROR);
+            }
+            out[i][k] = b;
+        }
+    }
+    return (Type *)out;
+}
+
+static void resolve_class_bounds(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->tp_method = NULL;
+    if (!c->tparam_count) return;
+    c->tbounds = (Type **)resolve_bounds(S, c->decl->tparams, c->tparam_count, &c->tbound_counts);
+}
+
+/* Pass 2c: a class's superclass and interfaces. */
+static void resolve_headers(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->tp_method = NULL;
+    const ClassDecl *d = c->decl;
+    Vec(Type) sup = {0};
+    bool has_super = false;
+    if (d->extends) {
+        Type t = resolve_type(S, d->extends);
+        if (t.kind == TY_OBJECT && t.cls == S->object_cls) {
+            /* extends Object: what every class does */
+        } else if (t.kind == TY_OBJECT && t.cls->library != LIB_NONE) {
+            error(S, d->extends->span, "cannot extend library class '%s'", class_label(t.cls));
+        } else if (t.kind == TY_OBJECT && t.cls->is_interface) {
+            error(S, d->extends->span, "cannot extend interface '%s'; use 'implements'", t.cls->qualified);
+        } else if (t.kind == TY_OBJECT && t.cls->is_final) {
+            error(S, d->extends->span, "cannot extend final class '%s'", t.cls->qualified);
+        } else if (t.kind == TY_OBJECT && t.cls == c) {
+            error(S, d->extends->span, "class '%s' cannot extend itself", c->qualified);
+        } else if (t.kind == TY_OBJECT) {
+            vec_push(&sup, t);
+            has_super = true;
+        } else if (t.kind != TY_ERROR) {
+            error(S, d->extends->span, "'%s' cannot be extended", type_name(t));
+        }
+    }
+    for (size_t i = 0; i < d->implement_count; i++) {
+        Type t = resolve_type(S, d->implements[i]);
+        if (t.kind == TY_ERROR) continue;
+        if (t.kind != TY_OBJECT || !t.cls->is_interface) {
+            error(S, d->implements[i]->span, "'%s' is not an interface; %s", type_name(t),
+                  c->is_interface ? "an interface can only extend interfaces" : "a class implements interfaces");
+            continue;
+        }
+        if (t.cls == c) {
+            error(S, d->implements[i]->span, "interface '%s' cannot extend itself", c->qualified);
+            continue;
+        }
+        bool dup = false;
+        for (size_t k = has_super ? 1 : 0; k < sup.len && !dup; k++) dup = sup.items[k].cls == t.cls;
+        if (dup) {
+            error(S, d->implements[i]->span, "repeated interface '%s'", class_label(t.cls));
+            continue;
+        }
+        vec_push(&sup, t);
+    }
+    c->supers = sup.len ? arena_memdup(S->arena, sup.items, sup.len * sizeof *sup.items) : NULL;
+    c->super_count = sup.len;
+    c->superclass = has_super ? &c->supers[0] : NULL;
+    if (has_super) c->supers[0].cls->has_subclasses = true;
+    for (size_t i = has_super ? 1 : 0; i < sup.len; i++) {
+        if (sup.items[i].cls->library == LIB_NONE) sup.items[i].cls->has_subclasses = true;
+    }
+    vec_free(&sup);
+}
+
+/* Inheritance must not loop: class A extends B, B extends A. */
+static bool find_cycle(Sema *S, ClassSym *c) {
+    if (c->library != LIB_NONE || c->cycle_visit == 2) return false;
+    if (c->cycle_visit == 1) return true;
+    c->cycle_visit = 1;
+    for (size_t i = 0; i < c->super_count; i++) {
+        if (find_cycle(S, c->supers[i].cls)) {
+            if (c->cycle_visit == 1) {
+                error_in(S, c->file, c->decl->name_span, "cyclic inheritance involving '%s'", c->qualified);
+                c->super_count = 0;
+                c->superclass = NULL;
+                c->cycle_visit = 2;
+            }
+            return false;
+        }
+    }
+    c->cycle_visit = 2;
+    return false;
 }
 
 /* Resolves an annotation. Returns the library kind, or LIB_NONE after an error. */
@@ -2248,10 +3330,26 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
     MethodSym *ms = ZNEW(S, MethodSym);
     ms->name = m->name;
     ms->kind = m->kind == MEMBER_CONSTRUCTOR ? MK_CTOR : MK_USER;
-    ms->ret = m->type ? resolve_type(S, m->type) : ty(TY_VOID);
-    ms->modifiers = m->modifiers;
     ms->decl = m;
     ms->owner = c;
+    if (m->tparam_count) {
+        if (m->tparam_count > 8) error(S, m->name_span, "a method can have at most 8 type parameters");
+        ms->tparam_count = m->tparam_count > 8 ? 8 : (unsigned)m->tparam_count;
+        const char **names = arena_alloc(S->arena, ms->tparam_count * sizeof *names);
+        for (unsigned k = 0; k < ms->tparam_count; k++) {
+            names[k] = arena_strndup(S->arena, m->tparams[k].name.ptr, m->tparams[k].name.len);
+        }
+        ms->tparams = names;
+        S->tp_method = ms;
+        ms->tbounds = (Type **)resolve_bounds(S, m->tparams, ms->tparam_count, &ms->tbound_counts);
+    }
+    if (m->kind == MEMBER_CONSTRUCTOR) {
+        /* A generic class's constructor "returns" it, so new Box<>(x) infers like a generic method. */
+        ms->ret = c->tparam_count ? self_type(c) : ty(TY_VOID);
+    } else {
+        ms->ret = m->type ? resolve_type(S, m->type) : ty(TY_VOID);
+    }
+    ms->modifiers = m->modifiers;
     ms->param_count = m->param_count;
     ms->params = m->param_count ? arena_alloc(S->arena, m->param_count * sizeof *ms->params) : NULL;
     for (size_t k = 0; k < m->param_count; k++) {
@@ -2286,7 +3384,62 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
             }
         }
     }
+    S->tp_method = NULL;
     return ms;
+}
+
+static bool type_mentions_class_param(Type t, const ClassSym *c) {
+    for (unsigned i = 0; i < c->tparam_count; i++) {
+        if (mentions(t, c, NULL, i)) return true;
+    }
+    return false;
+}
+
+/* Where a method may lack a body, and the modifiers interface and abstract
+ * methods allow. Sets is_abstract / is_default and the implied modifiers. */
+static void check_method_shape(Sema *S, ClassSym *c, MethodSym *ms, const Member *m) {
+    unsigned mods = m->modifiers;
+    const char *n = signature(S, ms);
+    if (c->is_interface) {
+        if (mods & MOD_PROTECTED) error(S, m->name_span, "interface method '%s' cannot be protected", n);
+        if (mods & MOD_FINAL) error(S, m->name_span, "interface method '%s' cannot be final", n);
+        if (!(mods & MOD_PRIVATE)) ms->modifiers |= MOD_PUBLIC;
+        if ((mods & MOD_DEFAULT) && (mods & (MOD_STATIC | MOD_PRIVATE | MOD_ABSTRACT))) {
+            error(S, m->name_span, "a default method cannot also be static, private or abstract");
+        }
+        if (!m->body) {
+            if (mods & (MOD_STATIC | MOD_PRIVATE | MOD_DEFAULT)) {
+                error(S, m->name_span, "%s interface method '%s' needs a body",
+                      mods & MOD_STATIC ? "static" : mods & MOD_PRIVATE ? "private" : "default", n);
+            } else {
+                ms->is_abstract = true;
+            }
+        } else if (!(mods & (MOD_STATIC | MOD_PRIVATE | MOD_DEFAULT))) {
+            error(S, m->name_span, "interface method '%s' has a body; declare it 'default' (or static)", n);
+        } else {
+            ms->is_default = (mods & MOD_DEFAULT) != 0;
+        }
+    } else {
+        if (mods & MOD_DEFAULT) error(S, m->name_span, "'default' is only allowed on interface methods");
+        if (mods & MOD_ABSTRACT) {
+            if (m->body) {
+                error(S, m->name_span, "abstract method '%s' cannot have a body", n);
+            } else if (!c->is_abstract) {
+                error(S, m->name_span, "class '%s' must be declared abstract to have abstract method '%s'",
+                      c->qualified, n);
+            }
+            if (mods & (MOD_STATIC | MOD_PRIVATE | MOD_FINAL)) {
+                error(S, m->name_span, "abstract method '%s' cannot be static, private or final", n);
+            }
+            ms->is_abstract = true;
+        } else if (!m->body) {
+            error(S, m->name_span, "method '%s' needs a body, or declare it abstract", n);
+            ms->is_abstract = true;
+        }
+    }
+    if (ms->is_abstract && ms->tparam_count) {
+        error(S, m->name_span, "abstract generic methods are not supported yet: '%s'", n);
+    }
 }
 
 static MethodSym *new_method(Sema *S, ClassSym *c, const char *name, MethodKind kind, Type ret,
@@ -2390,9 +3543,12 @@ static void add_object_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
             slot = &to_string, want = ty(TY_STRING), sig = "String toString()";
         } else if (sv_eq_cstr(m->name, "hashCode") && m->param_count == 0) {
             slot = &hash_code, want = ty(TY_INT), sig = "Int hashCode()";
+        } else if (sv_eq_cstr(m->name, "equals") && m->param_count == 1 && is_object_type(m->params[0])) {
+            slot = &equals, want = ty(TY_BOOL), sig = "Boolean equals(Object)";
+            c->user_equals = true;
         } else if (sv_eq_cstr(m->name, "equals") && m->param_count == 1 && m->params[0].kind == TY_OBJECT &&
-                   m->params[0].cls == c) {
-            slot = &equals, want = ty(TY_BOOL), sig = "Boolean equals(...)";
+                   m->params[0].cls == c && !c->in_hierarchy) {
+            slot = &equals, want = ty(TY_BOOL), sig = "Boolean equals(...)"; /* Coil before Object: equals(C) */
         } else {
             continue;
         }
@@ -2409,13 +3565,19 @@ static void add_object_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
                      names[i], names[i]);
         }
     }
+    /* A subclass inherits them; an interface's come from Object. */
+    if (c->superclass || c->is_interface) {
+        c->to_string = to_string;
+        c->hash_code = hash_code;
+        return;
+    }
     if (!to_string) {
         to_string = new_method(S, c, "toString", MK_TO_STRING, ty(TY_STRING), MOD_PUBLIC, 0);
         vec_push(methods, to_string);
     }
     if (!equals) {
         equals = new_method(S, c, "equals", MK_EQUALS, ty(TY_BOOL), MOD_PUBLIC, 1);
-        equals->params[0] = ty_cls(TY_OBJECT, c);
+        equals->params[0] = ty_cls(TY_OBJECT, S->object_cls);
         vec_push(methods, equals);
     }
     if (!hash_code) {
@@ -2670,6 +3832,11 @@ static void declare_members(Sema *S, ClassSym *c) {
     if (c->prefix_ann && !c->is_controller) {
         error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
     }
+    if (c->is_abstract && (c->is_application || c->is_component)) {
+        error(S, d->name_span, "%s '%s' cannot be a component: the container must create it",
+              c->is_interface ? "interface" : "abstract class", c->qualified);
+        c->is_application = c->is_component = c->is_controller = false;
+    }
     unsigned routes = 0;
 
     FieldVec fields = {0};
@@ -2678,7 +3845,8 @@ static void declare_members(Sema *S, ClassSym *c) {
     for (size_t i = 0; i < d->member_count; i++) {
         const Member *m = &d->members[i];
         AccessorSpec get = {0}, set = {0};
-        const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL;
+        const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL,
+                         *override_ann = NULL;
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
             LibraryKind lk = resolve_annotation(S, a);
@@ -2704,6 +3872,10 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
                 if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
                 autowired = a;
+            } else if (lk == LIB_OVERRIDE && m->kind == MEMBER_METHOD) {
+                if (override_ann) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (a->arg_count) error(S, a->span, "@Override takes no arguments");
+                override_ann = a;
             } else if (lk == LIB_ROUTE && m->kind == MEMBER_METHOD) {
                 if (route) {
                     error(S, a->span, "a handler method takes only one of @RouteMapping, @Get, @Post, @Put, @Delete "
@@ -2712,7 +3884,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                     route = a;
                 }
             } else if (lk == LIB_VALUE || lk == LIB_POST_CONSTRUCT || lk == LIB_PRE_DESTROY || lk == LIB_AUTOWIRED ||
-                       lk == LIB_ROUTE || lk == LIB_WEB_PARAM) {
+                       lk == LIB_ROUTE || lk == LIB_WEB_PARAM || lk == LIB_OVERRIDE) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -2720,6 +3892,14 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
         }
 
+        if (m->kind == MEMBER_CONSTRUCTOR && c->is_interface) {
+            error(S, m->name_span, "an interface cannot have constructors");
+            continue;
+        }
+        if (m->kind != MEMBER_METHOD && (m->modifiers & (MOD_ABSTRACT | MOD_DEFAULT))) {
+            error(S, m->name_span, "modifier '%s' is only allowed on methods",
+                  m->modifiers & MOD_ABSTRACT ? "abstract" : "default");
+        }
         if (m->kind == MEMBER_CONSTRUCTOR) {
             if (m->modifiers & (MOD_STATIC | MOD_FINAL)) {
                 error(S, m->name_span, "modifier '%s' is not allowed on a constructor",
@@ -2743,6 +3923,17 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->name = m->name;
             f->type = resolve_type(S, m->type);
             f->modifiers = m->modifiers;
+            if (c->is_interface) {
+                /* Interface fields are constants: public static final. */
+                if (m->modifiers & (MOD_PRIVATE | MOD_PROTECTED)) {
+                    error(S, m->name_span, "interface field '" SV_FMT "' must be public", SV_ARG(m->name));
+                }
+                f->modifiers |= MOD_PUBLIC | MOD_STATIC | MOD_FINAL;
+            }
+            if ((f->modifiers & MOD_STATIC) && c->tparam_count) {
+                error(S, m->name_span, "static field '" SV_FMT "' in generic class '%s' is not supported yet",
+                      SV_ARG(m->name), c->qualified);
+            }
             f->decl = m;
             f->owner = c;
             f->index = fields.len;
@@ -2753,6 +3944,16 @@ static void declare_members(Sema *S, ClassSym *c) {
             vec_push(&field_set, set);
         } else {
             MethodSym *ms = declare_method(S, c, m);
+            check_method_shape(S, c, ms, m);
+            ms->override_ann = override_ann;
+            if (is_static_method(ms) && c->tparam_count && !ms->tparam_count) {
+                bool uses = type_mentions_class_param(ms->ret, c);
+                for (size_t k = 0; k < ms->param_count; k++) uses = uses || type_mentions_class_param(ms->params[k], c);
+                if (uses) {
+                    error(S, m->name_span, "static method '%s' cannot use the class's type parameters; give it its "
+                          "own: static <T> ...", signature(S, ms));
+                }
+            }
             if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
             if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
             if (route) {
@@ -2783,14 +3984,15 @@ static void declare_members(Sema *S, ClassSym *c) {
     for (size_t i = 0; i < fields.len; i++) {
         FieldSym *f = fields.items[i];
         if (!(f->modifiers & MOD_FINAL) || f->decl->init) continue;
-        if (is_static_field(f) || ctors.len == 0) {
+        if (is_static_field(f) || ctors.len == 0 || c->is_interface) {
             error(S, f->decl->name_span, "final field '" SV_FMT "' must be initialized", SV_ARG(f->name));
         }
     }
 
-    if (ctors.len == 0) {
+    if (ctors.len == 0 && !c->is_interface) {
         /* Implicit no-argument constructor, with the class's access. */
-        MethodSym *m = new_method(S, c, "", MK_DEFAULT_CTOR, ty(TY_VOID), c->is_public ? MOD_PUBLIC : 0, 0);
+        MethodSym *m = new_method(S, c, "", MK_DEFAULT_CTOR, c->tparam_count ? self_type(c) : ty(TY_VOID),
+                                  c->is_public ? MOD_PUBLIC : 0, 0);
         m->name = c->name;
         vec_push(&ctors, m);
     }
@@ -2812,8 +4014,9 @@ static void declare_members(Sema *S, ClassSym *c) {
     generate_accessors(S, c, &fields, &methods, &class_get, &class_set, field_get.items, field_set.items);
     add_object_methods(S, c, &fields, &methods);
 
-    /* Number overloads so codegen can give each a distinct C++ name. */
-    for (size_t k = 0; k < methods.len; k++) {
+    /* Number overloads so codegen can give each a distinct C++ name (classes
+     * in a hierarchy: when linking, program-wide). */
+    for (size_t k = 0; k < methods.len && !c->in_hierarchy; k++) {
         unsigned n = 0, mine = 0;
         for (size_t j = 0; j < methods.len; j++) {
             if (sv_eq(methods.items[j]->name, methods.items[k]->name)) {
@@ -2836,25 +4039,296 @@ static void declare_members(Sema *S, ClassSym *c) {
     vec_free(&field_set);
 }
 
+/* ---- Pass 3b: linking hierarchies --------------------------------------------- */
+
+static unsigned next_slot(Sema *S, StrView name) {
+    for (size_t i = 0; i < S->slots.len; i++) {
+        if (sv_eq(S->slots.items[i].name, name)) return ++S->slots.items[i].n;
+    }
+    struct SlotCount sc = {name, 1};
+    vec_push(&S->slots, sc);
+    return 1;
+}
+
+/* m's parameter or result types as seen from class c. */
+static Type seen_from(Type t, const MethodSym *m, Type self) { return subst(t, m->owner, owner_args(self, m->owner)); }
+
+static bool overridable(const MethodSym *s) {
+    return s->kind != MK_CTOR && s->kind != MK_DEFAULT_CTOR && s->kind != MK_BRIDGE && s->kind != MK_LAMBDA &&
+           !(s->modifiers & (MOD_PRIVATE | MOD_STATIC));
+}
+
+/* Same name and parameter types (as seen from c): an override. */
+static bool same_sig(const MethodSym *a, const MethodSym *b, Type self) {
+    if (!sv_eq(a->name, b->name) || a->param_count != b->param_count) return false;
+    if (a->tparam_count || b->tparam_count) return a->tparam_count == b->tparam_count;
+    for (size_t i = 0; i < a->param_count; i++) {
+        if (!type_eq(seen_from(a->params[i], a, self), seen_from(b->params[i], b, self))) return false;
+    }
+    return true;
+}
+
+/* Could `a` take b's C++ name and override it: identical types? */
+static bool same_cpp_shape(const MethodSym *a, const MethodSym *b, Type self) {
+    return same_sig(a, b, self) && type_eq(seen_from(a->ret, a, self), seen_from(b->ret, b, self)) &&
+           b->owner->library == LIB_NONE && !b->tparam_count && b->kind != MK_EQUALS;
+}
+
+/* Would C++ see `a` as overriding `b`: the same name, and identical types? */
+static bool same_cpp(const MethodSym *a, const MethodSym *b, Type self) {
+    return a->overload == b->overload && same_sig(a, b, self) &&
+           type_eq(seen_from(a->ret, a, self), seen_from(b->ret, b, self)) && b->owner->library == LIB_NONE &&
+           !b->tparam_count;
+}
+
+static unsigned access_rank(unsigned mods) {
+    return (mods & MOD_PUBLIC) ? 3 : (mods & MOD_PROTECTED) ? 2 : (mods & MOD_PRIVATE) ? 0 : 1;
+}
+
+/* c's method `impl` also implements `s` (another C++ name or signature):
+ * a bridge forwards s's name to impl. */
+static void add_bridge(Sema *S, ClassSym *c, MethodVec *bridges, MethodSym *s, MethodSym *impl, Type self) {
+    if (s->owner->library != LIB_NONE && !s->is_virtual) return; /* nothing to override in C++ */
+    for (size_t i = 0; i < bridges->len; i++) {
+        MethodSym *b = bridges->items[i];
+        if (sv_eq(b->name, s->name) && b->overload == s->overload) return;
+    }
+    MethodSym *b = new_method(S, c, "", MK_BRIDGE, seen_from(s->ret, s, self), MOD_PUBLIC, s->param_count);
+    b->name = s->name;
+    b->overload = s->overload;
+    for (size_t i = 0; i < s->param_count; i++) b->params[i] = seen_from(s->params[i], s, self);
+    b->target = impl;
+    b->is_virtual = true;
+    b->overrides = s;
+    vec_push(bridges, b);
+}
+
+static void link_class(Sema *S, ClassSym *c) {
+    if (c->library != LIB_NONE || c->link_visit) return;
+    c->link_visit = 1;
+    for (size_t i = 0; i < c->super_count; i++) link_class(S, c->supers[i].cls);
+    S->file = c->file;
+    S->cls = c;
+    Type self = self_type(c);
+    MethodVec vis = {0}, bridges = {0};
+    for (size_t i = 0; i < c->method_count; i++) vec_push(&vis, c->methods[i]);
+
+    /* Overrides of the own methods. */
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        bool named = false;
+        if (m->kind == MK_EQUALS) continue;
+        for (size_t k = 0; k < c->super_count; k++) {
+            size_t n;
+            MethodSym **sm = class_methods(c->supers[k].cls, &n);
+            for (size_t j = 0; j < n; j++) {
+                MethodSym *s = sm[j];
+                if (!overridable(s) || !same_sig(m, s, self)) continue;
+                const char *ms = signature(S, m);
+                Span at = m->decl ? m->decl->name_span : c->decl->name_span;
+                if (is_static_method(m)) {
+                    error(S, at, "static method '%s' cannot hide instance method of '%s'", ms, class_label(s->owner));
+                    continue;
+                }
+                if (m->modifiers & MOD_PRIVATE) continue; /* private: a new method, not an override */
+                if (s->modifiers & MOD_FINAL) {
+                    error(S, at, "'%s' cannot override final method of '%s'", ms, class_label(s->owner));
+                    continue;
+                }
+                if (m->tparam_count || s->tparam_count) {
+                    error(S, at, "generic method '%s' cannot override or be overridden yet", ms);
+                    continue;
+                }
+                if (access_rank(m->modifiers) < access_rank(s->modifiers)) {
+                    error(S, at, "'%s' cannot reduce the access of the method it overrides in '%s' (it is %s)", ms,
+                          class_label(s->owner),
+                          (s->modifiers & MOD_PUBLIC) ? "public" : (s->modifiers & MOD_PROTECTED) ? "protected"
+                                                                                                    : "package-private");
+                    continue;
+                }
+                Type sret = seen_from(s->ret, s, self);
+                bool ret_ok = m->ret.kind == TY_VOID ? sret.kind == TY_VOID
+                                                     : sret.kind != TY_VOID && (type_eq(m->ret, sret) ||
+                                                                                (m->ret.kind == TY_OBJECT &&
+                                                                                 is_subtype(m->ret, sret)) ||
+                                                                                is_object_type(sret));
+                if (sret.kind == TY_ERROR || m->ret.kind == TY_ERROR) ret_ok = true;
+                if (!ret_ok) {
+                    error(S, at, "'%s' overrides a method of '%s' with incompatible return type: '%s' is not a '%s'",
+                          ms, class_label(s->owner), type_name(m->ret), type_name(sret));
+                    continue;
+                }
+                if (!m->overrides) m->overrides = s;
+                if (c->in_hierarchy && !named && same_cpp_shape(m, s, self)) {
+                    m->overload = s->overload;
+                    named = true;
+                }
+            }
+        }
+        if (!m->overrides && !is_static_method(m) && !c->is_interface) {
+            /* Object's toString(), hashCode() and equals(Object). */
+            for (size_t k = 0; k < S->object_cls->method_count; k++) {
+                if (same_sig(m, S->object_cls->methods[k], self)) m->overrides = S->object_cls->methods[k];
+            }
+        }
+        if (m->override_ann && !m->overrides) {
+            error(S, m->decl->name_span, "method '%s' does not override or implement a method from a supertype",
+                  signature(S, m));
+        }
+        if (c->in_hierarchy && !named && m->kind != MK_CTOR && m->kind != MK_DEFAULT_CTOR) {
+            m->overload = next_slot(S, m->name);
+        }
+    }
+    /* Bridges for overridden methods known under other C++ names. */
+    for (size_t i = 0; i < c->method_count && c->in_hierarchy; i++) {
+        MethodSym *m = c->methods[i];
+        if (!m->overrides || (m->modifiers & (MOD_STATIC | MOD_PRIVATE))) continue;
+        for (size_t k = 0; k < c->super_count; k++) {
+            size_t n;
+            MethodSym **sm = class_methods(c->supers[k].cls, &n);
+            for (size_t j = 0; j < n; j++) {
+                MethodSym *s = sm[j];
+                if (overridable(s) && same_sig(m, s, self) && !same_cpp(m, s, self) && !s->tparam_count &&
+                    s->kind != MK_EQUALS && m->kind != MK_EQUALS) {
+                    add_bridge(S, c, &bridges, s, m, self);
+                }
+            }
+        }
+    }
+
+    /* Inherited methods. */
+    for (size_t k = 0; k < c->super_count; k++) {
+        ClassSym *sc = c->supers[k].cls;
+        size_t n;
+        MethodSym **sm = class_methods(sc, &n);
+        for (size_t j = 0; j < n; j++) {
+            MethodSym *s = sm[j];
+            if (s->kind == MK_CTOR || s->kind == MK_DEFAULT_CTOR || s->kind == MK_BRIDGE) continue;
+            if (s->modifiers & MOD_PRIVATE) continue;
+            if (is_static_method(s) && (sc->is_interface || s->owner->is_interface)) continue;
+            if (s->owner == S->object_cls && !c->is_interface) continue; /* classes have their own */
+            MethodSym *e = NULL;
+            size_t at = 0;
+            for (size_t v = 0; v < vis.len && !e; v++) {
+                if (vis.items[v] == s) {
+                    e = s;
+                } else if (same_sig(vis.items[v], s, self) && is_static_method(vis.items[v]) == is_static_method(s)) {
+                    e = vis.items[v];
+                    at = v;
+                }
+            }
+            if (!e) {
+                vec_push(&vis, s);
+                continue;
+            }
+            if (e == s || e->owner == c || is_static_method(s)) continue;
+            if (e->kind == MK_EQUALS || s->kind == MK_EQUALS) {
+                /* equals(Object): the runtime dispatches it through coil_equals. */
+                if (e->kind == MK_EQUALS && s->kind != MK_EQUALS) vis.items[at] = s;
+                continue;
+            }
+            /* Two inherited methods with one signature. */
+            bool e_iface = e->owner->is_interface, s_iface = s->owner->is_interface;
+            if (e->is_abstract && !s->is_abstract) {
+                vis.items[at] = s;
+                if (c->in_hierarchy && !same_cpp(s, e, self)) add_bridge(S, c, &bridges, e, s, self);
+            } else if (!e->is_abstract && !s->is_abstract && e_iface && s_iface && e->owner != s->owner) {
+                error(S, c->decl->name_span, "'%s' inherits unrelated defaults for '%s' from '%s' and '%s'; override it",
+                      c->qualified, signature(S, s), class_label(e->owner), class_label(s->owner));
+            } else if (c->in_hierarchy && !same_cpp(e, s, self) && s->owner->library == LIB_NONE) {
+                add_bridge(S, c, &bridges, s, e, self);
+            }
+        }
+    }
+
+    /* A concrete class implements every abstract method. */
+    if (!c->is_abstract) {
+        for (size_t v = 0; v < vis.len; v++) {
+            MethodSym *m = vis.items[v];
+            if (!m->is_abstract || m->owner == c) continue; /* its own: reported where declared */
+            error(S, c->decl->name_span, "class '%s' must be declared abstract or implement '%s' of '%s'",
+                  c->qualified, signature(S, m), class_label(m->owner));
+            break;
+        }
+    }
+    /* A functional interface: exactly one abstract method. */
+    if (c->is_interface) {
+        size_t n = 0;
+        for (size_t v = 0; v < vis.len; v++) {
+            if (vis.items[v]->is_abstract) {
+                n++;
+                c->sam = vis.items[v];
+            }
+        }
+        c->is_functional = n == 1;
+        if (!c->is_functional) c->sam = NULL;
+        /* Object's methods, on every interface type. */
+        for (size_t i = 0; i < S->object_cls->method_count; i++) {
+            MethodSym *om = S->object_cls->methods[i];
+            bool have = false;
+            for (size_t v = 0; v < vis.len && !have; v++) have = sv_eq(vis.items[v]->name, om->name) && vis.items[v]->param_count == om->param_count;
+            if (!have) vec_push(&vis, om);
+        }
+    }
+    for (size_t v = 0; v < vis.len; v++) {
+        MethodSym *m = vis.items[v];
+        if (m->param_count == 0 && sv_eq_cstr(m->name, "toString") && !c->to_string) c->to_string = m;
+        if (m->param_count == 0 && sv_eq_cstr(m->name, "hashCode") && !c->hash_code) c->hash_code = m;
+    }
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        m->is_virtual = c->in_hierarchy && !is_static_method(m) && !(m->modifiers & MOD_PRIVATE) &&
+                        !m->tparam_count && m->kind != MK_EQUALS;
+    }
+    if (bridges.len) {
+        MethodSym **all = arena_alloc(S->arena, (c->method_count + bridges.len) * sizeof *all);
+        memcpy(all, c->methods, c->method_count * sizeof *all);
+        memcpy(all + c->method_count, bridges.items, bridges.len * sizeof *all);
+        c->methods = all;
+        c->method_count += bridges.len;
+    }
+    c->vis = arena_memdup(S->arena, vis.items, vis.len * sizeof *vis.items);
+    c->vis_count = vis.len;
+    vec_free(&vis);
+    vec_free(&bridges);
+    c->link_visit = 2;
+}
+
 /* Instance fields of class type hold their objects by value, so a class may
  * not contain itself, directly or through other classes. Also orders the
  * classes so each comes after the classes it contains (C++ needs that). */
+static void order_containment(Sema *S, ClassSym *c, ClassVec *out);
+
+/* The classes a field of type t needs defined first: a project class held
+ * by value (not a hierarchy class: those live on the heap), and the type
+ * arguments of a project generic class. */
+static void order_field_type(Sema *S, ClassSym *c, FieldSym *f, Type t, ClassVec *out) {
+    if (t.kind != TY_OBJECT || t.cls->library != LIB_NONE) return;
+    for (unsigned i = 0; i < t.nargs; i++) order_field_type(S, c, f, t.args[i], out);
+    ClassSym *d = t.cls;
+    if (d->is_poly) return;
+    if (d->visit == 1) {
+        error_in(S, c->file, f->decl->name_span,
+                 "field '" SV_FMT "' makes '%s' contain itself; objects are values, so a class "
+                 "cannot contain an instance of itself",
+                 SV_ARG(f->name), d->qualified);
+        return;
+    }
+    order_containment(S, d, out);
+}
+
 static void order_containment(Sema *S, ClassSym *c, ClassVec *out) {
     if (c->visit == 2) return;
     c->visit = 1;
+    /* C++ needs base classes defined first. */
+    for (size_t i = 0; i < c->super_count; i++) {
+        if (c->supers[i].cls->library == LIB_NONE) order_containment(S, c->supers[i].cls, out);
+    }
     for (size_t i = 0; i < c->field_count; i++) {
         FieldSym *f = c->fields[i];
-        if (is_static_field(f) || f->type.kind != TY_OBJECT || f->type.cls->library != LIB_NONE) continue;
+        if (is_static_field(f) || f->type.kind != TY_OBJECT || f->is_logger) continue;
         if (f->autowired) continue; /* a shared reference, not contained */
-        ClassSym *t = f->type.cls;
-        if (t->visit == 1) {
-            error_in(S, c->file, f->decl->name_span,
-                     "field '" SV_FMT "' makes '%s' contain itself; objects are values, so a class "
-                     "cannot contain an instance of itself",
-                     SV_ARG(f->name), t->qualified);
-            continue;
-        }
-        order_containment(S, t, out);
+        order_field_type(S, c, f, f->type, out);
     }
     c->visit = 2;
     vec_push(out, c);
@@ -2870,25 +4344,31 @@ static bool assigns_field(const Stmt *s, const FieldSym *f) {
 
 static void check_method_body(Sema *S, MethodSym *m) {
     S->method = m;
+    S->tp_method = m; /* its type parameters are in scope in the body */
     S->is_static = is_static_method(m);
     S->locals.len = 0;
     for (size_t k = 0; k < m->param_count; k++) {
         const Param *p = &m->decl->params[k];
-        Local l = {p->name, m->params[k], p->is_final};
+        Local l = {0};
+        l.name = p->name;
+        l.type = m->params[k];
+        l.is_final = p->is_final;
         vec_push(&S->locals, l);
     }
     const Stmt *body = m->decl->body;
     if (m->kind == MK_CTOR && body->as.block.count) {
         const Stmt *first = body->as.block.items[0];
         if (first->kind == STMT_EXPR && first->as.expr->kind == EXPR_CALL &&
-            first->as.expr->as.call.callee->kind == EXPR_THIS) {
+            (first->as.expr->as.call.callee->kind == EXPR_THIS || first->as.expr->as.call.callee->kind == EXPR_SUPER)) {
             S->this_call_ok = true;
-            m->this_call = first->as.expr;
+            if (first->as.expr->as.call.callee->kind == EXPR_THIS) m->this_call = first->as.expr;
+            else m->super_call = first->as.expr;
         }
     }
     check_stmt(S, m->decl->body);
     S->this_call_ok = false;
-    if (m->ret.kind != TY_VOID && m->ret.kind != TY_ERROR && !always_returns(m->decl->body)) {
+    S->tp_method = NULL;
+    if (m->kind != MK_CTOR && m->ret.kind != TY_VOID && m->ret.kind != TY_ERROR && !always_returns(m->decl->body)) {
         error(S, m->decl->name_span, "missing return statement in method '" SV_FMT "'", SV_ARG(m->name));
     }
 }
@@ -2910,9 +4390,27 @@ static void check_bodies(Sema *S, ClassSym *c) {
     }
     for (size_t i = 0; i < c->ctor_count; i++) {
         MethodSym *m = c->ctors[i];
-        if (m->kind != MK_CTOR) continue;
-        check_method_body(S, m);
+        if (m->kind == MK_CTOR) check_method_body(S, m);
         if (m->delegate) continue;
+        if (c->superclass && !m->super_ctor && !m->super_call) {
+            /* Implicit super(): the superclass's no-argument constructor. */
+            ClassSym *sc = c->superclass->cls;
+            Span at = m->decl ? m->decl->name_span : c->decl->name_span;
+            MethodSym *found = NULL;
+            for (size_t k = 0; k < sc->ctor_count && !found; k++) {
+                if (sc->ctors[k]->param_count == 0) found = sc->ctors[k];
+            }
+            if (!found) {
+                error(S, at, "'%s' has no no-argument constructor; %s must call super(...) first", sc->qualified,
+                      m->decl ? "this constructor" : "declare a constructor that");
+            } else if ((found->modifiers & MOD_PRIVATE) ||
+                       (!(found->modifiers & (MOD_PUBLIC | MOD_PROTECTED)) && strcmp(sc->package, c->package) != 0)) {
+                error(S, at, "constructor '%s' is not accessible here", signature(S, found));
+            } else {
+                m->super_ctor = found;
+            }
+        }
+        if (m->kind != MK_CTOR) continue;
         /* Blank final fields: each constructor must assign them directly. */
         const StmtList *body = &m->decl->body->as.block;
         for (size_t k = 0; k < c->field_count; k++) {
@@ -2927,7 +4425,7 @@ static void check_bodies(Sema *S, ClassSym *c) {
         }
     }
     for (size_t i = 0; i < c->method_count; i++) {
-        if (c->methods[i]->kind == MK_USER) check_method_body(S, c->methods[i]);
+        if (c->methods[i]->kind == MK_USER && c->methods[i]->decl->body) check_method_body(S, c->methods[i]);
     }
     /* this(...) chains must end in a constructor that does not delegate. */
     for (size_t i = 0; i < c->ctor_count; i++) {
@@ -3412,6 +4910,9 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_push(&S.libs, make_library_class(&S, "Getter", "coil.Getter", LIB_GETTER));
     vec_push(&S.libs, make_library_class(&S, "Setter", "coil.Setter", LIB_SETTER));
     vec_push(&S.libs, make_library_class(&S, "AccessLevel", "coil.AccessLevel", LIB_ACCESS_LEVEL));
+    S.override_cls = make_library_class(&S, "Override", "coil.lang.Override", LIB_OVERRIDE);
+    vec_push(&S.libs, S.override_cls);
+    make_lib_classes(&S, function_defs, sizeof function_defs / sizeof function_defs[0], LIB_UTIL);
     make_lib_classes(&S, util_defs, sizeof util_defs / sizeof util_defs[0], LIB_UTIL);
     make_lib_classes(&S, lang_defs, sizeof lang_defs / sizeof lang_defs[0], LIB_UTIL);
     make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
@@ -3445,7 +4946,16 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
 
     for (size_t i = 0; i < S.files.len; i++) resolve_imports(&S, S.files.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) resolve_class_bounds(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) resolve_headers(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) find_cycle(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) {
+        ClassSym *c = S.classes.items[i];
+        c->in_hierarchy = c->is_interface || c->has_subclasses || c->super_count > 0;
+        c->is_poly = c->is_interface || c->is_abstract || c->has_subclasses;
+    }
     for (size_t i = 0; i < S.classes.len; i++) declare_members(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) link_class(&S, S.classes.items[i]);
     ClassVec def_order = {0};
     for (size_t i = 0; i < S.classes.len; i++) order_containment(&S, S.classes.items[i], &def_order);
     check_entry(&S);
@@ -3489,5 +4999,6 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_free(&S.files);
     vec_free(&S.libs);
     vec_free(&S.locals);
+    vec_free(&S.slots);
     return diag->errors == errors_before;
 }

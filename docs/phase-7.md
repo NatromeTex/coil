@@ -17,9 +17,9 @@ language questions). Recorded Coil decisions override that and are listed at the
 | 7c | Entities and repositories (`@Entity`, `@Id`, `CrudRepository<T, ID>`, derived queries) |
 | 7d | JSON ↔ table mapping |
 
-7b onwards needs language features that Phase 6 must deliver first: interfaces (repository
-types), user generics (`Repository<T, ID>`), lambdas (`RowMapper`), and `Object` or an
-equivalent for untyped rows (`queryForList`).
+7b onwards builds on Phase 6 (`docs/phase-6.md`, complete): interfaces (repository
+types), user generics (`Repository<T, ID>`), lambdas (`RowMapper`), and `Object` for
+untyped rows (`queryForList`).
 
 ## 7a. Drivers
 

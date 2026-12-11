@@ -1,0 +1,85 @@
+CompilationUnit tests/parser/phase6.cl
+  Module p @1:1
+  Interface Shape <T extends Comparable<T> & Named> extends Base<T>, Other [public] @3:1
+    Field SIDES : Int @4:5
+      Int 4 @4:17
+    Method area : Double (no body) @6:5
+    Method describe : String [default] @8:5
+      Block @8:31
+        Return @9:9
+          String "shape" @9:16
+    Method id : U <U> [static] @12:5
+      Param u : U @12:21
+      Block @12:26
+        Return @13:9
+          Name u @13:16
+  Class Polygon <K, V> extends Figure<K> implements Shape<V>, Named [public abstract] @17:1
+    Method sides : Int [protected abstract] (no body) @18:5
+    Constructor Polygon @20:5
+      Param n : Int @20:13
+      Block @20:20
+        ExprStmt @21:9
+          Call @21:9
+            Super @21:9
+            Name n @21:15
+    Method toString : String [public] @24:5
+      Annotation Override @24:5
+      Block @25:30
+        Return @26:9
+          Binary '+' @26:16
+            Binary '+' @26:16
+              Binary '+' @26:16
+                Call @26:16
+                  Member toString @26:16
+                    Super @26:16
+                Cast String @26:35
+                  Name value @26:44
+              Cast Int @26:53
+                Float 3.5 @26:59
+            Unary '-' @26:67
+              Name x @26:68
+    Method flow : void @29:5
+      Param o : Object @29:15
+      Block @29:25
+        If @30:9
+          Binary '&&' @30:13
+            InstanceOf Polygon<K, V> p @30:13
+              Name o @30:13
+            Unary '!' @30:45
+              InstanceOf String s @30:47
+                Name o @30:47
+          Block @30:77
+            Var f : Function<Int, Int> @31:13
+              Lambda (x) @31:36
+                Binary '+' @31:41
+                  Name x @31:41
+                  Int 1 @31:45
+            Var g : BiFunction<Int, Int, Int> @32:13
+              Lambda (a, b) @32:43
+                Block @32:53
+                  Return @33:17
+                    Binary '+' @33:24
+                      Name a @33:24
+                      Name b @33:28
+            Var h : Supplier<Int> @35:13
+              Lambda () @35:31
+                Int 1 @35:37
+            Var typed : Function<String, Int> @36:13
+              Lambda (String s2) @36:43
+                Call @36:58
+                  Member length @36:58
+                    Name s2 @36:58
+            Var ref : Function<String, Int> @37:13
+              MethodRef length @37:41
+                Name String @37:41
+            Var ctor : Supplier<List<Int>> @38:13
+              MethodRef new @38:40
+                Name List @38:40
+            Var r : Runnable @39:13
+              MethodRef flow @39:26
+                This @39:26
+            Var sr : Runnable @40:13
+              MethodRef run @40:27
+                Super @40:27
+            Var c : Int @41:13
+              Name count @41:22

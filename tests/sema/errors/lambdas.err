@@ -1,0 +1,64 @@
+tests/sema/errors/lambdas/src/l/Main.cl:17:14: error: static method 'make()' cannot use the class's type parameters; give it its own: static <T> ...
+   17 |     static T make() {
+      |              ^~~~
+tests/sema/errors/lambdas/src/l/Main.cl:21:16: error: static field 'count' in generic class 'l.Box' is not supported yet
+   21 |     static Int count = 0;
+      |                ^~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:56:11: error: generic method 'pick(T)' cannot override or be overridden yet
+   56 |     <T> T pick(T a) {
+      |           ^~~~
+tests/sema/errors/lambdas/src/l/Main.cl:28:27: error: a lambda in a field initializer cannot use 'this' (fields or methods of the object): the object is copied when the constructor returns; create it in a method instead
+   28 |     Supplier<Int> early = () -> base;
+      |                           ^~~~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:37:19: error: a method reference stored in a field by a constructor cannot use 'this': the object is copied when the constructor returns; create it in a method instead
+   37 |         handler = this::getBase;
+      |                   ^~~~~~~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:71:13: error: type argument 'l.Holder' is not within the bounds of type parameter 'T' (it must be a 'Comparable<l.Holder>')
+   71 |         Box<Holder> bad = null;
+      |             ^~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:72:9: error: 'l.Box' takes 1 type argument (Box<T>), found 2
+   72 |         Box<String, Int> two = null;
+      |         ^~~~~~~~~~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:75:24: error: a lambda needs a functional interface type (an interface with one abstract method), not 'l.TwoMethods'
+   75 |         TwoMethods t = () -> {};
+      |                        ^~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:76:41: error: lambda has 2 parameters, but 'apply(T)' takes 1
+   76 |         Function<Int, Int> wrongArity = (a, b) -> a;
+      |                                         ^~~~~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:77:32: error: a lambda needs a functional interface type (an interface with one abstract method), not 'Object'
+   77 |         Object notFunctional = x -> x;
+      |                                ^~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:78:37: error: lambda parameter 's' must have type 'Int', not 'String'
+   78 |         Function<Int, Int> typed = (String s) -> 1;
+      |                                     ^~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:79:39: error: missing return statement in lambda
+   79 |         Function<Int, Int> noReturn = x -> {
+      |                                       ^~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:82:48: error: cannot convert 'Int' to 'String' in lambda result
+   82 |         Function<Int, String> badResult = x -> x + 1;
+      |                                                ^~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:86:9: error: cannot assign to local variable 'counter': a lambda uses it, so it must be final or effectively final
+   86 |         counter = 1;
+      |         ^~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:89:42: error: local variable 'later' is assigned after its declaration, so a lambda cannot use it (variables a lambda uses must be final or effectively final)
+   89 |         Supplier<Int> readsLater = () -> later;
+      |                                          ^~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:96:49: error: 'String' has no method 'nope'
+   96 |         Function<String, Int> missing = String::nope;
+      |                                                 ^~~~
+tests/sema/errors/lambdas/src/l/Main.cl:97:47: error: cannot infer type arguments for 'first'; declare the type of the variable it is assigned to
+   97 |         BiFunction<Int, Int, Int> sum = Main::first;
+      |                                               ^~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:98:17: error: cannot convert 'String' to 'Int'
+   98 |         Int n = first(List.of("a"));
+      |                 ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/lambdas/src/l/Main.cl:100:37: error: variable 'x' is already defined in this method
+  100 |         Function<Int, Int> shadow = x -> x;
+      |                                     ^
+tests/sema/errors/lambdas/src/l/Main.cl:101:28: error: a lambda for 'run()' returns nothing; its body must be a statement such as a call
+  101 |         Runnable r = () -> 5;
+      |                            ^
+tests/sema/errors/lambdas/src/l/Main.cl:103:20: error: inferred type 'l.Holder' for type parameter 'T' of 'max' is not within its bounds (it must be a 'Comparable<l.Holder>')
+  103 |         Holder h = max(List.of(new Holder()));
+      |                    ^~~~~~~~~~~~~~~~~~~~~~~~~~
+coil: 21 errors

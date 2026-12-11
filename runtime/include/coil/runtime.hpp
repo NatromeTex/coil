@@ -18,6 +18,7 @@
 #include <mutex>
 #include <string>
 #include <type_traits>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -80,6 +81,39 @@ private:
     mutable std::uint64_t id_ = 0;
 };
 
+// ---- Polymorphism -----------------------------------------------------------
+// Classes in a hierarchy (with a superclass, subclasses or interfaces) and
+// interfaces derive virtually from Poly. A variable whose type is an
+// interface, an abstract class or a class with subclasses may hold a subclass
+// object, so its Nullable keeps the object on the heap (is_poly, specialized
+// by generated code) and copies it with coil_clone(): objects stay values.
+
+struct ObjView;
+
+class Poly {
+public:
+    virtual ~Poly() = default;
+    virtual Poly *coil_clone() const = 0;
+    virtual const Object &coil_obj() const = 0;    // identity
+    virtual const char *coil_class_name() const = 0; // "pkg.Dog"
+    virtual String coil_str() = 0;                 // toString()
+    virtual Int coil_hash() = 0;                   // hashCode()
+    virtual bool coil_equals(const ObjView &o) = 0; // equals(Object)
+};
+
+template <class T>
+struct is_poly : std::false_type {};
+
+// The object identity == compares: Object's, or a hierarchy object's own.
+template <class T>
+inline std::uint64_t identity_of(const T &v) {
+    if constexpr (std::is_base_of_v<Object, T>) {
+        return static_cast<const Object &>(v).identity();
+    } else {
+        return v.coil_obj().identity();
+    }
+}
+
 // ---- Null -------------------------------------------------------------------
 // Every Coil variable, field, parameter and return value may be null, so they
 // are all stored as Nullable<T>. Expressions compute on plain T values; reading
@@ -88,7 +122,7 @@ private:
 struct NullT {};
 inline constexpr NullT null{};
 
-template <class T>
+template <class T, bool Poly = is_poly<T>::value>
 class Nullable {
 public:
     Nullable() = default; // null
@@ -123,6 +157,63 @@ private:
     T v_{};
 };
 
+// A polymorphic variable: the object (of T or a subclass) lives on the heap.
+template <class T>
+class Nullable<T, true> {
+public:
+    Nullable() = default;
+    Nullable(NullT) {}
+    template <class U, std::enable_if_t<std::is_base_of_v<T, U>, int> = 0>
+    Nullable(const U &v) : p_(clone(v)) {}
+    template <class U, bool P, std::enable_if_t<std::is_base_of_v<T, U> && !std::is_same_v<T, U>, int> = 0>
+    Nullable(const Nullable<U, P> &o) : p_(o.is_null() ? nullptr : clone(o.unchecked())) {}
+    Nullable(const Nullable &o) : p_(o.p_ ? clone(*o.p_) : nullptr) {}
+    Nullable(Nullable &&o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    Nullable &operator=(const Nullable &o) {
+        if (this != &o) {
+            T *n = o.p_ ? clone(*o.p_) : nullptr;
+            delete p_;
+            p_ = n;
+        }
+        return *this;
+    }
+    Nullable &operator=(Nullable &&o) noexcept {
+        if (this != &o) {
+            delete p_;
+            p_ = o.p_;
+            o.p_ = nullptr;
+        }
+        return *this;
+    }
+    ~Nullable() { delete p_; }
+
+    bool is_null() const { return p_ == nullptr; }
+
+    const T &get(const char *what) const {
+        if (!p_) throw Panic(String("NullPointerException: '") + what + "' is null");
+        return *p_;
+    }
+    T &get(const char *what) {
+        if (!p_) throw Panic(String("NullPointerException: '") + what + "' is null");
+        return *p_;
+    }
+    const T &unchecked() const { return *p_; }
+
+    // Takes ownership of a new object (casts and clones).
+    static Nullable adopt(T *p) {
+        Nullable n;
+        n.p_ = p;
+        return n;
+    }
+
+private:
+    template <class U>
+    static T *clone(const U &v) {
+        return static_cast<T *>(v.coil_clone());
+    }
+    T *p_ = nullptr;
+};
+
 // ---- Shared (@Autowired) ----------------------------------------------------
 // An @Autowired field: a reference to the bean its application context owns.
 // Reading it gives that bean itself (its methods change the shared object);
@@ -144,6 +235,93 @@ public:
 
 private:
     std::shared_ptr<Nullable<T>> p_;
+};
+
+// ---- Object (Coil's java.lang.Object) ---------------------------------------
+// A value of type Object holds any Coil value (a builtin, a library object or
+// a project object) with its type: Any owns a copy, ObjView borrows one (for
+// equals(Object) arguments, where the identity of the original matters).
+
+struct AnyOps {
+    const std::type_info &(*type)(const void *);
+    const char *(*name)(const void *); // the class name, for messages
+    void *(*clone)(const void *);
+    void (*destroy)(void *);
+    String (*str)(const void *);
+    Int (*hash)(const void *);
+    bool (*equals)(const void *, const ObjView &);
+    const void *(*object)(const void *); // address for identity; null for builtins
+    const Poly *(*poly)(const void *);   // hierarchy objects; null otherwise
+};
+
+struct ObjView {
+    const void *p = nullptr;
+    const AnyOps *ops = nullptr;
+
+    bool is_null() const { return p == nullptr; }
+    // The held value as a T (exactly T, or a subclass of a hierarchy type T).
+    template <class T>
+    const T *as() const;
+    // Objects: their identity; builtins: none.
+    const void *object() const { return p ? ops->object(p) : nullptr; }
+};
+
+class Any {
+public:
+    Any() = default; // empty: only inside a null Nullable<Any>
+    Any(const Any &o) : p_(o.p_ ? o.ops_->clone(o.p_) : nullptr), ops_(o.ops_) {}
+    Any(Any &&o) noexcept : p_(o.p_), ops_(o.ops_) { o.p_ = nullptr; }
+    Any &operator=(const Any &o) {
+        if (this != &o) {
+            void *n = o.p_ ? o.ops_->clone(o.p_) : nullptr;
+            if (p_) ops_->destroy(p_);
+            p_ = n;
+            ops_ = o.ops_;
+        }
+        return *this;
+    }
+    Any &operator=(Any &&o) noexcept {
+        if (this != &o) {
+            if (p_) ops_->destroy(p_);
+            p_ = o.p_;
+            ops_ = o.ops_;
+            o.p_ = nullptr;
+        }
+        return *this;
+    }
+    ~Any() {
+        if (p_) ops_->destroy(p_);
+    }
+    // Copies a non-null viewed value.
+    explicit Any(const ObjView &v) : p_(v.ops->clone(v.p)), ops_(v.ops) {}
+    // Any Coil value converts to Object (declared below rt::view).
+    template <class U, class = std::enable_if_t<!std::is_same_v<std::decay_t<U>, Any> &&
+                                                !std::is_same_v<std::decay_t<U>, ObjView> &&
+                                                !std::is_same_v<std::decay_t<U>, NullT>>>
+    Any(const U &v);
+
+    ObjView view() const { return {p_, ops_}; }
+    const char *class_name() const { return ops_->name(p_); }
+
+    String coil_str() const { return ops_->str(p_); }
+    Int coil_hash() const { return ops_->hash(p_); }
+    bool coil_equals(const ObjView &o) const { return ops_->equals(p_, o); }
+    bool coil_eq(const Any &o) const { return coil_equals(o.view()); }
+    // == on Object: the same object; for builtins (and Strings), equal values.
+    bool coil_same(const Any &o) const {
+        const void *a = ops_->object(p_), *b = o.ops_->object(o.p_);
+        if (a || b) return a == b;
+        return coil_equals(o.view());
+    }
+
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    template <class U>
+    Nullable<Boolean> equals(const U &o);
+
+private:
+    void *p_ = nullptr;
+    const AnyOps *ops_ = nullptr;
 };
 
 namespace rt {
@@ -233,10 +411,11 @@ inline String str(Char c) {
 inline String str(NullT) { return "null"; }
 
 // Objects print through their toString() (generated as coil_str()).
-template <class T, std::enable_if_t<std::is_base_of_v<Object, T>, int> = 0>
+template <class T, std::enable_if_t<std::is_base_of_v<Object, T> || std::is_base_of_v<Poly, T>, int> = 0>
 inline String str(const T &o) {
     return const_cast<T &>(o).coil_str();
 }
+inline String str(const Any &o) { return o.coil_str(); }
 
 // Integer.toHexString for the default toString().
 inline String hex(Int v) {
@@ -258,6 +437,12 @@ inline String concat(const A &a, const B &b) {
 }
 
 // ---- Equality (== and != never throw) -------------------------------------
+
+// A borrowed view of any Coil value as an Object (<coil/lang/any.hpp>).
+template <class U>
+ObjView view(const U &v);
+// == between Objects: the same object; for builtins and Strings, equal values.
+inline bool same_view(const ObjView &a, const ObjView &b);
 
 template <class T> inline bool is_null(const T &) { return false; }
 template <class T> inline bool is_null(const Nullable<T> &n) { return n.is_null(); }
@@ -281,10 +466,13 @@ inline bool eq(const A &a, const B &b) {
     } else {
         if (is_null(a) || is_null(b)) return is_null(a) && is_null(b);
         using V = std::decay_t<decltype(value(a))>;
+        using W = std::decay_t<decltype(value(b))>;
         if constexpr (is_handle<V>::value) {
             return value(a).coil_eq(value(b)); // Class, ApplicationContext: what they denote
-        } else if constexpr (std::is_base_of_v<Object, V>) {
-            return value(a).identity() == value(b).identity(); // objects: identity
+        } else if constexpr (std::is_same_v<V, Any> || std::is_same_v<W, Any>) {
+            return same_view(view(value(a)), view(value(b)));
+        } else if constexpr (std::is_base_of_v<Object, V> || std::is_base_of_v<Poly, V>) {
+            return identity_of(value(a)) == identity_of(value(b)); // objects: identity
         } else {
             return value(a) == value(b);
         }
@@ -297,7 +485,7 @@ inline bool same(const A &a, const B &b) {
     if constexpr (std::is_same_v<B, NullT>) {
         return false;
     } else {
-        return !is_null(b) && value(a).identity() == value(b).identity();
+        return !is_null(b) && identity_of(value(a)) == identity_of(value(b));
     }
 }
 
@@ -495,7 +683,9 @@ int run_main(F &&body) {
 } // namespace rt
 } // namespace coil
 
+#include <coil/util/function.hpp>
 #include <coil/util/collections.hpp>
+#include <coil/lang/any.hpp>
 #include <coil/lang/builtins.hpp>
 #include <coil/util/helpers.hpp>
 #include <coil/util/time.hpp>

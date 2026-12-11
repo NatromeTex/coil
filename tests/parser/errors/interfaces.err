@@ -1,0 +1,13 @@
+tests/parser/errors/interfaces.cl:1:13: error: an interface cannot implement; use 'extends' for its superinterfaces
+    1 | interface A implements B {
+      |             ^~~~~~~~~~
+tests/parser/errors/interfaces.cl:6:5: error: nested classes are not supported
+    6 |     class Inner {}
+      |     ^~~~~
+tests/parser/errors/interfaces.cl:8:13: error: a field cannot have type parameters
+    8 |     <T> Int field;
+      |             ^~~~~
+tests/parser/errors/interfaces.cl:12:12: error: expected '{' or ';' after the method header, found '}'
+   12 |     Int g()
+      |            ^
+coil: 4 errors

@@ -15,12 +15,15 @@ namespace coil_user::modules {
 class App : public ::coil::Object {
 public:
     static inline const ::coil::Logger log{"modules.App"};
+    static constexpr const char *coil_qualified = "modules.App";
+    static constexpr const char *coil_simple = "App";
     static App coil_new1();
     void coil_init1();
     void coil_fields();
     ::coil::String coil_str();
-    bool coil_eq(const App &o);
     ::coil::Int coil_hash();
+    bool coil_eq(const App &o);
+    bool coil_equals(const ::coil::ObjView &o);
     void main();
     ::coil::Nullable<::coil::String> toString();
     ::coil::Nullable<::coil::Int> hashCode();
@@ -30,13 +33,16 @@ public:
 namespace coil_user::modules::constants {
 class Greetings : public ::coil::Object {
 public:
+    static constexpr const char *coil_qualified = "modules.constants.Greetings";
+    static constexpr const char *coil_simple = "Greetings";
     static const ::coil::Nullable<::coil::String> WELCOME;
     static Greetings coil_new1();
     void coil_init1();
     void coil_fields();
     ::coil::String coil_str();
-    bool coil_eq(const Greetings &o);
     ::coil::Int coil_hash();
+    bool coil_eq(const Greetings &o);
+    bool coil_equals(const ::coil::ObjView &o);
     ::coil::Nullable<::coil::String> toString();
     ::coil::Nullable<::coil::Int> hashCode();
 };
@@ -45,12 +51,15 @@ public:
 namespace coil_user::modules::math {
 class Calculator : public ::coil::Object {
 public:
+    static constexpr const char *coil_qualified = "modules.math.Calculator";
+    static constexpr const char *coil_simple = "Calculator";
     static Calculator coil_new1();
     void coil_init1();
     void coil_fields();
     ::coil::String coil_str();
-    bool coil_eq(const Calculator &o);
     ::coil::Int coil_hash();
+    bool coil_eq(const Calculator &o);
+    bool coil_equals(const ::coil::ObjView &o);
     static ::coil::Nullable<::coil::Int> square([[maybe_unused]] ::coil::Nullable<::coil::Int> x);
     ::coil::Nullable<::coil::String> toString();
     ::coil::Nullable<::coil::Int> hashCode();
@@ -69,12 +78,16 @@ void App::coil_fields() {
     return ::coil::rt::str(this->toString());
 }
 
-bool App::coil_eq(const App &o) {
-    return ::coil::rt::same(*this, o);
-}
-
 ::coil::Int App::coil_hash() {
     return (this->hashCode()).get("hashCode()");
+}
+
+bool App::coil_equals([[maybe_unused]] const ::coil::ObjView &o) {
+    return o.object() == static_cast<const void *>(static_cast<const ::coil::Object *>(this));
+}
+
+bool App::coil_eq(const App &o) {
+    return this->coil_equals(::coil::rt::view(o));
 }
 
 App App::coil_new1() {
@@ -116,12 +129,16 @@ void Greetings::coil_fields() {
     return ::coil::rt::str(this->toString());
 }
 
-bool Greetings::coil_eq(const Greetings &o) {
-    return ::coil::rt::same(*this, o);
-}
-
 ::coil::Int Greetings::coil_hash() {
     return (this->hashCode()).get("hashCode()");
+}
+
+bool Greetings::coil_equals([[maybe_unused]] const ::coil::ObjView &o) {
+    return o.object() == static_cast<const void *>(static_cast<const ::coil::Object *>(this));
+}
+
+bool Greetings::coil_eq(const Greetings &o) {
+    return this->coil_equals(::coil::rt::view(o));
 }
 
 Greetings Greetings::coil_new1() {
@@ -156,12 +173,16 @@ void Calculator::coil_fields() {
     return ::coil::rt::str(this->toString());
 }
 
-bool Calculator::coil_eq(const Calculator &o) {
-    return ::coil::rt::same(*this, o);
-}
-
 ::coil::Int Calculator::coil_hash() {
     return (this->hashCode()).get("hashCode()");
+}
+
+bool Calculator::coil_equals([[maybe_unused]] const ::coil::ObjView &o) {
+    return o.object() == static_cast<const void *>(static_cast<const ::coil::Object *>(this));
+}
+
+bool Calculator::coil_eq(const Calculator &o) {
+    return this->coil_equals(::coil::rt::view(o));
 }
 
 Calculator Calculator::coil_new1() {

@@ -72,10 +72,11 @@ inline std::int32_t jhash(const String &s) {
     return static_cast<std::int32_t>(h);
 }
 
-template <class T, std::enable_if_t<std::is_base_of_v<Object, T>, int> = 0>
+template <class T, std::enable_if_t<std::is_base_of_v<Object, T> || std::is_base_of_v<Poly, T>, int> = 0>
 inline std::int32_t jhash(const T &o) {
     return static_cast<std::int32_t>(const_cast<T &>(o).coil_hash());
 }
+inline std::int32_t jhash(const Any &a);
 
 template <class T>
 inline std::int32_t jhash(const Nullable<T> &n) {
@@ -89,10 +90,17 @@ inline bool jeq(Boolean a, Boolean b) { return a == b; }
 inline bool jeq(Char a, Char b) { return a == b; }
 inline bool jeq(const String &a, const String &b) { return a == b; }
 
-template <class T, std::enable_if_t<std::is_base_of_v<Object, T>, int> = 0>
+// equals(): a hierarchy object's equals(Object) is virtual; other classes
+// have coil_eq for their own type.
+template <class T, std::enable_if_t<std::is_base_of_v<Object, T> || std::is_base_of_v<Poly, T>, int> = 0>
 inline bool jeq(const T &a, const T &b) {
-    return const_cast<T &>(a).coil_eq(b);
+    if constexpr (std::is_base_of_v<Poly, T>) {
+        return const_cast<T &>(a).coil_equals(view(b));
+    } else {
+        return const_cast<T &>(a).coil_eq(b);
+    }
 }
+inline bool jeq(const Any &a, const Any &b);
 
 template <class T>
 inline bool jeq(const Nullable<T> &a, const Nullable<T> &b) {
@@ -119,6 +127,33 @@ inline int jcmp(const T &a, const T &b) {
     Int c = a.coil_cmp(b);
     return c < 0 ? -1 : c > 0 ? 1 : 0;
 }
+
+// Project classes implementing Comparable<T>: their compareTo.
+template <class T, std::enable_if_t<std::is_base_of_v<lang::Comparable<T>, T>, int> = 0>
+inline int jcmp(const T &a, const T &b) {
+    return compare_to(const_cast<T &>(a), b);
+}
+
+// x.compareTo(y) where x's type is a type parameter bounded by Comparable:
+// the builtins compare naturally, classes call their compareTo.
+template <class T>
+inline Nullable<Int> comparable_compare(const T &a, const Nullable<T> &b) {
+    if constexpr (std::is_base_of_v<Poly, T>) {
+        return const_cast<T &>(a).compareTo(b);
+    } else {
+        return static_cast<Int>(jcmp(a, b.get("compareTo() argument")));
+    }
+}
+
+template <class U>
+const char *class_name_of(); // <coil/lang/any.hpp>
+
+// Does T have a natural order (a jcmp)?
+template <class T, class = void>
+struct has_natural_order : std::false_type {};
+template <class T>
+struct has_natural_order<T, std::void_t<decltype(jcmp(std::declval<const T &>(), std::declval<const T &>()))>>
+    : std::true_type {};
 
 [[noreturn]] inline void index_error(Int index, std::size_t length) {
     throw Panic("IndexOutOfBoundsException: Index " + str(index) + " out of bounds for length " +
@@ -177,6 +212,15 @@ public:
     Nullable<String> toString() { return coil_str(); }
     Nullable<Int> hashCode() { return coil_hash(); }
     Nullable<Boolean> equals(const Nullable<Iterable> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+    // forEach(action): each element in order; ConcurrentModificationException
+    // if the action changes the collection structurally (ArrayList's rule).
+    void forEach(const Nullable<function::Consumer<T>> &action) {
+        auto &f = const_cast<function::Consumer<T> &>(action.get("action"));
+        std::uint64_t mods = mods_;
+        for (std::size_t i = 0; i < items_.size() && mods_ == mods; i++) f.accept(items_[i]);
+        if (mods_ != mods) throw Panic("ConcurrentModificationException");
+    }
 
 protected:
     std::vector<Elem> items_;
@@ -301,6 +345,50 @@ public:
         return l;
     }
 
+    // removeIf(filter): tests every element first, then removes the matches.
+    Nullable<Boolean> removeIf(const Nullable<function::Predicate<T>> &filter) {
+        auto &f = const_cast<function::Predicate<T> &>(filter.get("filter"));
+        std::uint64_t mods = this->mods_;
+        std::vector<bool> drop(this->items_.size());
+        bool any = false;
+        for (std::size_t i = 0; i < drop.size(); i++) {
+            drop[i] = f.test(this->items_[i]).get("test()");
+            if (this->mods_ != mods) throw Panic("ConcurrentModificationException");
+            any = any || drop[i];
+        }
+        if (!any) return false;
+        std::vector<Elem> kept;
+        for (std::size_t i = 0; i < drop.size(); i++) {
+            if (!drop[i]) kept.push_back(std::move(this->items_[i]));
+        }
+        this->items_ = std::move(kept);
+        this->mods_++;
+        return true;
+    }
+
+    // sort(c): stable, by the comparator; a null comparator means natural order.
+    void sort(const Nullable<Comparator<T>> &c) {
+        if (c.is_null()) {
+            if constexpr (rt::has_natural_order<T>::value) {
+                sort();
+                return;
+            } else {
+                // Java: the elements are cast to Comparable.
+                if (this->items_.size() < 2) return;
+                throw Panic(String("ClassCastException: class ") + rt::class_name_of<T>() +
+                            " cannot be cast to class Comparable");
+            }
+        }
+        auto &cmp = const_cast<Comparator<T> &>(c.unchecked());
+        std::uint64_t mods = this->mods_;
+        std::vector<Elem> copy = this->items_;
+        std::stable_sort(copy.begin(), copy.end(),
+                         [&](const Elem &a, const Elem &b) { return rt::compare_with(cmp, a, b) < 0; });
+        if (this->mods_ != mods) throw Panic("ConcurrentModificationException");
+        this->items_ = std::move(copy);
+        this->mods_++;
+    }
+
     // Natural order; stable. A null element throws NullPointerException.
     void sort() {
         std::stable_sort(this->items_.begin(), this->items_.end(), [](const Elem &a, const Elem &b) {
@@ -347,6 +435,24 @@ public:
     }
 
     Nullable<Boolean> contains(const Elem &x) { return find(x) >= 0; }
+
+    Nullable<Boolean> removeIf(const Nullable<function::Predicate<T>> &filter) {
+        auto &f = const_cast<function::Predicate<T> &>(filter.get("filter"));
+        std::uint64_t mods = this->mods_;
+        std::vector<Elem> kept;
+        bool any = false;
+        for (std::size_t i = 0; i < this->items_.size(); i++) {
+            bool d = f.test(this->items_[i]).get("test()");
+            if (this->mods_ != mods) throw Panic("ConcurrentModificationException");
+            if (d) any = true;
+            else kept.push_back(this->items_[i]);
+        }
+        if (!any) return false;
+        this->items_ = std::move(kept);
+        reindex();
+        this->mods_++;
+        return true;
+    }
 
     void clear() {
         this->items_.clear();
@@ -520,6 +626,16 @@ public:
         Set<Entry> s;
         for (const auto &e : entries_) s.insert(e);
         return s;
+    }
+
+    // forEach((k, v) -> ...): each entry in order (HashMap's rule for changes).
+    void forEach(const Nullable<function::BiConsumer<K, V>> &action) {
+        auto &f = const_cast<function::BiConsumer<K, V> &>(action.get("action"));
+        std::uint64_t mods = mods_;
+        for (std::size_t i = 0; i < entries_.size() && mods_ == mods; i++) {
+            f.accept(entries_[i].coil_key(), entries_[i].coil_value());
+        }
+        if (mods_ != mods) throw Panic("ConcurrentModificationException");
     }
 
     void clear() {

@@ -1,0 +1,82 @@
+tests/sema/errors/hierarchy/src/h/Main.cl:29:21: error: cannot extend final class 'h.Sealed'
+   29 | class Child extends Sealed {}
+      |                     ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:33:24: error: 'h.NotAnInterface' is not an interface; a class implements interfaces
+   33 | class Wrong implements NotAnInterface {}
+      |                        ^~~~~~~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:35:22: error: cannot extend interface 'h.Shape'; use 'implements'
+   35 | class Wrong2 extends Shape {}
+      |                      ^~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:39:7: error: cyclic inheritance involving 'h.CycleB'
+   39 | class CycleB extends CycleA {}
+      |       ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:8:12: error: interface method 'broken()' has a body; declare it 'default' (or static)
+    8 |     Double broken() {
+      |            ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:85:19: error: class 'h.Plain' must be declared abstract to have abstract method 'nope()'
+   85 |     abstract void nope();
+      |                   ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:87:10: error: method 'noBody()' needs a body, or declare it abstract
+   87 |     void noBody();
+      |          ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:25:7: error: 'h.Both' inherits unrelated defaults for 'hi()' from 'h.Left' and 'h.Right'; override it
+   25 | class Both implements Left, Right {}
+      |       ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:57:7: error: class 'h.Dog' must be declared abstract or implement 'sound()' of 'h.Animal'
+   57 | class Dog extends Animal {}
+      |       ^~~
+tests/sema/errors/hierarchy/src/h/Main.cl:64:12: error: 'kind()' cannot override final method of 'h.Animal'
+   64 |     String kind() {
+      |            ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:68:12: error: 'name()' cannot reduce the access of the method it overrides in 'h.Animal' (it is public)
+   68 |     String name() {
+      |            ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:72:12: error: 'legs()' overrides a method of 'h.Animal' with incompatible return type: 'String' is not a 'Int'
+   72 |     String legs() {
+      |            ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:77:10: error: method 'purr()' does not override or implement a method from a supertype
+   77 |     void purr() {}
+      |          ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:94:7: error: 'h.NeedsArgs' has no no-argument constructor; declare a constructor that must call super(...) first
+   94 | class Sub extends NeedsArgs {}
+      |       ^~~
+tests/sema/errors/hierarchy/src/h/Main.cl:99:9: error: call to 'super(...)' must be the first statement in a constructor
+   99 |         super(y);
+      |         ^~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:105:18: error: 'secret' has protected access in 'h.other.Vault'
+  105 |         return v.secret + v.peek();
+      |                  ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:105:29: error: 'peek' has protected access in 'h.other.Vault'
+  105 |         return v.secret + v.peek();
+      |                             ^~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:117:24: error: 'h.Animal' is abstract; cannot be instantiated
+  117 |         Animal a = new Animal();
+      |                        ^~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:118:23: error: 'h.Shape' is an interface; cannot be instantiated
+  118 |         Shape s = new Shape();
+      |                       ^~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:121:22: error: cannot find symbol 'c'
+  121 |         String bad = c.sound();
+      |                      ^
+tests/sema/errors/hierarchy/src/h/Main.cl:123:22: error: incompatible types: 'Int' cannot be a 'String'
+  123 |         Boolean b2 = n instanceof String;
+      |                      ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:124:20: error: incompatible types: cannot cast 'Int' to 'String'
+  124 |         String t = (String) n;
+      |                    ^~~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:125:19: error: incompatible types: cannot cast 'String' to 'h.Cat'
+  125 |         Cat cat = (Cat) "x";
+      |                   ^~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:126:25: error: incompatible types: cannot cast 'h.Sealed' to 'h.Shape'
+  126 |         Shape fromCat = (Shape) new Sealed();
+      |                         ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:127:17: error: incompatible types: cannot cast 'String' to 'Int'
+  127 |         Int i = (Int) "7";
+      |                 ^~~~~~~~~
+tests/sema/errors/hierarchy/src/h/Main.cl:133:30: error: variable 'dup' is already defined in this method
+  133 |         if (o instanceof Cat dup) {}
+      |                              ^~~
+tests/sema/errors/hierarchy/src/h/Main.cl:134:15: error: 'Object' has no method 'legs'
+  134 |         super.legs();
+      |               ^~~~
+coil: 27 errors

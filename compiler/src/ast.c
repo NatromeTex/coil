@@ -44,7 +44,8 @@ static void print_modifiers(Dumper *d, unsigned mods) {
         const char *name;
     } names[] = {
         {MOD_PUBLIC, "public"},       {MOD_PRIVATE, "private"}, {MOD_PROTECTED, "protected"},
-        {MOD_STATIC, "static"},       {MOD_FINAL, "final"},
+        {MOD_STATIC, "static"},       {MOD_FINAL, "final"},     {MOD_ABSTRACT, "abstract"},
+        {MOD_DEFAULT, "default"},
     };
     if (!mods) return;
     fputs(" [", d->out);
@@ -95,6 +96,36 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
     case EXPR_UNARY: fprintf(out, "Unary %s", token_kind_desc(e->as.unary.op)); break;
     case EXPR_BINARY: fprintf(out, "Binary %s", token_kind_desc(e->as.binary.op)); break;
     case EXPR_ASSIGN: fputs("Assign", out); break;
+    case EXPR_SUPER: fputs("Super", out); break;
+    case EXPR_INSTANCEOF:
+        fputs("InstanceOf ", out);
+        print_type(d, e->as.instanceof_.type);
+        if (e->as.instanceof_.binding.len) fprintf(out, " " SV_FMT, SV_ARG(e->as.instanceof_.binding));
+        break;
+    case EXPR_CAST:
+        fputs("Cast ", out);
+        print_type(d, e->as.cast.type);
+        break;
+    case EXPR_LAMBDA:
+        fputs("Lambda (", out);
+        for (size_t i = 0; i < e->as.lambda.param_count; i++) {
+            const LambdaParam *lp = &e->as.lambda.params[i];
+            if (i) fputs(", ", out);
+            if (lp->type) {
+                print_type(d, lp->type);
+                fputc(' ', out);
+            }
+            fprintf(out, SV_FMT, SV_ARG(lp->name));
+        }
+        fputc(')', out);
+        break;
+    case EXPR_METHOD_REF:
+        if (e->as.mref.name.len) {
+            fprintf(out, "MethodRef " SV_FMT, SV_ARG(e->as.mref.name));
+        } else {
+            fputs("MethodRef new", out);
+        }
+        break;
     }
     end_line(d, e->span);
 
@@ -119,6 +150,13 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         dump_expr(d, e->as.assign.target, depth + 1);
         dump_expr(d, e->as.assign.value, depth + 1);
         break;
+    case EXPR_INSTANCEOF: dump_expr(d, e->as.instanceof_.object, depth + 1); break;
+    case EXPR_CAST: dump_expr(d, e->as.cast.operand, depth + 1); break;
+    case EXPR_LAMBDA:
+        if (e->as.lambda.expr) dump_expr(d, e->as.lambda.expr, depth + 1);
+        if (e->as.lambda.block) dump_stmt(d, e->as.lambda.block, depth + 1);
+        break;
+    case EXPR_METHOD_REF: dump_expr(d, e->as.mref.object, depth + 1); break;
     default: break;
     }
 }
@@ -209,6 +247,19 @@ static void dump_annotations(Dumper *d, const Annotation *a, size_t count, int d
     }
 }
 
+static void dump_type_params(Dumper *d, const TypeParam *tp, size_t n) {
+    if (!n) return;
+    fputs(" <", d->out);
+    for (size_t i = 0; i < n; i++) {
+        fprintf(d->out, "%s" SV_FMT, i ? ", " : "", SV_ARG(tp[i].name));
+        for (size_t k = 0; k < tp[i].bound_count; k++) {
+            fputs(k ? " & " : " extends ", d->out);
+            print_type(d, tp[i].bounds[k]);
+        }
+    }
+    fputc('>', d->out);
+}
+
 static void dump_member(Dumper *d, const Member *m, int depth) {
     indent(d, depth);
     if (m->kind == MEMBER_CONSTRUCTOR) {
@@ -218,7 +269,9 @@ static void dump_member(Dumper *d, const Member *m, int depth) {
                 SV_ARG(m->name));
         print_type(d, m->type);
     }
+    dump_type_params(d, m->tparams, m->tparam_count);
     print_modifiers(d, m->modifiers);
+    if (m->kind != MEMBER_FIELD && !m->body) fputs(" (no body)", d->out);
     end_line(d, m->span);
     dump_annotations(d, m->annotations, m->annotation_count, depth + 1);
     if (m->kind == MEMBER_FIELD) {
@@ -256,7 +309,16 @@ void ast_dump(FILE *out, const CompilationUnit *unit) {
     for (size_t i = 0; i < unit->class_count; i++) {
         const ClassDecl *c = &unit->classes[i];
         indent(&d, 1);
-        fprintf(out, "Class " SV_FMT, SV_ARG(c->name));
+        fprintf(out, "%s " SV_FMT, c->kind == CLASS_INTERFACE ? "Interface" : "Class", SV_ARG(c->name));
+        dump_type_params(&d, c->tparams, c->tparam_count);
+        if (c->extends) {
+            fputs(" extends ", out);
+            print_type(&d, c->extends);
+        }
+        for (size_t k = 0; k < c->implement_count; k++) {
+            fputs(k ? ", " : c->kind == CLASS_INTERFACE ? " extends " : " implements ", out);
+            print_type(&d, c->implements[k]);
+        }
         print_modifiers(&d, c->modifiers);
         end_line(&d, c->span);
         dump_annotations(&d, c->annotations, c->annotation_count, 2);

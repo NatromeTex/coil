@@ -43,7 +43,7 @@ wsl ./bin/coil lex examples/00_hello/src/hello/Hello.cl
 wsl ./bin/coil parse examples/00_hello/src/hello/Hello.cl
 ```
 
-Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime), `docs/phase-3.md` (objects, generics, `coil.util`) `docs/phase-4.md` (`coil.boot`: applications, lifecycle, configuration), `docs/phase-5.md` (components, DI, `coil.web`) and `docs/phase-7.md` (`coil.data`: database drivers, JDBC, repositories). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
+Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime), `docs/phase-3.md` (objects, generics, `coil.util`) `docs/phase-4.md` (`coil.boot`: applications, lifecycle, configuration), `docs/phase-5.md` (components, DI, `coil.web`), `docs/phase-6.md` (interfaces, inheritance, `Object`, generics, lambdas) and `docs/phase-7.md` (`coil.data`: database drivers, JDBC, repositories). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
 and each phase targets the next rung.
 
 ## Documentation

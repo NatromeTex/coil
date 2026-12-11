@@ -33,6 +33,8 @@ typedef Vec(Param) ParamVec;
 typedef Vec(Member) MemberVec;
 typedef Vec(ClassDecl) ClassVec;
 typedef Vec(Import) ImportVec;
+typedef Vec(TypeParam) TypeParamVec;
+typedef Vec(LambdaParam) LambdaParamVec;
 
 /* Moves a heap Vec into the arena. */
 #define FINISH_LIST(p, vec, items_out, count_out)                                          \
@@ -166,7 +168,7 @@ typedef enum { SYNC_STMT, SYNC_MEMBER, SYNC_TOP } SyncLevel;
 
 static bool is_modifier(TokenKind k) {
     return k == TOK_KW_PUBLIC || k == TOK_KW_PRIVATE || k == TOK_KW_PROTECTED ||
-           k == TOK_KW_STATIC || k == TOK_KW_FINAL;
+           k == TOK_KW_STATIC || k == TOK_KW_FINAL || k == TOK_KW_ABSTRACT || k == TOK_KW_DEFAULT;
 }
 
 static bool starts_construct(TokenKind k, SyncLevel level) {
@@ -174,9 +176,9 @@ static bool starts_construct(TokenKind k, SyncLevel level) {
     case SYNC_STMT:
         return k == TOK_KW_IF || k == TOK_KW_WHILE || k == TOK_KW_FOR || k == TOK_KW_RETURN;
     case SYNC_MEMBER:
-        return k == TOK_AT || is_modifier(k) || k == TOK_KW_VOID || k == TOK_KW_CLASS;
+        return k == TOK_AT || is_modifier(k) || k == TOK_KW_VOID || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE;
     case SYNC_TOP:
-        return k == TOK_AT || is_modifier(k) || k == TOK_KW_CLASS || k == TOK_KW_IMPORT ||
+        return k == TOK_AT || is_modifier(k) || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE || k == TOK_KW_IMPORT ||
                k == TOK_KW_ENTRY || k == TOK_KW_MODULE;
     }
     return false;
@@ -270,6 +272,32 @@ static TypeRef *parse_type(Parser *p) {
     return t;
 }
 
+/* <T, U extends A & B>: at '<'. */
+static void parse_type_params(Parser *p, TypeParam **out, size_t *count) {
+    advance(p); /* '<' */
+    TypeParamVec list = {0};
+    do {
+        size_t start = p->pos;
+        TypeParam tp = {0};
+        if (!at(p, TOK_IDENT)) {
+            error_expected(p, "type parameter name");
+            break;
+        }
+        tp.name = tok_text(p, advance(p));
+        if (match(p, TOK_KW_EXTENDS)) {
+            TypeVec bounds = {0};
+            do {
+                vec_push(&bounds, parse_type(p));
+            } while (match(p, TOK_AMP));
+            FINISH_LIST(p, bounds, tp.bounds, tp.bound_count);
+        }
+        tp.span = span_from(p, start);
+        vec_push(&list, tp);
+    } while (match(p, TOK_COMMA));
+    expect(p, TOK_GT, "to close type parameter list");
+    FINISH_LIST(p, list, *out, *count);
+}
+
 /* Token-level lookahead: does `Type name` start at token i? Pure; no reports. */
 static bool skip_type(const Parser *p, size_t *i, int depth) {
     if (depth > 64 || p->toks[*i].kind != TOK_IDENT) return false;
@@ -300,9 +328,47 @@ static bool looks_like_foreach(const Parser *p) {
     return skip_type(p, &i, 0) && p->toks[i].kind == TOK_IDENT && p->toks[i + 1].kind == TOK_COLON;
 }
 
+/* At '(': does a parenthesized lambda parameter list `(...) ->` start here? */
+static bool looks_like_lambda(const Parser *p) {
+    size_t depth = 0;
+    for (size_t i = p->pos; i < p->count; i++) {
+        TokenKind k = p->toks[i].kind;
+        if (k == TOK_LPAREN) depth++;
+        else if (k == TOK_RPAREN && --depth == 0) return p->toks[i + 1 < p->count ? i + 1 : i].kind == TOK_ARROW;
+        else if (k == TOK_EOF || k == TOK_SEMI || k == TOK_LBRACE || k == TOK_RBRACE) return false;
+    }
+    return false;
+}
+
+static bool is_builtin_name(const Parser *p, const Token *t) {
+    static const char *const names[] = {"Int", "Float", "Double", "Boolean", "Char", "String"};
+    StrView v = tok_text(p, t);
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+        if (sv_eq_cstr(v, names[i])) return true;
+    }
+    return false;
+}
+
+/* At '(': is this a cast `(Type) operand`? As in Java, a cast to a class type
+ * must be followed by something that cannot continue a binary expression
+ * (so `(a) - b` subtracts); a cast to a builtin type may also take '-'. */
+static bool looks_like_cast(const Parser *p) {
+    size_t i = p->pos + 1;
+    if (!skip_type(p, &i, 0) || p->toks[i].kind != TOK_RPAREN) return false;
+    switch (p->toks[i + 1].kind) {
+    case TOK_IDENT: case TOK_INT: case TOK_FLOAT: case TOK_STRING: case TOK_CHAR: case TOK_KW_TRUE:
+    case TOK_KW_FALSE: case TOK_KW_NULL: case TOK_KW_THIS: case TOK_KW_NEW: case TOK_KW_SUPER: case TOK_LPAREN:
+    case TOK_BANG:
+        return true;
+    case TOK_MINUS: return i == p->pos + 2 && is_builtin_name(p, &p->toks[p->pos + 1]);
+    default: return false;
+    }
+}
+
 /* ---- Expressions ---------------------------------------------------------- */
 
 static Expr *parse_expr(Parser *p);
+static Stmt *parse_block(Parser *p, const char *open_context);
 
 static Expr *new_expr(Parser *p, ExprKind kind) {
     Expr *e = NEW_NODE(p, Expr);
@@ -329,10 +395,61 @@ static void parse_args(Parser *p, ExprList *out) {
     FINISH_LIST(p, args, out->items, out->count);
 }
 
+/* After the parameters, at '->'. */
+static Expr *finish_lambda(Parser *p, size_t start, LambdaParamVec *params) {
+    Expr *e = new_expr(p, EXPR_LAMBDA);
+    FINISH_LIST(p, *params, e->as.lambda.params, e->as.lambda.param_count);
+    expect(p, TOK_ARROW, "after lambda parameters");
+    if (at(p, TOK_LBRACE)) {
+        e->as.lambda.block = parse_block(p, "to begin lambda body");
+    } else {
+        e->as.lambda.expr = parse_expr(p);
+    }
+    e->span = span_from(p, start);
+    return e;
+}
+
+/* (a, b) -> ..., (Int a, Int b) -> ..., () -> ... */
+static Expr *parse_paren_lambda(Parser *p) {
+    size_t start = p->pos;
+    advance(p); /* '(' */
+    LambdaParamVec params = {0};
+    if (!at(p, TOK_RPAREN)) {
+        do {
+            size_t ps = p->pos;
+            LambdaParam lp = {0};
+            match(p, TOK_KW_FINAL);
+            if (at(p, TOK_IDENT) && (kind_at(p, 1) == TOK_COMMA || kind_at(p, 1) == TOK_RPAREN)) {
+                lp.name = tok_text(p, advance(p));
+            } else {
+                lp.type = parse_type(p);
+                if (at(p, TOK_IDENT)) {
+                    lp.name = tok_text(p, advance(p));
+                } else {
+                    error_expected(p, "lambda parameter name");
+                }
+            }
+            lp.span = span_from(p, ps);
+            vec_push(&params, lp);
+        } while (match(p, TOK_COMMA));
+    }
+    expect(p, TOK_RPAREN, "to close lambda parameters");
+    return finish_lambda(p, start, &params);
+}
+
 static Expr *parse_primary(Parser *p) {
     size_t start = p->pos;
     const Token *t = peek(p);
     Expr *e;
+    if (t->kind == TOK_IDENT && kind_at(p, 1) == TOK_ARROW) {
+        LambdaParamVec params = {0};
+        LambdaParam lp = {0};
+        lp.name = tok_text(p, advance(p));
+        lp.span = tok_span(t);
+        vec_push(&params, lp);
+        return finish_lambda(p, start, &params);
+    }
+    if (t->kind == TOK_LPAREN && looks_like_lambda(p)) return parse_paren_lambda(p);
     switch (t->kind) {
     case TOK_INT:
     case TOK_FLOAT:
@@ -358,6 +475,13 @@ static Expr *parse_primary(Parser *p) {
     case TOK_KW_THIS:
         advance(p);
         e = new_expr(p, EXPR_THIS);
+        break;
+    case TOK_KW_SUPER:
+        advance(p);
+        e = new_expr(p, EXPR_SUPER);
+        if (!at(p, TOK_DOT) && !at(p, TOK_LPAREN) && !at(p, TOK_COLONCOLON)) {
+            error_expected(p, "'.', '(' or '::' after 'super'");
+        }
         break;
     case TOK_IDENT:
         advance(p);
@@ -416,6 +540,17 @@ static Expr *parse_postfix(Parser *p) {
             next = new_expr(p, EXPR_CALL);
             next->as.call.callee = e;
             parse_args(p, &next->as.call.args);
+        } else if (match(p, TOK_COLONCOLON)) {
+            next = new_expr(p, EXPR_METHOD_REF);
+            next->as.mref.object = e;
+            if (at(p, TOK_IDENT) || at(p, TOK_KW_NEW)) {
+                const Token *name = advance(p);
+                if (name->kind == TOK_IDENT) next->as.mref.name = tok_text(p, name);
+                next->as.mref.name_span = tok_span(name);
+            } else {
+                error_expected(p, "method name or 'new' after '::'");
+                return e;
+            }
         } else if (match(p, TOK_LBRACKET)) {
             next = new_expr(p, EXPR_INDEX);
             next->as.index.object = e;
@@ -439,6 +574,13 @@ static Expr *parse_unary(Parser *p) {
         e->as.unary.op = op;
         e->as.unary.operand = parse_unary(p);
         e->span = span_from(p, start);
+    } else if (at(p, TOK_LPAREN) && !looks_like_lambda(p) && looks_like_cast(p)) {
+        advance(p); /* '(' */
+        e = new_expr(p, EXPR_CAST);
+        e->as.cast.type = parse_type(p);
+        expect(p, TOK_RPAREN, "to close cast");
+        e->as.cast.operand = parse_unary(p);
+        e->span = span_from(p, start);
     } else {
         e = parse_postfix(p);
     }
@@ -456,7 +598,8 @@ static int binary_prec(TokenKind k) {
     case TOK_LT:
     case TOK_GT:
     case TOK_LE:
-    case TOK_GE: return 4;
+    case TOK_GE:
+    case TOK_KW_INSTANCEOF: return 4;
     case TOK_PLUS:
     case TOK_MINUS: return 5;
     case TOK_STAR:
@@ -473,6 +616,21 @@ static Expr *parse_binary(Parser *p, int min_prec) {
         int prec = binary_prec(peek(p)->kind);
         if (prec == 0 || prec < min_prec) return lhs;
         TokenKind op = advance(p)->kind;
+        if (op == TOK_KW_INSTANCEOF) {
+            /* x instanceof Type, or with a pattern variable: x instanceof Type name */
+            Expr *e = new_expr(p, EXPR_INSTANCEOF);
+            e->as.instanceof_.object = lhs;
+            match(p, TOK_KW_FINAL);
+            e->as.instanceof_.type = parse_type(p);
+            if (at(p, TOK_IDENT)) {
+                const Token *name = advance(p);
+                e->as.instanceof_.binding = tok_text(p, name);
+                e->as.instanceof_.binding_span = tok_span(name);
+            }
+            e->span = span_from(p, start);
+            lhs = e;
+            continue;
+        }
         Expr *rhs = parse_binary(p, prec + 1); /* left-associative */
         Expr *e = new_expr(p, EXPR_BINARY);
         e->as.binary.op = op;
@@ -688,6 +846,8 @@ static unsigned modifier_bit(TokenKind k) {
     case TOK_KW_PROTECTED: return MOD_PROTECTED;
     case TOK_KW_STATIC: return MOD_STATIC;
     case TOK_KW_FINAL: return MOD_FINAL;
+    case TOK_KW_ABSTRACT: return MOD_ABSTRACT;
+    case TOK_KW_DEFAULT: return MOD_DEFAULT;
     default: return 0;
     }
 }
@@ -742,10 +902,12 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
     memset(m, 0, sizeof *m);
     parse_prefix(p, &m->annotations, &m->annotation_count, &m->modifiers);
 
-    if (at(p, TOK_KW_CLASS)) {
-        error_at(p, peek(p)->offset, peek(p)->length, "nested classes are not supported");
+    if (at(p, TOK_KW_CLASS) || at(p, TOK_KW_INTERFACE)) {
+        error_at(p, peek(p)->offset, peek(p)->length, "nested %s are not supported",
+                 at(p, TOK_KW_CLASS) ? "classes" : "interfaces");
         return false;
     }
+    if (at(p, TOK_LT)) parse_type_params(p, &m->tparams, &m->tparam_count);
     bool is_ctor = false;
     if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_LPAREN) {
         const Token *t = peek(p);
@@ -786,8 +948,23 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
                          "only the last parameter can be varargs ('...')");
             }
         }
-        m->body = parse_block(p, "to begin method body");
+        if (!is_ctor && match(p, TOK_SEMI)) {
+            m->body = NULL; /* abstract: sema checks where that is allowed */
+        } else if (!is_ctor && peek(p)->kind != TOK_LBRACE) {
+            /* Where the ';' of an abstract method belongs, after the header. */
+            char found[96];
+            describe(p, peek(p), found, sizeof found);
+            const Token *prev = &p->toks[p->pos - 1];
+            error_at(p, prev->offset + prev->length, 1, "expected '{' or ';' after the method header, found %s",
+                     found);
+            m->body = NULL;
+        } else {
+            m->body = parse_block(p, "to begin method body");
+        }
     } else {
+        if (m->tparam_count) {
+            error_at(p, name->offset, name->length, "a field cannot have type parameters");
+        }
         m->kind = MEMBER_FIELD;
         if (!m->type) {
             error_at(p, name->offset, name->length, "field '%.*s' cannot have type 'void'",
@@ -800,17 +977,46 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
     return true;
 }
 
-/* After the annotations/modifiers prefix, at 'class'. */
+static void parse_type_list(Parser *p, TypeRef ***out, size_t *count) {
+    TypeVec list = {0};
+    do {
+        vec_push(&list, parse_type(p));
+    } while (match(p, TOK_COMMA));
+    FINISH_LIST(p, list, *out, *count);
+}
+
+/* After the annotations/modifiers prefix, at 'class' or 'interface'. */
 static void parse_class(Parser *p, ClassDecl *c, size_t start) {
-    advance(p); /* 'class' */
+    bool iface = advance(p)->kind == TOK_KW_INTERFACE;
+    c->kind = iface ? CLASS_INTERFACE : CLASS_PLAIN;
     if (at(p, TOK_IDENT)) {
         const Token *name = advance(p);
         c->name = tok_text(p, name);
         c->name_span = tok_span(name);
     } else {
-        error_expected(p, "class name");
+        error_expected(p, iface ? "interface name" : "class name");
     }
-    if (!expect(p, TOK_LBRACE, "to begin class body")) {
+    if (at(p, TOK_LT)) parse_type_params(p, &c->tparams, &c->tparam_count);
+    if (match(p, TOK_KW_EXTENDS)) {
+        if (iface) {
+            parse_type_list(p, &c->implements, &c->implement_count); /* interface I extends A, B */
+        } else {
+            c->extends = parse_type(p);
+            if (at(p, TOK_COMMA)) {
+                error_at(p, peek(p)->offset, peek(p)->length,
+                         "a class can extend only one class; use 'implements' for interfaces");
+            }
+        }
+    }
+    if (at(p, TOK_KW_IMPLEMENTS)) {
+        const Token *t = advance(p);
+        if (iface) {
+            error_at(p, t->offset, t->length, "an interface cannot implement; use 'extends' for its superinterfaces");
+        } else {
+            parse_type_list(p, &c->implements, &c->implement_count);
+        }
+    }
+    if (!expect(p, TOK_LBRACE, iface ? "to begin interface body" : "to begin class body")) {
         c->span = span_from(p, start);
         return;
     }
@@ -821,7 +1027,7 @@ static void parse_class(Parser *p, ClassDecl *c, size_t start) {
         if (parse_member(p, &m, c->name)) vec_push(&members, m);
         sync(p, before, SYNC_MEMBER);
     }
-    expect(p, TOK_RBRACE, "to close class body");
+    expect(p, TOK_RBRACE, iface ? "to close interface body" : "to close class body");
     FINISH_LIST(p, members, c->members, c->member_count);
     c->span = span_from(p, start);
 }
@@ -880,11 +1086,11 @@ bool parse_unit(const SourceFile *src, const TokenList *tokens, Arena *arena, Di
         } else {
             ClassDecl c = {0};
             parse_prefix(&p, &c.annotations, &c.annotation_count, &c.modifiers);
-            if (at(&p, TOK_KW_CLASS)) {
+            if (at(&p, TOK_KW_CLASS) || at(&p, TOK_KW_INTERFACE)) {
                 parse_class(&p, &c, before);
                 vec_push(&classes, c);
             } else {
-                error_expected(&p, "class declaration");
+                error_expected(&p, "class or interface declaration");
             }
         }
         sync(&p, before, SYNC_TOP);

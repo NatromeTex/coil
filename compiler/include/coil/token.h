@@ -16,6 +16,8 @@
     X(DOT, "'.'")                               \
     X(ELLIPSIS, "'...'")                        \
     X(COLON, "':'")                             \
+    X(COLONCOLON, "'::'")                       \
+    X(ARROW, "'->'")                            \
     X(COMMA, "','")                             \
     X(SEMI, "';'")                              \
     X(LPAREN, "'('")                            \
@@ -38,6 +40,7 @@
     X(PERCENT, "'%'")                           \
     X(BANG, "'!'")                              \
     X(AND_AND, "'&&'")                          \
+    X(AMP, "'&'")                               \
     X(OR_OR, "'||'")
 
 /* K(NAME, spelling) — NAME becomes TOK_KW_NAME. */
@@ -61,7 +64,14 @@
     K(TRUE, "true")             \
     K(FALSE, "false")           \
     K(NULL, "null")             \
-    K(THIS, "this")
+    K(THIS, "this")             \
+    K(INTERFACE, "interface")   \
+    K(ABSTRACT, "abstract")     \
+    K(EXTENDS, "extends")       \
+    K(IMPLEMENTS, "implements") \
+    K(SUPER, "super")           \
+    K(INSTANCEOF, "instanceof") \
+    K(DEFAULT, "default")
 
 #define COIL_TOK_ENUM_(name, desc) TOK_##name,
 #define COIL_KW_ENUM_(name, spelling) TOK_KW_##name,

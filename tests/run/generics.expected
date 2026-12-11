@@ -1,0 +1,16 @@
+ INFO gen.Main : hello Box(hello)
+ INFO gen.Main : mapped Box(5) 6
+ INFO gen.Main : nested 7
+ INFO gen.Main : pair (a, 1) swapped (1, a) key+1 2
+ INFO gen.Main : named pi=3.14 3.14
+ INFO gen.Main : shelf 5
+ INFO gen.Main : max ccc
+ INFO gen.Main : sorted [a, bb, ccc]
+ INFO gen.Main : first 3 max 9
+ INFO gen.Main : repeat [x, x, x] x
+ INFO gen.Main : inverted {30=ann, 41=bob}
+ INFO gen.Main : empty peek null
+ INFO gen.Main : stack b size 2
+ INFO gen.Main : Box(world) (1) 42 (42)
+--- stderr
+--- exit 0

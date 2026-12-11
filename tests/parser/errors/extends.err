@@ -1,4 +1,4 @@
-tests/parser/errors/extends.cl:1:9: error: expected '{' to begin class body, found identifier 'extends'
-    1 | class A extends B {
-      |         ^~~~~~~
+tests/parser/errors/extends.cl:1:18: error: a class can extend only one class; use 'implements' for interfaces
+    1 | class A extends B, C {
+      |                  ^
 coil: 1 error

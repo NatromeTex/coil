@@ -250,7 +250,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
                 kind = TOK_DOT;
             }
             break;
-        case ':': kind = TOK_COLON; break;
+        case ':': kind = next == ':' ? TOK_COLONCOLON : TOK_COLON; break;
         case ',': kind = TOK_COMMA; break;
         case ';': kind = TOK_SEMI; break;
         case '(': kind = TOK_LPAREN; break;
@@ -260,7 +260,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         case '[': kind = TOK_LBRACKET; break;
         case ']': kind = TOK_RBRACKET; break;
         case '+': kind = TOK_PLUS; break;
-        case '-': kind = TOK_MINUS; break;
+        case '-': kind = next == '>' ? TOK_ARROW : TOK_MINUS; break;
         case '*': kind = TOK_STAR; break;
         case '/': kind = TOK_SLASH; break;
         case '%': kind = TOK_PERCENT; break;
@@ -269,10 +269,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         case '>': kind = next == '=' ? TOK_GE : TOK_GT; break;
         case '=': kind = next == '=' ? TOK_EQ : TOK_ASSIGN; break;
         case '!': kind = next == '=' ? TOK_NE : TOK_BANG; break;
-        case '&':
-            if (next != '&') { lex_stray(&lx, start); continue; }
-            kind = TOK_AND_AND;
-            break;
+        case '&': kind = next == '&' ? TOK_AND_AND : TOK_AMP; break;
         case '|':
             if (next != '|') { lex_stray(&lx, start); continue; }
             kind = TOK_OR_OR;
@@ -282,7 +279,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
             continue;
         }
         if (kind == TOK_LE || kind == TOK_GE || kind == TOK_EQ || kind == TOK_NE ||
-            kind == TOK_AND_AND || kind == TOK_OR_OR) {
+            kind == TOK_AND_AND || kind == TOK_OR_OR || kind == TOK_ARROW || kind == TOK_COLONCOLON) {
             lx.pos++;
         }
         emit(&lx, kind, start);

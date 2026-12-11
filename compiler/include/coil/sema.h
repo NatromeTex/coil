@@ -48,6 +48,7 @@ typedef enum {
     LIB_REST_CONTROLLER, /* coil.web.RestController */
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
     LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
+    LIB_OVERRIDE,     /* coil.lang.Override (@Override) */
 } LibraryKind;
 
 /* How a handler method's parameter gets its value. */
@@ -76,7 +77,22 @@ typedef enum {
     MK_TO_STRING,    /* implicit toString(): "pkg.Class@<hex hashCode>" */
     MK_EQUALS,       /* implicit equals(C other): identity */
     MK_HASH_CODE,    /* implicit hashCode(): identity */
+    MK_BRIDGE,       /* overrides `target`'s overridden method under another C++ name */
+    MK_LAMBDA,       /* the body of a lambda (lambda set) */
 } MethodKind;
+
+/* A lambda or method reference, as sema lowered it. */
+struct LambdaInfo {
+    Type iface;             /* the functional interface it implements */
+    MethodSym *method;      /* that interface's abstract method */
+    Type *params;           /* its parameter types, substituted */
+    size_t param_count;
+    Type ret;               /* its return type, substituted (TY_VOID: none) */
+    MethodSym *sym;         /* MK_LAMBDA: what `return` inside checks against */
+    bool uses_this;         /* reads `this` (fields, methods): captures the object */
+    bool infer_ret;         /* checking it decides an open type parameter */
+    Type inferred;          /* then: the type its body returns */
+};
 
 struct MethodSym {
     StrView name;       /* constructors: the class name */
@@ -91,6 +107,21 @@ struct MethodSym {
                            constructors are always numbered 1, 2, ... */
     const Member *decl; /* NULL for library and implicit/generated methods */
     ClassSym *owner;
+    const char **tparams;   /* generic method: its type parameter names */
+    unsigned tparam_count;
+    Type **tbounds;         /* per type parameter: its bounds */
+    unsigned *tbound_counts;
+    bool is_abstract;       /* no body: abstract class or interface method */
+    bool is_virtual;        /* C++ virtual: an instance method of a hierarchy class */
+    bool is_default;        /* interface default method */
+    MethodSym *overrides;   /* the first method it overrides, if any */
+    const Annotation *override_ann; /* @Override */
+    MethodSym *target;      /* MK_BRIDGE: the method it forwards to */
+    LambdaInfo *lambda;     /* MK_LAMBDA */
+    /* Constructors: the super(...) call that starts the body, and its target
+     * (or the implicit superclass constructor). */
+    const Expr *super_call;
+    MethodSym *super_ctor;
     FieldSym *field;    /* MK_GETTER / MK_SETTER */
     /* Constructors: the this(...) call that starts the body, and its target. */
     const Expr *this_call;
@@ -118,7 +149,22 @@ struct ClassSym {
     unsigned tparam_count;
     Type *supers;          /* library supertypes, in terms of tparams */
     size_t super_count;
-    bool is_abstract;      /* Collection, Iterable: types only */
+    bool is_abstract;      /* abstract class or interface; Collection, Iterable: types only */
+    bool is_interface;
+    bool is_final;
+    Type **tbounds;        /* project classes: per type parameter, its bounds */
+    unsigned *tbound_counts;
+    const Type *superclass; /* project classes: supers[0] when it is the superclass */
+    bool in_hierarchy;     /* has supertypes or subtypes: a C++ class derived from Poly */
+    bool has_subclasses;
+    bool is_poly;          /* variables of this type hold subclass objects (heap) */
+    bool is_functional;    /* interface with exactly one abstract method */
+    MethodSym *sam;        /* that method */
+    MethodSym **vis;       /* methods visible on the class: its own and inherited ones */
+    size_t vis_count;
+    int link_visit;
+    int cycle_visit;
+    bool user_equals;      /* declares equals(Object) */
     bool static_only;      /* Math, Objects, builtin types: no instances of the
                               class itself; its type parameters belong to its
                               static methods (Objects.equals(T, T)) */
@@ -174,5 +220,8 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
 
 /* "Int", "String", "coil.Logger", ... */
 const char *type_name(Type t);
+/* t, a type in a member of `owner`, as seen from class c (a subtype of
+ * owner): owner's type parameters replaced by c's arguments for it. */
+Type type_in_class(Type t, const ClassSym *owner, const ClassSym *c);
 
 #endif

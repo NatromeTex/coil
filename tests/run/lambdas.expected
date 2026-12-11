@@ -1,0 +1,26 @@
+ INFO fn.Main : square 25 plusOne 6
+ INFO fn.Main : add 5
+ INFO fn.Main : supplier hello
+ INFO fn.Main : predicate true false
+ INFO fn.Main : captured 11 adder 6 apply 9
+ INFO fn.Main : refs 42 4 zed(3) item:x 0
+ INFO fn.Main : query [ann(20), robert(21), cy(22)]
+ INFO fn.Main : mapAll [3, 6, 2] [ann, robert, cy]
+ INFO fn.Main : sort desc [8, 5, 3, 1]
+ INFO fn.Main : by age desc [cy(22), robert(21), ann(20)]
+ INFO fn.Main : then by name [ann(20), robert(21), cy(22)]
+ INFO fn.Main : each 5
+ INFO fn.Main : each 3
+ INFO fn.Main : each 8
+ INFO fn.Main : each 1
+ INFO fn.Main : removeIf [5, 3, 1]
+ INFO fn.Main : set x
+ INFO fn.Main : set yy
+ INFO fn.Main : ann is 30
+ INFO fn.Main : bob is 41
+ INFO fn.Main : counter 2 prefix item:! seen 0
+ INFO fn.Main : check true false false
+ INFO fn.Main : instanceof true false true
+ INFO fn.Main : consumed done
+--- stderr
+--- exit 0

@@ -53,7 +53,8 @@ typedef enum {
     TY_STRING,
     TY_OBJECT, /* instance of `cls` */
     TY_CLASS,  /* the class `cls` itself, as in Calculator.square(7) */
-    TY_PARAM,  /* type parameter `param` of library class `cls` (signatures only) */
+    TY_PARAM,  /* type parameter `param` of class `cls`, or of generic method `meth` */
+    TY_LAMBDA, /* a lambda or method reference before its target type is known */
 } TypeKind;
 
 typedef struct Type Type;
@@ -62,7 +63,9 @@ struct Type {
     ClassSym *cls;
     const Type *args; /* TY_OBJECT of a generic class: its type arguments */
     unsigned nargs;
-    unsigned param;   /* TY_PARAM: index into cls's type parameters */
+    unsigned param;   /* TY_PARAM: index into cls's (or meth's) type parameters;
+                         TY_LAMBDA: the lambda's parameter count, or ~0u for any */
+    MethodSym *meth;  /* TY_PARAM of a generic method */
 };
 
 typedef enum {
@@ -101,7 +104,21 @@ typedef enum {
     EXPR_UNARY,
     EXPR_BINARY,
     EXPR_ASSIGN,
+    EXPR_SUPER,      /* `super` as a call's receiver or callee: super.m(), super(...) */
+    EXPR_INSTANCEOF, /* x instanceof T [name] */
+    EXPR_CAST,       /* (T) x */
+    EXPR_LAMBDA,     /* (a, b) -> body */
+    EXPR_METHOD_REF, /* X::m, x::m, X::new */
 } ExprKind;
+
+typedef struct LambdaInfo LambdaInfo; /* sema's view of a lambda (sema.h) */
+
+/* A lambda parameter: `x` or `Type x`. */
+typedef struct {
+    TypeRef *type; /* NULL: inferred from the target type */
+    StrView name;
+    Span span;
+} LambdaParam;
 
 struct Expr {
     ExprKind kind;
@@ -121,6 +138,12 @@ struct Expr {
         MethodSym *method;
         ClassSym *cls;
     } sym;
+    /* REF_LOCAL: nonzero for a pattern variable or lambda local, which codegen
+     * names uniquely (x_coilp3). */
+    unsigned local_id;
+    /* Calls: the inferred type arguments of a generic method; super.m() calls. */
+    const Type *margs;
+    bool super_call;
     union {
         int64_t i;  /* EXPR_INT */
         uint32_t c; /* EXPR_CHAR: code point */
@@ -162,6 +185,30 @@ struct Expr {
             Expr *target;
             Expr *value;
         } assign;
+        struct {
+            Expr *object;
+            TypeRef *type;
+            StrView binding; /* empty: no pattern variable */
+            Span binding_span;
+            unsigned binding_id; /* sema: the pattern variable's unique number */
+        } instanceof_;
+        struct {
+            TypeRef *type;
+            Expr *operand;
+        } cast;
+        struct {
+            LambdaParam *params;
+            size_t param_count;
+            Expr *expr;  /* expression body, or NULL */
+            Stmt *block; /* block body, or NULL */
+            LambdaInfo *info; /* set by sema */
+        } lambda;
+        struct {
+            Expr *object; /* a NAME/MEMBER chain (maybe a type), `this` or `super`, or any expression */
+            StrView name; /* empty for ::new */
+            Span name_span;
+            Expr *lowered; /* set by sema: the equivalent lambda */
+        } mref;
     } as;
 };
 
@@ -235,7 +282,17 @@ typedef enum {
     MOD_PROTECTED = 1u << 2,
     MOD_STATIC = 1u << 3,
     MOD_FINAL = 1u << 4,
+    MOD_ABSTRACT = 1u << 5,
+    MOD_DEFAULT = 1u << 6, /* interface default method */
 } Modifier;
+
+/* <T extends A & B>: a type parameter of a class or method. */
+typedef struct {
+    StrView name;
+    TypeRef **bounds;
+    size_t bound_count;
+    Span span;
+} TypeParam;
 
 typedef struct {
     Annotation *annotations;
@@ -265,18 +322,31 @@ typedef struct {
     /* MEMBER_FIELD */
     Expr *init; /* may be NULL */
     /* MEMBER_METHOD */
+    TypeParam *tparams; /* generic method: <T> T first(List<T> xs) */
+    size_t tparam_count;
     Param *params;
     size_t param_count;
-    Stmt *body; /* STMT_BLOCK */
+    Stmt *body; /* STMT_BLOCK; NULL for an abstract method (declared with ';') */
 } Member;
 
+typedef enum {
+    CLASS_PLAIN,
+    CLASS_INTERFACE,
+} ClassKind;
+
 typedef struct {
+    ClassKind kind;
     Annotation *annotations;
     size_t annotation_count;
     unsigned modifiers;
     StrView name;
     Span name_span;
     Span span;
+    TypeParam *tparams;
+    size_t tparam_count;
+    TypeRef *extends;     /* class: its superclass, or NULL */
+    TypeRef **implements; /* class: implements ...; interface: extends ... */
+    size_t implement_count;
     Member *members;
     size_t member_count;
 } ClassDecl;

@@ -189,7 +189,8 @@ inline FmtArg fmt_arg(const String &v) {
     a.kind = FmtArg::STR, a.s = v, a.type = "String";
     return a;
 }
-template <class T, std::enable_if_t<std::is_base_of_v<Object, T>, int> = 0>
+template <class T, std::enable_if_t<std::is_base_of_v<Object, T> || std::is_base_of_v<Poly, T> ||
+                                        std::is_same_v<T, Any>, int> = 0>
 inline FmtArg fmt_arg(const T &v) {
     FmtArg a;
     a.kind = FmtArg::OBJ, a.s = str(v), a.type = "Object";

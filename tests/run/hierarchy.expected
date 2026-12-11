@@ -1,0 +1,33 @@
+ INFO h.Main : rect/4 with area 6.0
+ INFO h.Main : [square of 2.0 with area 4.0]
+ INFO h.Main : circle with area 3.0
+ INFO h.Main : total = 13.0
+ INFO h.Main : constant = -1
+ INFO h.Main : Square<Polygon(square of 3.0)> perimeter 12.0 sides 4
+ INFO h.Main : Square<Polygon(square of 3.0)>
+ INFO h.Main : hello from circle
+ INFO h.Main : circle
+ INFO h.Main : base-field,base-ctor,derived-ctor derived-field derived
+ INFO h.Main : derived derived
+ INFO h.Main : square 4
+ INFO h.Main : big rect
+ INFO h.Main : shape
+ INFO h.Main : shape
+ INFO h.Main : string of 3
+ INFO h.Main : int
+ INFO h.Main : other
+ INFO h.Main : cast 2.0
+ INFO h.Main : perimeter 6.0
+ INFO h.Main : null cast true
+ INFO h.Main : equals true false same false
+ INFO h.Main : contains true
+ INFO h.Main : lookup first
+ INFO h.Main : copy square of 2.0 false
+ INFO h.Main : object 5 true 5
+ INFO h.Main : object text
+ INFO h.Main : mixed size 4 first 1 two
+ INFO h.Main : chain circle -> square of 1.0 -> null
+ INFO h.Main : numeric 3 -2 7.0 B 65
+--- stderr
+Exception in main: ClassCastException: class String cannot be cast to class h.shapes.Rect
+--- exit 1
