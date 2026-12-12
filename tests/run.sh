@@ -6,6 +6,10 @@ set -u
 
 COIL=${COIL:-bin/coil}
 UPDATE=${UPDATE:-0}
+# Windows programs write \r\n, and can't be sent SIGTERM: "kill" ends them at
+# once, so shutdown is not tested there.
+windows=0
+case $(uname -s) in MINGW*|MSYS*) windows=1 ;; esac
 pass=0
 fail=0
 tmp=$(mktemp)
@@ -96,6 +100,8 @@ export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
 #                  "METHOD /path", header lines, then an empty line and a
 #                  body. ":2 GET /x" goes to the second server started; a
 #                  "RAW" block sends its lines as they are, each ending CRLF.
+byte_length() { local LC_ALL=C; REPLY=${#1}; }
+
 http_one() { # http_one <port...> -- <block lines...>
     local ports=() first idx=1 port req l h headers=() body="" inbody=0
     while [ "$1" != -- ]; do ports+=("$1"); shift; done
@@ -123,7 +129,9 @@ http_one() { # http_one <port...> -- <block lines...>
         done
         req="$first HTTP/1.1"$'\r\n'"Host: localhost"$'\r\n'
         for h in "${headers[@]}"; do req+="$h"$'\r\n'; done
-        [ $inbody = 1 ] && req+="Content-Length: $(printf %s "$body" | LC_ALL=C wc -c)"$'\r\n'
+        # No $(...) here: Git for Windows' Bash 5.3 fails to parse it.
+        byte_length "$body"
+        [ $inbody = 1 ] && req+="Content-Length: $REPLY"$'\r\n'
         req+="Connection: close"$'\r\n\r\n'"$body"
     fi
     if exec 3<>"/dev/tcp/127.0.0.1/$port"; then
@@ -162,6 +170,10 @@ run_case() { # run_case <project-dir> <meta> [program args...]
     local dir=$1 meta=$2 out err code envs=() sig="" http="" wait_re="waiting for a signal" line
     shift 2
     [ -n "${ONLY:-}" ] && [[ $dir != *$ONLY* ]] && return
+    if [ $windows = 1 ] && [ -f "$meta.signal" ]; then
+        echo "SKIP: $dir (no signals on Windows)"
+        return
+    fi
     [ -f "$meta.env" ] && read -r -a envs <"$meta.env"
     [ -f "$meta.signal" ] && read -r sig <"$meta.signal"
     if [ -f "$meta.http" ]; then
@@ -177,7 +189,8 @@ run_case() { # run_case <project-dir> <meta> [program args...]
         "$COIL" build "$dir" >/dev/null 2>"$err" || { bad "build $dir"; cat "$err"; return; }
         env "${envs[@]}" "$COIL" run "$dir" -- "$@" >"$out" 2>"$err" &
         local pid=$! tries=0
-        until grep -Eq "$wait_re" "$out" || ! kill -0 "$pid" 2>/dev/null || [ $tries -ge 200 ]; do
+        # Up to a minute: "run" compiles again, which is slow on a busy machine.
+        until grep -Eq "$wait_re" "$out" || ! kill -0 "$pid" 2>/dev/null || [ $tries -ge 1200 ]; do
             sleep 0.05
             tries=$((tries + 1))
         done
@@ -200,9 +213,17 @@ run_case() { # run_case <project-dir> <meta> [program args...]
             mask "$http"
         fi
         echo "--- stderr"
-        cat "$err"
+        if [ $windows = 1 ]; then tr -d '\r' <"$err"; else cat "$err"; fi
         echo "--- exit $code"
     } >"$tmp"
+    if [ $windows = 1 ] && [ -n "$http" ] && [ "$UPDATE" != 1 ]; then
+        # Compare the responses only.
+        sed -n '/^--- http$/,/^--- stderr$/p' "$tmp" >"$out"
+        sed -n '/^--- http$/,/^--- stderr$/p' "$meta.expected" >"$err"
+        compare "run $dir" "$err" "$out"
+        rm -f "$out" "$err" "$http"
+        return
+    fi
     rm -f "$out" "$err" ${http:+"$http"}
     compare "run $dir" "$meta.expected" "$tmp"
 }
@@ -220,23 +241,33 @@ for dir in tests/run/*/; do
 done
 unset COIL_CXXFLAGS
 
-# coil.data drivers: C++ tests against the runtime headers. The SQLite
-# object is compiled once into build/data. The conformance suite always runs
+# coil.data drivers: C++ tests against the runtime headers, compiled like Coil
+# programs: with $CXX / $CC, else the Clang in coil, else g++ / gcc. The SQLite
+# object is compiled once into build/data or build/data-bundled. The conformance suite always runs
 # on SQLite, and on PostgreSQL / MySQL when their servers are reachable:
 #   COIL_TEST_PG_URL     default jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil
 #   COIL_TEST_MYSQL_URL  default jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true
 # (tests/data/setup-servers.sh creates those databases and users.)
 if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
     data_out=build/data
+    data_cxx=${CXX:-g++}
+    data_cc=${CC:-gcc}
+    if [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1; then
+        data_out=build/data-bundled${COIL_LIBC:+-$COIL_LIBC}
+        data_cxx="$COIL c++"
+        data_cc="$COIL cc"
+    fi
+    data_libs=()
+    [ $windows = 1 ] && { data_out+=-windows; data_libs=(-lws2_32); }
     mkdir -p "$data_out"
     sqlite_src=runtime/vendor/sqlite3/sqlite3.c
     if [ ! -f "$data_out/sqlite3.o" ] || [ "$sqlite_src" -nt "$data_out/sqlite3.o" ]; then
-        ${CC:-gcc} -O2 -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 "$sqlite_src" -o "$data_out/sqlite3.o" ||
+        $data_cc -O2 -c -DSQLITE_OMIT_LOAD_EXTENSION -DSQLITE_THREADSAFE=1 "$sqlite_src" -o "$data_out/sqlite3.o" ||
             bad "compiling sqlite3.c"
     fi
     data_flags=(-std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include -Iruntime/vendor/sqlite3)
     for t in unit_test driver_test; do
-        if ! ${CXX:-g++} "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" 2>"$tmp"; then
+        if ! $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" "${data_libs[@]}" 2>"$tmp"; then
             bad "tests/data/$t.cpp does not compile"
             head -30 "$tmp"
         fi
@@ -260,6 +291,19 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
     }
     data_server postgresql "${COIL_TEST_PG_URL:-jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil}" 5432
     data_server mysql "${COIL_TEST_MYSQL_URL:-jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true}" 3306
+fi
+
+# With the bundled toolchain on Linux, musl programs are static: they name no
+# loader. COIL_LIBC picks the C library for the other tests, too.
+if [ -z "${CXX:-}" ] && [ "$(uname -s)" = Linux ] && "$COIL" c++ --version >/dev/null 2>&1; then
+    if COIL_LIBC=musl "$COIL" build examples/00_hello >"$tmp" 2>&1 &&
+       ! grep -aqE '/ld-(linux|musl)' examples/00_hello/build/00_hello; then
+        ok
+    else
+        bad "00_hello is not a static program with COIL_LIBC=musl"
+        cat "$tmp"
+    fi
+    COIL_LIBC=bionic "$COIL" build examples/00_hello >/dev/null 2>&1 && bad "unknown COIL_LIBC is accepted" || ok
 fi
 
 # CLI behaviour.

@@ -1,0 +1,8 @@
+# The musl commit Coil's Linux programs are linked with. Read by setup.sh and
+# setup.bat. This is musl's master branch, not a release: 1.2.6 is the latest
+# one, and fixes for memory errors in qsort, regcomp, strtod and the DNS
+# resolver came after it. Move to the next release's commit when there is one:
+#   git ls-remote https://git.musl-libc.org/git/musl 'refs/tags/*^{}'
+url=https://git.musl-libc.org/git/musl
+tag=v1.2.6-73
+commit=7813e9119eb5fe681b6750b8a033a0490bca0941

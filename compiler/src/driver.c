@@ -41,6 +41,9 @@ static void print_usage(FILE *f) {
 #else
           "  CXX                   C++ compiler to use (default: g++)\n"
 #endif
+#if defined(COIL_BUNDLED_LLVM) && defined(__linux__)
+          "  COIL_LIBC             glibc or musl (default: glibc if its headers are installed)\n"
+#endif
           "  COIL_CXXFLAGS         extra flags for the C++ compiler\n"
           "  COIL_RUNTIME          runtime directory (default: <coil binary>/../runtime)\n"
           "\n"
@@ -232,35 +235,6 @@ static char *find_runtime(Ctx *ctx) {
     return NULL;
 }
 
-#ifdef COIL_BUNDLED_LLVM
-/* Adds the command for the bundled Clang, which links with the bundled LLD.
- * Its headers are in <dir of coil binary>/../lib/clang. Returns false if this
- * executable's path is unknown. */
-static bool bundled_compiler(Ctx *ctx, PathList *args) {
-    char *exe = fs_exe_path(), *dir = fs_exe_dir();
-    bool ok = exe && dir;
-    if (ok) {
-        vec_push(args, arena_strdup(&ctx->arena, exe));
-        vec_push(args, TOOLCHAIN_CLANG);
-        vec_push(args, "--driver-mode=g++");
-        vec_push(args, "--no-default-config"); /* ignore clang.cfg files */
-        StrBuf flag = {0};
-        sb_printf(&flag, "-resource-dir=%s/../lib/clang", dir);
-        vec_push(args, arena_strdup(&ctx->arena, flag.data));
-        sb_free(&flag);
-        vec_push(args, "-fuse-ld=lld");
-        sb_printf(&flag, "--ld-path=%s", exe);
-        vec_push(args, arena_strdup(&ctx->arena, flag.data));
-        sb_free(&flag);
-    } else {
-        diag_plain(&ctx->diag, DIAG_ERROR, "cannot find the coil executable to run its C++ compiler");
-    }
-    free(exe);
-    free(dir);
-    return ok;
-}
-#endif
-
 typedef struct {
     bool emit_only; /* stop after writing the C++ file */
     bool quiet;     /* no progress output (coil run) */
@@ -278,8 +252,15 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     char *gen_dir = fs_join(build_dir, "gen");
     StrBuf file = {0};
     sb_printf(&file, "%s/%s.cpp", gen_dir, name);
-    char *bin = fs_join(build_dir, name);
+    StrBuf bin_name = {0};
+    sb_append(&bin_name, name);
+#ifdef _WIN32
+    sb_append(&bin_name, ".exe");
+#endif
+    char *bin = fs_join(build_dir, bin_name.data);
+    sb_free(&bin_name);
     char *runtime = NULL;
+    char *self = NULL; /* the coil executable, when it is the compiler */
     int code = EXIT_OK;
 
     int err = fs_mkdirs(gen_dir);
@@ -305,12 +286,15 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
         vec_push(&args, (char *)cxx);
     } else {
 #ifdef COIL_BUNDLED_LLVM
-        if (!bundled_compiler(ctx, &args)) {
-            vec_free(&args);
+        self = fs_exe_path();
+        if (!self) {
+            diag_plain(&ctx->diag, DIAG_ERROR, "cannot find the coil executable to run its C++ compiler");
             code = EXIT_USAGE;
             goto done;
         }
-        cxx = args.items[0];
+        cxx = self;
+        vec_push(&args, self);
+        vec_push(&args, TOOLCHAIN_CXX);
 #else
         cxx = "g++";
         vec_push(&args, (char *)cxx);
@@ -362,6 +346,7 @@ done:
     free(gen_dir);
     free(bin);
     free(runtime);
+    free(self);
     return code;
 }
 

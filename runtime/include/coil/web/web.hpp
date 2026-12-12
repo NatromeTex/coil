@@ -1089,7 +1089,7 @@ inline String timestamp() {
     std::time_t secs = system_clock::to_time_t(now);
     auto ms = duration_cast<milliseconds>(now.time_since_epoch()).count() % 1000;
     std::tm tm{};
-    gmtime_r(&secs, &tm);
+    rt::utc_time(secs, tm);
     char buf[48];
     std::strftime(buf, sizeof buf, "%Y-%m-%dT%H:%M:%S", &tm);
     char out[64];
@@ -1538,7 +1538,7 @@ private:
     static String http_date() {
         std::time_t now = std::time(nullptr);
         std::tm tm{};
-        gmtime_r(&now, &tm);
+        rt::utc_time(now, tm);
         static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
         static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
                                              "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};

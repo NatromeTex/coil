@@ -10,8 +10,11 @@
 extern "C" {
 #endif
 
-/* `coil clang <args>` runs Clang, as the `clang` command would. */
+/* `coil clang <args>` runs Clang, as the `clang` command would. `coil cc` and
+ * `coil c++` add the options for the headers and libraries in coil's lib/. */
 #define TOOLCHAIN_CLANG "clang"
+#define TOOLCHAIN_CC "cc"
+#define TOOLCHAIN_CXX "c++"
 
 /* If this process was started as one of the bundled tools, runs it, stores its
  * exit code in *code and returns true. Call it first thing in main. */

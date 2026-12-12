@@ -518,6 +518,14 @@ inline void local_time(std::time_t t, std::tm &out) {
 #endif
 }
 
+inline void utc_time(std::time_t t, std::tm &out) {
+#ifdef _WIN32
+    gmtime_s(&out, &t);
+#else
+    gmtime_r(&t, &out);
+#endif
+}
+
 } // namespace rt
 
 // ---- Log levels -------------------------------------------------------------

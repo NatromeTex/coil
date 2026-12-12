@@ -1,7 +1,8 @@
 build/
 bin/
-# Clang headers, copied by `make LLVM=1`.
+# Clang headers and target libraries, copied by `make LLVM=1`.
 /lib/
 editors/
-# Fetched by vendor/setup.sh / setup.bat at the commit in vendor/llvm.pin.
-vendor/llvm/
+# Fetched by vendor/fetch.sh at the commits in vendor/*.pin.
+/vendor/llvm/
+/vendor/musl/
