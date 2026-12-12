@@ -28,6 +28,9 @@ int fs_write_file(const char *path, const char *data, size_t len);
 /* Absolute, symlink-free path. Caller frees. NULL on failure. */
 char *fs_realpath(const char *path);
 
+/* Path of the running executable. Caller frees. NULL if unknown. */
+char *fs_exe_path(void);
+
 /* Directory containing the running executable. Caller frees. NULL if unknown. */
 char *fs_exe_dir(void);
 

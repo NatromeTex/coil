@@ -4175,6 +4175,7 @@ static void link_class(Sema *S, ClassSym *c) {
             error(S, m->decl->name_span, "method '%s' does not override or implement a method from a supertype",
                   signature(S, m));
         }
+        m->cpp_override = named;
         if (c->in_hierarchy && !named && m->kind != MK_CTOR && m->kind != MK_DEFAULT_CTOR) {
             m->overload = next_slot(S, m->name);
         }

@@ -115,6 +115,7 @@ struct MethodSym {
     bool is_virtual;        /* C++ virtual: an instance method of a hierarchy class */
     bool is_default;        /* interface default method */
     MethodSym *overrides;   /* the first method it overrides, if any */
+    bool cpp_override;      /* it has the C++ name of a method it overrides */
     const Annotation *override_ann; /* @Override */
     MethodSym *target;      /* MK_BRIDGE: the method it forwards to */
     LambdaInfo *lambda;     /* MK_LAMBDA */

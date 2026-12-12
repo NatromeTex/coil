@@ -14,6 +14,7 @@
 #include "coil/parser.h"
 #include "coil/sema.h"
 #include "coil/source.h"
+#include "coil/toolchain.h"
 
 enum { EXIT_OK = 0, EXIT_COMPILE_ERROR = 1, EXIT_USAGE = 2 };
 
@@ -35,7 +36,11 @@ static void print_usage(FILE *f) {
           "  parse <file.cl>...    print the syntax tree of each file\n"
           "\n"
           "environment:\n"
+#ifdef COIL_BUNDLED_LLVM
+          "  CXX                   C++ compiler to use (default: the bundled Clang)\n"
+#else
           "  CXX                   C++ compiler to use (default: g++)\n"
+#endif
           "  COIL_CXXFLAGS         extra flags for the C++ compiler\n"
           "  COIL_RUNTIME          runtime directory (default: <coil binary>/../runtime)\n"
           "\n"
@@ -227,6 +232,35 @@ static char *find_runtime(Ctx *ctx) {
     return NULL;
 }
 
+#ifdef COIL_BUNDLED_LLVM
+/* Adds the command for the bundled Clang, which links with the bundled LLD.
+ * Its headers are in <dir of coil binary>/../lib/clang. Returns false if this
+ * executable's path is unknown. */
+static bool bundled_compiler(Ctx *ctx, PathList *args) {
+    char *exe = fs_exe_path(), *dir = fs_exe_dir();
+    bool ok = exe && dir;
+    if (ok) {
+        vec_push(args, arena_strdup(&ctx->arena, exe));
+        vec_push(args, TOOLCHAIN_CLANG);
+        vec_push(args, "--driver-mode=g++");
+        vec_push(args, "--no-default-config"); /* ignore clang.cfg files */
+        StrBuf flag = {0};
+        sb_printf(&flag, "-resource-dir=%s/../lib/clang", dir);
+        vec_push(args, arena_strdup(&ctx->arena, flag.data));
+        sb_free(&flag);
+        vec_push(args, "-fuse-ld=lld");
+        sb_printf(&flag, "--ld-path=%s", exe);
+        vec_push(args, arena_strdup(&ctx->arena, flag.data));
+        sb_free(&flag);
+    } else {
+        diag_plain(&ctx->diag, DIAG_ERROR, "cannot find the coil executable to run its C++ compiler");
+    }
+    free(exe);
+    free(dir);
+    return ok;
+}
+#endif
+
 typedef struct {
     bool emit_only; /* stop after writing the C++ file */
     bool quiet;     /* no progress output (coil run) */
@@ -265,8 +299,23 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
         code = EXIT_USAGE;
         goto done;
     }
+    PathList args = {0};
     const char *cxx = getenv("CXX");
-    if (!cxx || !cxx[0]) cxx = "g++";
+    if (cxx && cxx[0]) {
+        vec_push(&args, (char *)cxx);
+    } else {
+#ifdef COIL_BUNDLED_LLVM
+        if (!bundled_compiler(ctx, &args)) {
+            vec_free(&args);
+            code = EXIT_USAGE;
+            goto done;
+        }
+        cxx = args.items[0];
+#else
+        cxx = "g++";
+        vec_push(&args, (char *)cxx);
+#endif
+    }
 
     StrBuf std_flag = {0}, inc_flag = {0};
     sb_printf(&std_flag, "-std=%s", proj->config.cxx_std);
@@ -274,8 +323,6 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
 
     /* Extra flags from $COIL_CXXFLAGS, split on spaces. */
     char *extra = xstrdup(getenv("COIL_CXXFLAGS") ? getenv("COIL_CXXFLAGS") : "");
-    Vec(char *) args = {0};
-    vec_push(&args, (char *)cxx);
     vec_push(&args, std_flag.data);
     vec_push(&args, "-O2");
     vec_push(&args, "-pthread"); /* coil.boot's signal thread */

@@ -1323,6 +1323,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_append(g->out, " ");
         emit_method_name(g, m);
         emit_params(g, m);
+        if (m->cpp_override) sb_append(g->out, " override");
         if (!has_body(m)) sb_append(g->out, " = 0");
         sb_append(g->out, ";\n");
     }

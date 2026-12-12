@@ -4,3 +4,5 @@
 tests/lexer/crlf.cl -text
 # Vendored third-party sources.
 runtime/vendor/** linguist-vendored
+# cmd.exe needs CRLF to find labels reliably.
+*.bat text eol=crlf

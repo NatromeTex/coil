@@ -1,6 +1,6 @@
 # Phase 5 — Components, Dependency Injection & `coil.web`
 
-**Status: planned.**
+**Status: complete (5a–5c, 2026-12-07).**
 
 **Goal.** `example_coil_app`, the last rung, compiles and runs.
 `CoilApplication.run(CoilExampleService.class, argc, argv)` finds `HealthController`,
@@ -12,7 +12,7 @@ logs its line and returns, and the server keeps the process up until SIGINT/SIGT
 **Ground rules.** As in Phases 3 and 4: undecided questions follow Spring Boot (and Java
 for language questions). Recorded Coil decisions override that and are listed at the end.
 
-Phase 5 has two steps. Each ends with green tests.
+Phase 5 has three steps. Each ends with green tests.
 
 ## 5a. Components and dependency injection
 

@@ -1,0 +1,6 @@
+# The llvm-project commit Coil builds with. Read by setup.sh and setup.bat.
+# To upgrade, change tag and commit together:
+#   git ls-remote https://github.com/llvm/llvm-project.git 'refs/tags/llvmorg-X.Y.Z^{}'
+url=https://github.com/llvm/llvm-project.git
+tag=llvmorg-23.1.7
+commit=6532c21545b74e8dbc62183785d397da73e2442e

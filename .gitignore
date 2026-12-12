@@ -1,3 +1,7 @@
 build/
 bin/
+# Clang headers, copied by `make LLVM=1`.
+/lib/
 editors/
+# Fetched by vendor/setup.sh / setup.bat at the commit in vendor/llvm.pin.
+vendor/llvm/

@@ -126,15 +126,23 @@ char *fs_realpath(const char *path) {
     return copy;
 }
 
-char *fs_exe_dir(void) {
+char *fs_exe_path(void) {
     char buf[4096];
     ssize_t n = readlink("/proc/self/exe", buf, sizeof buf - 1);
     if (n <= 0) return NULL;
     buf[n] = '\0';
-    char *slash = strrchr(buf, '/');
-    if (!slash) return NULL;
-    *slash = '\0';
-    return xstrdup(buf[0] ? buf : "/");
+    return xstrdup(buf);
+}
+
+char *fs_exe_dir(void) {
+    char *path = fs_exe_path();
+    char *slash = path ? strrchr(path, '/') : NULL;
+    if (!slash) {
+        free(path);
+        return NULL;
+    }
+    slash[slash == path ? 1 : 0] = '\0';
+    return path;
 }
 
 const char *fs_basename(const char *path) {

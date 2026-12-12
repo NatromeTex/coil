@@ -1,0 +1,23 @@
+# The parts of llvm-project that Coil checks out (gitignore syntax, last match
+# wins). Read by setup.sh and setup.bat.
+/*
+!/*/
+/clang/
+/cmake/
+/compiler-rt/
+/libc/
+/libcxx/
+/libcxxabi/
+/libunwind/
+/lld/
+/llvm/
+/runtimes/
+/third-party/
+!/*/benchmarks/
+!/*/docs/
+!/*/examples/
+!/*/test/
+!/*/unittests/
+!/*/www/
+# lld's CMake files always enter docs.
+/lld/docs/
