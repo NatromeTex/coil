@@ -1,0 +1,78 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'author' for entity 'api.Author'
+ INFO coil.data.Database : Created table 'book' for entity 'api.Book'
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### POST /authors
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 165
+Connection: close
+
+{"id":1,"name":"Ann","books":[{"id":1,"title":"One","author":{"id":1,"name":"Ann","books":null}},{"id":2,"title":"Two","author":{"id":1,"name":"Ann","books":null}}]}
+
+### GET /authors/1
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 165
+Connection: close
+
+{"id":1,"name":"Ann","books":[{"id":1,"title":"One","author":{"id":1,"name":"Ann","books":null}},{"id":2,"title":"Two","author":{"id":1,"name":"Ann","books":null}}]}
+
+### POST /books
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 64
+Connection: close
+
+{"id":3,"title":"Four","author":{"id":1,"name":null,"books":[]}}
+
+### GET /books/by/Ann
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 203
+Connection: close
+
+[{"id":3,"title":"Four","author":{"id":1,"name":"Ann","books":null}},{"id":1,"title":"One","author":{"id":1,"name":"Ann","books":null}},{"id":2,"title":"Two","author":{"id":1,"name":"Ann","books":null}}]
+
+### POST /authors
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 109
+Connection: close
+
+{"id":1,"name":"Ann B","books":[{"id":2,"title":"Two, again","author":{"id":1,"name":"Ann B","books":null}}]}
+
+### GET /books/by/Ann%20B
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 77
+Connection: close
+
+[{"id":2,"title":"Two, again","author":{"id":1,"name":"Ann B","books":null}}]
+
+### DELETE /authors/1
+HTTP/1.1 200 OK
+Content-Length: 0
+Connection: close
+
+
+### GET /authors/1
+HTTP/1.1 404 Not Found
+Content-Length: 0
+Connection: close
+
+
+### GET /books/by/Ann%20B
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 2
+Connection: close
+
+[]
+
+--- stderr
+--- exit 143

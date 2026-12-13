@@ -1,0 +1,66 @@
+ INFO library.Main : Starting Main with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO library.Main : Started Main in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Int` from String "x": not a valid `Int` value (through reference chain: library.Item["_id"])]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### POST /user
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 45
+Connection: close
+
+{"user_name":"ann","email":"ann@example.com"}
+
+### POST /user/all
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 14
+Connection: close
+
+ann a@b x null
+
+### POST /user/all
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 18
+Connection: close
+
+null a@b null null
+
+### GET /item
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 83
+Connection: close
+
+{"_id":1,"a \"b\"":2,"constant":7,"stamp":"now","shown":4,"total":6,"shout":"item"}
+
+### POST /item
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 91
+Connection: close
+
+[{"_id":9,"a \"b\"":5,"constant":7,"stamp":"now","shown":4,"total":9,"shout":"item"},"new"]
+
+### POST /item
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 91
+Connection: close
+
+[{"_id":1,"a \"b\"":50,"constant":7,"stamp":"now","shown":4,"total":54,"shout":"item"},"s"]
+
+### POST /item
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/item"}
+
+--- stderr
+--- exit 143

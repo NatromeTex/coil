@@ -47,6 +47,10 @@ constexpr bool is_builtin_value =
     std::is_same_v<U, Int> || std::is_same_v<U, Double> || std::is_same_v<U, Float> ||
     std::is_same_v<U, Boolean> || std::is_same_v<U, Char> || std::is_same_v<U, String>;
 
+// The held value as JSON (<coil/web/web.hpp>).
+template <class U>
+void write_json(const void *p, web::JsonWriter &w);
+
 // Operations on a held value of the exact type U (not a hierarchy object).
 template <class U>
 const AnyOps *value_ops() {
@@ -74,6 +78,7 @@ const AnyOps *value_ops() {
             }
         },
         [](const void *) -> const Poly * { return nullptr; },
+        write_json<U>,
     };
     return &ops;
 }
@@ -93,6 +98,7 @@ inline const AnyOps *poly_ops() {
         },
         [](const void *p) -> const void * { return &static_cast<const Poly *>(p)->coil_obj(); },
         [](const void *p) { return static_cast<const Poly *>(p); },
+        write_json<Poly>,
     };
     return &ops;
 }

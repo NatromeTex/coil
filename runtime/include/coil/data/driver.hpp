@@ -70,6 +70,13 @@ public:
         x.s_ = std::move(v);
         return x;
     }
+    // Text that stands for another type (a date, a UUID): PostgreSQL finds
+    // out which, instead of taking it for a varchar.
+    static SqlValue of_untyped(std::string v) {
+        SqlValue x = of_text(std::move(v));
+        x.untyped_ = true;
+        return x;
+    }
     static SqlValue of_bytes(std::string v) {
         SqlValue x;
         x.kind_ = Kind::Bytes;
@@ -79,6 +86,7 @@ public:
 
     Kind kind() const { return kind_; }
     bool is_null() const { return kind_ == Kind::Null; }
+    bool is_untyped() const { return untyped_; }
 
     // JDBC getters convert between kinds (getString on an INTEGER, getLong on
     // '42'); a value that does not convert throws SQLException 22018.
@@ -160,6 +168,7 @@ public:
 
 private:
     Kind kind_ = Kind::Null;
+    bool untyped_ = false;
     std::int64_t i_ = 0;
     double d_ = 0;
     std::string s_;
@@ -238,6 +247,7 @@ public:
 //   jdbc:sqlite:app.db   jdbc:sqlite::memory:   jdbc:sqlite:file:x.db?mode=ro
 //   jdbc:postgresql://host[:port][/database][?key=value&...]
 //   jdbc:mysql://host[:port][/database][?key=value&...]
+//   postgres://user:password@host/database, as hosting services give them
 // The "jdbc:" prefix is optional. Query parameters become properties
 // (user, password, connectTimeout, ...); explicit credentials win over them.
 struct DataSourceUrl {
@@ -255,7 +265,7 @@ struct DataSourceUrl {
 
 namespace detail {
 
-inline std::string url_decode(const std::string &s) {
+inline std::string url_decode(const std::string &s, bool plus_is_space = true) {
     std::string out;
     for (std::size_t i = 0; i < s.size(); ++i) {
         if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(static_cast<unsigned char>(s[i + 1])) &&
@@ -263,7 +273,7 @@ inline std::string url_decode(const std::string &s) {
             out += static_cast<char>(std::stoi(s.substr(i + 1, 2), nullptr, 16));
             i += 2;
         } else {
-            out += s[i] == '+' ? ' ' : s[i];
+            out += s[i] == '+' && plus_is_space ? ' ' : s[i];
         }
     }
     return out;
@@ -312,6 +322,14 @@ inline DataSourceUrl parse_url(const std::string &url) {
     std::size_t slash = rest.find('/');
     std::string hostport = rest.substr(0, slash);
     if (slash != std::string::npos) r.database = detail::url_decode(rest.substr(slash + 1));
+    std::size_t at = hostport.rfind('@');
+    if (at != std::string::npos) {
+        std::string login = hostport.substr(0, at);
+        hostport = hostport.substr(at + 1);
+        std::size_t c = login.find(':');
+        r.props["user"] = detail::url_decode(login.substr(0, c), false);
+        if (c != std::string::npos) r.props["password"] = detail::url_decode(login.substr(c + 1), false);
+    }
     std::string port;
     if (!hostport.empty() && hostport[0] == '[') { // [::1]:5432
         std::size_t close = hostport.find(']');

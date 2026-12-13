@@ -107,8 +107,11 @@ int fs_mkdirs(const char *path) {
     char *p = xstrdup(path);
     int err = 0;
     for (char *s = p + 1;; s++) {
-        if (*s == '/' || *s == '\0') {
+        if (IS_SEP(*s) || *s == '\0') {
             char saved = *s;
+#ifdef _WIN32
+            if (s[-1] == ':' && saved) continue; /* the drive, in C:/dir */
+#endif
             *s = '\0';
             if (mkdir(p, 0777) != 0 && errno != EEXIST && !fs_is_dir(p)) {
                 err = errno;
@@ -132,6 +135,19 @@ int fs_write_file(const char *path, const char *data, size_t len) {
     return err;
 }
 
+/* $XDG_CACHE_HOME/coil, %LOCALAPPDATA%/coil or ~/.cache/coil. */
+char *fs_cache_dir(void) {
+    const char *dir = getenv("XDG_CACHE_HOME");
+    if (dir && dir[0]) return fs_join(dir, "coil");
+#ifdef _WIN32
+    dir = getenv("LOCALAPPDATA");
+    return dir && dir[0] ? fs_join(dir, "coil") : NULL;
+#else
+    dir = getenv("HOME");
+    return dir && dir[0] ? fs_join(dir, ".cache/coil") : NULL;
+#endif
+}
+
 const char *fs_basename(const char *path) {
     const char *base = path;
     for (const char *s = path; *s; s++) {
@@ -152,6 +168,10 @@ char *fs_exe_dir(void) {
 }
 
 #ifndef _WIN32
+
+int fs_rename(const char *from, const char *to) { return rename(from, to) == 0 ? 0 : errno; }
+
+long proc_id(void) { return (long)getpid(); }
 
 char *fs_realpath(const char *path) {
     char *r = realpath(path, NULL);
@@ -200,6 +220,12 @@ void proc_exec(char *const argv[]) {
 }
 
 #else /* _WIN32 */
+
+int fs_rename(const char *from, const char *to) {
+    return MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING) ? 0 : EACCES;
+}
+
+long proc_id(void) { return (long)GetCurrentProcessId(); }
 
 static char *forward_slashes(char *path) {
     for (char *s = path; *s; s++) {

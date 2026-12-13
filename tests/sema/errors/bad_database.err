@@ -1,0 +1,4 @@
+tests/sema/errors/bad_database/application.toml:3:12: error: 'database.ddl-auto' must be "none", "validate" or "update"
+    3 | ddl-auto = "create"
+      |            ^~~~~~~~
+coil: 1 error

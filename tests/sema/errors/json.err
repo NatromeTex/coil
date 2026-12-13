@@ -1,0 +1,49 @@
+tests/sema/errors/json/src/j/Main.cl:9:1: error: annotation '@JsonIgnore' cannot be used on a class
+    9 | @JsonIgnore
+      | ^~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:23:19: error: @JsonProperty takes no list here
+   23 |     @JsonProperty({"a", "b"})
+      |                   ^~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:32:5: error: duplicate annotation '@JsonIgnore'
+   32 |     @JsonIgnore
+      |     ^~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:36:5: error: @JsonIgnore cannot be used on a static member: JSON has the object's properties
+   36 |     @JsonIgnore
+      |     ^~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:42:5: error: annotation '@JsonIgnore' cannot be used on a constructor
+   42 |     @JsonIgnore
+      |     ^~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:17:19: error: @JsonProperty argument must be a constant String (a literal or a static final String)
+   17 |     @JsonProperty(1)
+      |                   ^
+tests/sema/errors/json/src/j/Main.cl:19:19: error: @JsonProperty has no argument 'name' (it takes value or access)
+   19 |     @JsonProperty(name = "x")
+      |                   ^~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:21:28: error: the access of @JsonProperty must be JsonProperty.Access.READ_ONLY, WRITE_ONLY, READ_WRITE or AUTO
+   21 |     @JsonProperty(access = JsonProperty.Access.SECRET)
+      |                            ^~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:25:5: error: @JsonAlias needs a name
+   25 |     @JsonAlias
+      |     ^~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:27:22: error: @JsonAlias argument must be a constant String (a literal or a static final String)
+   27 |     @JsonAlias({"a", 2})
+      |                      ^
+tests/sema/errors/json/src/j/Main.cl:29:17: error: @JsonAlias needs names, as Strings
+   29 |     @JsonAlias({@JsonIgnore})
+      |                 ^~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:34:17: error: @JsonIgnore argument 'value' must be true or false
+   34 |     @JsonIgnore("yes")
+      |                 ^~~~~
+tests/sema/errors/json/src/j/Main.cl:38:5: error: @JsonProperty needs a field, a getter or a setter
+   38 |     @JsonProperty("m")
+      |     ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/json/src/j/Main.cl:40:5: error: @JsonAlias needs a field, a getter or a setter
+   40 |     @JsonAlias("m")
+      |     ^~~~~~~~~~~~~~~
+tests/sema/errors/json/src/j/Child.cl:11:17: error: class 'j.Child' has two properties called 'id' in JSON
+   11 |     private Int other;
+      |                 ^~~~~
+tests/sema/errors/json/src/j/Main.cl:16:16: error: class 'j.Main' has two properties called 'same' in JSON
+   16 |     public Int b;
+      |                ^
+coil: 16 errors

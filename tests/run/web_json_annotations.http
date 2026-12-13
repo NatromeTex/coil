@@ -1,0 +1,33 @@
+wait started on port
+POST /user
+Content-Type: application/json
+
+{"user_name": "ann", "mail": "ann@example.com", "password": "x"}
+###
+POST /user/all
+Content-Type: application/json
+
+{"user_name": "ann", "e-mail": "a@b", "password": "x", "failedLogins": 3}
+###
+POST /user/all
+Content-Type: application/json
+
+{"name": "ann", "email": "a@b"}
+###
+GET /item
+###
+POST /item
+Content-Type: application/json
+
+{"_id": 9, "hidden": "x", "a \"b\"": 5, "constant": 1, "stamp": "then", "shown": 8, "secret": "new", "total": 1}
+###
+POST /item
+Content-Type: application/json
+
+{"take": 50, "cost": 3}
+###
+POST /item
+Content-Type: application/json
+
+{"_id": "x"}
+###

@@ -405,8 +405,15 @@ private:
 inline void write(JsonWriter &w, const String &s) { w.string(s); }
 inline void write(JsonWriter &w, Boolean b) { w.raw(b ? "true" : "false"); }
 inline void write(JsonWriter &w, Int v) { w.raw(rt::str(v)); }
-inline void write(JsonWriter &w, Double v) { w.raw(rt::str(v)); }
-inline void write(JsonWriter &w, Float v) { w.raw(rt::str(v)); }
+// JSON has no NaN and infinities: they are strings, as in Jackson.
+inline void write(JsonWriter &w, Double v) {
+    if (v - v == 0) w.raw(rt::str(v));
+    else w.string(rt::str(v));
+}
+inline void write(JsonWriter &w, Float v) {
+    if (v - v == 0) w.raw(rt::str(v));
+    else w.string(rt::str(v));
+}
 inline void write(JsonWriter &w, Char c) { w.string(rt::str(c)); }
 
 template <class T, class = void>
@@ -423,10 +430,20 @@ void write(JsonWriter &w, const util::Set<T> &l);
 template <class K, class V>
 void write(JsonWriter &w, const util::Map<K, V> &m);
 
-// User classes: their properties; library values: their toString().
+// What the Object holds.
+inline void write(JsonWriter &w, const Any &v) {
+    ObjView held = v.view();
+    held.ops->json(held.p, w);
+}
+
+// Classes of a hierarchy: the properties of the object's own class. Other
+// user classes: their properties; library values: their toString().
 template <class T>
 void write(JsonWriter &w, const T &v) {
-    if constexpr (has_json<T>::value) {
+    if constexpr (std::is_base_of_v<Poly, T>) {
+        Poly &object = const_cast<Poly &>(static_cast<const Poly &>(v));
+        if (!object.coil_json_any(w)) w.string(object.coil_str());
+    } else if constexpr (has_json<T>::value) {
         const_cast<T &>(v).coil_json(w);
     } else {
         w.string(rt::str(v));
@@ -465,6 +482,17 @@ void write(JsonWriter &w, const util::Map<K, V> &m) {
     }
     w.end_object();
 }
+
+} // namespace web
+
+namespace rt {
+template <class U>
+void write_json(const void *p, web::JsonWriter &w) {
+    web::write(w, *static_cast<const U *>(p));
+}
+} // namespace rt
+
+namespace web {
 
 // ---- JSON request bodies (Jackson's defaults, as Spring Boot configures them) ----
 // A parsed document, then read into the parameter's type. Unknown properties
@@ -781,6 +809,56 @@ void json_scalar(const JsonValue &v, Nullable<T> &out) {
     }
 }
 
+// Library values that are written as text.
+template <class T>
+constexpr bool is_text_value =
+    std::is_same_v<T, util::Date> || std::is_same_v<T, util::DateTime> || std::is_same_v<T, util::Instant> ||
+    std::is_same_v<T, util::Duration> || std::is_same_v<T, util::UUID>;
+
+template <class T>
+constexpr const char *text_value_name() {
+    if constexpr (std::is_same_v<T, util::Date>) return "Date";
+    else if constexpr (std::is_same_v<T, util::DateTime>) return "DateTime";
+    else if constexpr (std::is_same_v<T, util::Instant>) return "Instant";
+    else if constexpr (std::is_same_v<T, util::Duration>) return "Duration";
+    else return "UUID";
+}
+
+template <class T>
+void json_text_value(const JsonValue &v, Nullable<T> &out) {
+    const char *type = text_value_name<T>();
+    if (v.kind == JsonValue::STRING) {
+        if (v.text.find_first_not_of(" \t\r\n") == String::npos) { // Jackson: no value
+            out = null;
+            return;
+        }
+        try {
+            if constexpr (std::is_same_v<T, util::UUID>) out = T::fromString(v.text);
+            else out = T::parse(v.text);
+        } catch (const Panic &e) {
+            throw JsonError(String("Cannot deserialize value of type `") + type + "` from String \"" + v.text +
+                            "\": " + e.what());
+        }
+        return;
+    }
+    // Seconds, with a fraction if there is one.
+    if constexpr (std::is_same_v<T, util::Instant> || std::is_same_v<T, util::Duration>) {
+        if (v.kind == JsonValue::NUMBER && v.text.find_first_of("eE") == String::npos) {
+            std::size_t dot = v.text.find('.');
+            String fraction = dot == String::npos ? String("") : String(v.text.substr(dot + 1, 9));
+            fraction.resize(9, '0');
+            Int nanos = std::strtoll(fraction.c_str(), nullptr, 10);
+            errno = 0;
+            Int seconds = std::strtoll(v.text.c_str(), nullptr, 10);
+            if (errno == 0) {
+                out = T::make(seconds, v.text[0] == '-' ? -nanos : nanos);
+                return;
+            }
+        }
+    }
+    json_mismatch(type, v);
+}
+
 template <class T, class = void>
 struct has_json_read : std::false_type {};
 template <class T>
@@ -840,11 +918,43 @@ void read_into(const JsonValue &v, Nullable<util::Map<K, V>> &out) {
     out = std::move(m);
 }
 
+// An Object: a Map<String, Object>, List<Object>, String, Int, Double or Boolean.
+inline void read_any(const JsonValue &v, Nullable<Any> &out) {
+    switch (v.kind) {
+    case JsonValue::NUL: out = null; break;
+    case JsonValue::BOOL: out = Any(Boolean(v.boolean)); break;
+    case JsonValue::STRING: out = Any(v.text); break;
+    case JsonValue::NUMBER: {
+        errno = 0;
+        Int whole = std::strtoll(v.text.c_str(), nullptr, 10);
+        if (errno == 0 && v.text.find_first_of(".eE") == String::npos) out = Any(whole);
+        else out = Any(Double(std::strtod(v.text.c_str(), nullptr)));
+        break;
+    }
+    case JsonValue::ARRAY: {
+        Nullable<util::List<Any>> list;
+        read_into(v, list);
+        out = Any(list.unchecked());
+        break;
+    }
+    case JsonValue::OBJECT: {
+        Nullable<util::Map<String, Any>> map;
+        read_into(v, map);
+        out = Any(map.unchecked());
+        break;
+    }
+    }
+}
+
 template <class T>
 void read_into(const JsonValue &v, Nullable<T> &out) {
     if constexpr (std::is_same_v<T, Int> || std::is_same_v<T, Double> || std::is_same_v<T, Float> ||
                   std::is_same_v<T, Boolean> || std::is_same_v<T, Char> || std::is_same_v<T, String>) {
         detail::json_scalar(v, out);
+    } else if constexpr (detail::is_text_value<T>) {
+        detail::json_text_value(v, out);
+    } else if constexpr (std::is_same_v<T, Any>) {
+        read_any(v, out);
     } else if constexpr (detail::has_json_read<T>::value) {
         if (v.kind != JsonValue::OBJECT) detail::json_mismatch(detail::json_type((T *)nullptr), v);
         if constexpr (detail::has_json_new<T>::value) {
@@ -1024,12 +1134,22 @@ private:
     }
 
     void body_of(const Nullable<String> &s) { reply(s); }
+    // Text if the Object is a String, as in Spring.
+    void body_of(const Nullable<Any> &v) {
+        if (v.is_null()) return;
+        if (const String *s = v.unchecked().view().as<String>()) text(*s);
+        else json_of(v.unchecked());
+    }
 
     template <class T>
     void body_of(const Nullable<T> &v) {
-        if (v.is_null()) return;
+        if (!v.is_null()) json_of(v.unchecked());
+    }
+
+    template <class T>
+    void json_of(const T &v) {
         JsonWriter w;
-        write(w, v.unchecked());
+        write(w, v);
         response.has_body = true;
         response.body = std::move(w.out);
         response.content_type = produces_ ? produces_ : "application/json";

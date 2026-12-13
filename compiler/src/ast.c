@@ -152,7 +152,7 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         dump_expr(d, e->as.binary.rhs, depth + 1);
         break;
     case EXPR_ASSIGN:
-        dump_expr(d, e->as.assign.target, depth + 1);
+        if (!e->as.assign.compound) dump_expr(d, e->as.assign.target, depth + 1);
         dump_expr(d, e->as.assign.value, depth + 1);
         break;
     case EXPR_INSTANCEOF: dump_expr(d, e->as.instanceof_.object, depth + 1); break;

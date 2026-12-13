@@ -1,0 +1,124 @@
+tests/sema/errors/relations/src/a/Wrong.cl:44:16: error: @ManyToOne takes no list here
+   44 |     @ManyToOne(optional = {true})
+      |                ^~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:78:5: error: a field takes only one of @ManyToOne, @OneToOne, @OneToMany and @ManyToMany
+   78 |     @OneToOne
+      |     ^~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:86:13: error: @Column takes no annotation here
+   86 |     @Column(name = @Id)
+      |             ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:88:13: error: @Column takes no list here
+   88 |     @Column(name = {"a"})
+      |             ^~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:91:5: error: annotation '@ManyToOne' cannot be used on a method
+   91 |     @ManyToOne
+      |     ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Cycle.cl:12:18: error: field 'parent' makes 'a.Cycle' contain itself; objects are values, so a class cannot contain an instance of itself (store the other's id in a field instead)
+   12 |     public Cycle parent;
+      |                  ^~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:25:18: error: field 'notList' makes 'a.Other' contain itself; objects are values, so a class cannot contain an instance of itself (store the other's id in a field instead)
+   25 |     public Other notList;
+      |                  ^~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:20:12: error: field 'bare' of entity 'a.Wrong' refers to entity 'a.Third': say how with @ManyToOne or @OneToOne, or leave it out with @Transient
+   20 |     public Third bare;
+      |            ^~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:21:12: error: field 'bareList' of entity 'a.Wrong' refers to entity 'a.Other': say how with @OneToMany or @ManyToMany, or leave it out with @Transient
+   21 |     public List<Other> bareList;
+      |            ^~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:23:12: error: a @ManyToOne field must be an @Entity class, not 'a.Plain'
+   23 |     public Plain plain;
+      |            ^~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:25:12: error: a @OneToMany field must be a List or Set of an @Entity class, not 'a.Other'
+   25 |     public Other notList;
+      |            ^~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:27:12: error: a @ManyToOne field must be an @Entity class, not 'List<a.Third>'
+   27 |     public List<Third> notOne;
+      |            ^~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:45:12: error: field 'optional' of entity 'a.Wrong' refers to entity 'a.Third': say how with @ManyToOne or @OneToOne, or leave it out with @Transient
+   45 |     public Third optional;
+      |            ^~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:48:5: error: a @ManyToOne field cannot have @Column; use @JoinColumn
+   48 |     @ManyToOne
+      |     ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:57:5: error: @JoinColumn needs @ManyToOne or @OneToOne on the field
+   57 |     @JoinColumn(name = "y")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:60:5: error: @JoinColumn cannot be used with @OneToMany; the other entity's @ManyToOne field has the column
+   60 |     @JoinColumn(name = "y")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:63:5: error: @JoinTable cannot be used with @ManyToOne
+   63 |     @JoinTable(name = "y")
+      |     ^~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:80:5: error: a @ManyToOne field cannot be static
+   80 |     @ManyToOne
+      |     ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:28:5: error: @OneToMany needs mappedBy = "...", the @ManyToOne field of 'a.Other' that refers to 'a.Wrong'
+   28 |     @OneToMany
+      |     ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:30:27: error: 'nope' is not a @ManyToOne field of 'a.Other' that refers to 'a.Wrong'
+   30 |     @OneToMany(mappedBy = "nope")
+      |                           ^~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:32:27: error: 'wrongs' is not a @ManyToOne field of 'a.Other' that refers to 'a.Wrong'
+   32 |     @OneToMany(mappedBy = "wrongs")
+      |                           ^~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:34:28: error: 'wrongs' is not a @ManyToMany field of 'a.Other' that refers to 'a.Wrong'
+   34 |     @ManyToMany(mappedBy = "wrongs")
+      |                            ^~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:36:5: error: @OneToOne cannot have 'mappedBy': objects are values, so 'a.Wrong' and 'a.Third' cannot contain each other; declare the relation on one side, and find the other with a repository query
+   36 |     @OneToOne(mappedBy = "wrong")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:38:26: error: @ManyToOne needs a constant of CascadeType here: ALL, PERSIST, MERGE, REMOVE, REFRESH, DETACH
+   38 |     @ManyToOne(cascade = CascadeType.SOME)
+      |                          ^~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:40:44: error: @ManyToOne needs a constant of CascadeType here: ALL, PERSIST, MERGE, REMOVE, REFRESH, DETACH
+   40 |     @ManyToOne(cascade = {CascadeType.ALL, 1})
+      |                                            ^
+tests/sema/errors/relations/src/a/Wrong.cl:42:24: error: @ManyToOne needs a constant of FetchType here: LAZY, EAGER
+   42 |     @ManyToOne(fetch = CascadeType.ALL)
+      |                        ^~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:46:16: error: @ManyToOne has no argument 'orphanRemoval' (it takes fetch, cascade or optional)
+   46 |     @ManyToOne(orphanRemoval = true)
+      |                ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:56:18: error: column 'bare_id' of entity 'a.Wrong' is already mapped by field 'first'
+   56 |     public Third second;
+      |                  ^~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:69:16: error: @JoinTable argument 'joinColumns' must be one @JoinColumn(name = "...")
+   69 |     @JoinTable(joinColumns = "x")
+      |                ^~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:71:5: error: both columns of table 'wrong_same_columns' are called 'a'; name them with @JoinTable
+   71 |     @ManyToMany
+      |     ^~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:75:16: error: @JoinTable argument 'joinColumns' must be a @JoinColumn
+   75 |     @JoinTable(joinColumns = @Id)
+      |                ^~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:10:16: error: no query for repository method 'findByThirdName2': there is no property 'thirdName2' in entity 'a.Fine' (it has id, third)
+   10 |     List<Fine> findByThirdName2(String name);
+      |                ^~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:11:16: error: no query for repository method 'findByThirdNope': there is no property 'thirdNope' in entity 'a.Fine' (it has id, third)
+   11 |     List<Fine> findByThirdNope(String name);
+      |                ^~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:12:32: error: parameter 'name' of 'findByThirdName' must be 'String' for property 'thirdName', not 'Int'
+   12 |     List<Fine> findByThirdName(Int name);
+      |                                ^~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:13:28: error: parameter 'id' of 'findByThird' must be 'a.Third' for property 'third', not 'Int'
+   13 |     List<Fine> findByThird(Int id);
+      |                            ^~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:14:16: error: 'GreaterThan' in 'findByThirdGreaterThan' cannot compare 'third', which is an entity
+   14 |     List<Fine> findByThirdGreaterThan(Third third);
+      |                ^~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:15:16: error: 'Like' in 'findByThirdLike' needs a String property, and 'third' is 'a.Third'
+   15 |     List<Fine> findByThirdLike(String third);
+      |                ^~~~~~~~~~~~~~~
+tests/sema/errors/relations/src/a/FineRepository.cl:16:16: error: no query for repository method 'findByThirds': there is no property 'thirds' in entity 'a.Fine' (it has id, third)
+   16 |     List<Fine> findByThirds(Third third);
+      |                ^~~~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:67:24: error: table 'third' for field 'tableTaken' is already the table of entity 'a.Third'; name one with @JoinTable(name = "...")
+   67 |     public List<Third> tableTaken;
+      |                        ^~~~~~~~~~
+tests/sema/errors/relations/src/a/Wrong.cl:83:16: error: field 'far' refers to entity 'b.Far', which is not in the application's package, or below it
+   83 |     public Far far;
+      |                ^~~
+tests/sema/errors/relations/src/b/Far.cl:7:14: warning: entity 'b.Far' gets no table: it isn't in the package of an @Application class, or below it
+    7 | public class Far {
+      |              ^~~
+coil: 40 errors

@@ -1,0 +1,16 @@
+ INFO t.Main : Optional[one] Optional.empty true true
+ INFO t.Main : one other
+ INFO t.Main : null made
+ INFO t.Main : Optional[3] Optional.empty
+ INFO t.Main : false Optional[one!]
+ INFO t.Main : Optional[one] Optional.empty
+ INFO t.Main : present one
+ INFO t.Main : absent
+ INFO t.Main : true false
+ INFO t.Main : true false
+ INFO t.Main : one
+ INFO t.Main : t.Missing: no 2
+ INFO t.Main : NoSuchElementException: No value present
+ INFO t.Main : NullPointerException: Optional.of() argument is null
+--- stderr
+--- exit 0

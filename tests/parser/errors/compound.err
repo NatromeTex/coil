@@ -1,0 +1,13 @@
+tests/parser/errors/compound.cl:5:15: error: invalid assignment target
+    5 |         i + 1 += 2;
+      |               ^~
+tests/parser/errors/compound.cl:6:16: error: invalid assignment target
+    6 |         next() += 1;
+      |                ^~
+tests/parser/errors/compound.cl:7:14: error: expected expression, found ';'
+    7 |         i += ;
+      |              ^
+tests/parser/errors/compound.cl:8:12: error: expected expression, found '='
+    8 |         i+ = 1;
+      |            ^
+coil: 4 errors

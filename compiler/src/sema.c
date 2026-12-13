@@ -1,5 +1,8 @@
 #include "coil/sema.h"
 
+#include "coil/json.h"
+
+#include <ctype.h>
 #include <errno.h>
 #include <math.h>
 #include <stdarg.h>
@@ -67,6 +70,7 @@ typedef struct {
     ClassSym *override_cls; /* coil.lang.Override: implicitly imported */
     ClassSym *coil_app_cls; /* coil.boot.CoilApplication */
     ClassSym *request_cls;  /* coil.http.Request */
+    ClassSym *optional_cls, *crud_cls, *jpa_cls, *page_cls, *sort_cls, *pageable_cls; /* coil.util, coil.data */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
     ClassSym *entry;
     bool saw_entry_header; /* an 'entry' line exists, even if it failed */
@@ -241,6 +245,14 @@ static void error_in(Sema *S, const FileScope *f, Span sp, const char *fmt, ...)
     va_list ap;
     va_start(ap, fmt);
     report_in(S, DIAG_ERROR, f, sp, fmt, ap);
+    va_end(ap);
+}
+
+static void warning_in(Sema *S, const FileScope *f, Span sp, const char *fmt, ...) COIL_PRINTF(4, 5);
+static void warning_in(Sema *S, const FileScope *f, Span sp, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    report_in(S, DIAG_WARNING, f, sp, fmt, ap);
     va_end(ap);
 }
 
@@ -993,6 +1005,17 @@ static bool unify(const Binds *B, Type p, Type a) {
     return true;
 }
 
+/* The same for an argument. A parameter of type T takes subtypes of what T
+ * already is, from the target type or an argument before it. */
+static bool unify_arg(const Binds *B, Type p, Type a) {
+    if (p.kind == TY_PARAM) {
+        bool own = p.meth && p.meth == B->m, cls = !p.meth && B->cls && p.cls == B->cls;
+        if (own && B->mbd[p.param] && assignable(a, B->mb[p.param], NULL)) return true;
+        if (cls && B->cbd[p.param] && assignable(a, B->cb[p.param], NULL)) return true;
+    }
+    return unify(B, p, a);
+}
+
 /* Does t mention type parameter `param` of class `cls` (or of method m)? */
 static bool mentions(Type t, const ClassSym *cls, const MethodSym *m, unsigned param) {
     if (t.kind == TY_PARAM) return t.param == param && (m ? t.meth == m : (!t.meth && t.cls == cls));
@@ -1046,7 +1069,7 @@ static bool prepare(MethodSym *m, const Type *targs, const Type *args, size_t ar
             if (var && !m->varargs) break;
             Type pt = param_at(m->params, m, i, var);
             if (!infer_cls) pt = subst(pt, m->owner, targs);
-            if (!unify(&B, pt, args[i])) {
+            if (!unify_arg(&B, pt, args[i])) {
                 c->infer_failed = c->infer_conflict = true;
                 return false;
             }
@@ -1325,6 +1348,36 @@ static void note_packing(Expr *e, const Resolved *r) {
     }
 }
 
+/* Like check_args, for a call of list's `name` through recv. If only one
+ * method can be meant, its parameter types help to infer the type arguments
+ * of calls among the arguments: found.orElse(ResponseEntity.notFound()). */
+static Type *check_args_for(Sema *S, const ExprList *args, MethodSym **list, size_t n, StrView name, Type recv) {
+    const MethodSym *m = NULL;
+    size_t fits = 0;
+    for (size_t i = 0; i < n; i++) {
+        if (!sv_eq(list[i]->name, name) || list[i]->kind == MK_BRIDGE) continue;
+        if (list[i]->param_count != args->count && !list[i]->varargs && !list[i]->variadic) continue;
+        m = list[i];
+        fits++;
+    }
+    if (fits != 1 || m->varargs || m->variadic) m = NULL;
+    Type *types = xmalloc((args->count + 1) * sizeof *types);
+    for (size_t i = 0; i < args->count; i++) {
+        Expr *a = args->items[i];
+        bool helps = m && (a->kind == EXPR_CALL || a->kind == EXPR_NEW);
+        Type p = helps ? m->params[i] : ty(TY_ERROR);
+        for (unsigned k = 0; helps && k < m->tparam_count; k++) helps = !mentions(p, NULL, m, k);
+        const Type *targs = helps && recv.kind == TY_OBJECT ? owner_args(recv, m->owner) : NULL;
+        if (targs) {
+            p = subst(p, m->owner, targs);
+        } else {
+            for (unsigned k = 0; helps && k < m->owner->tparam_count; k++) helps = !mentions(p, m->owner, NULL, k);
+        }
+        types[i] = helps ? check_value_to(S, a, p) : check_value(S, a);
+    }
+    return types;
+}
+
 /* Checks call/new arguments; returns their types (caller frees). */
 static Type *check_args(Sema *S, const ExprList *args) {
     Type *types = xmalloc((args->count + 1) * sizeof *types);
@@ -1522,7 +1575,9 @@ static Type check_new(Sema *S, Expr *e) {
             ct = resolve_type(S, t);
         }
     }
-    Type *types = check_args(S, args);
+    bool known = ct.kind == TY_OBJECT && !diamond;
+    Type *types = known ? check_args_for(S, args, ct.cls->ctors, ct.cls->ctor_count, ct.cls->name, ct)
+                        : check_args(S, args);
     Resolved r = {0};
     bool found = false;
     if (diamond) {
@@ -1679,14 +1734,14 @@ static Type check_call(Sema *S, Expr *e) {
         error(S, callee->span, "expression is not callable");
     }
 
-    Type *types = check_args(S, args);
+    size_t n = 0;
+    MethodSym **ms = target ? class_methods(target, &n) : NULL;
+    Type *types = check_args_for(S, args, ms, n, name, recv);
     Resolved r = {0};
     bool found = false;
     if (target) {
         Span where = callee->kind == EXPR_MEMBER ? nsp : e->span;
         const Type *expect = S->expect_expr == e ? &S->expect : NULL;
-        size_t n;
-        MethodSym **ms = class_methods(target, &n);
         found = resolve_in(S, ms, n, name, where, recv, expect, types, args->items, args->count, &r);
     }
     free(types);
@@ -1731,6 +1786,15 @@ static Type check_call(Sema *S, Expr *e) {
             return set_type(e, ty(TY_ERROR));
         }
     }
+    if (target == S->optional_cls && m->tparam_count && sv_eq_cstr(name, "orElseThrow")) {
+        Type x = r.margs[0]; /* orElseThrow(() -> new NotFound()) throws it */
+        if (!is_throwable(S, x)) {
+            error(S, args->items[0]->span, "orElseThrow() needs an exception class (a subclass of Throwable), not '%s'",
+                  type_name(x));
+            return set_type(e, ty(TY_ERROR));
+        }
+        note_throw(S, x, nsp, NULL);
+    }
     note_packing(e, &r);
     note_throws(S, m, callee->kind == EXPR_MEMBER ? nsp : e->span);
     if (is_static_method(m) && m->owner->tparam_count && !m->owner->static_only && r.targs) {
@@ -1741,10 +1805,16 @@ static Type check_call(Sema *S, Expr *e) {
     return set_type(e, r.ret);
 }
 
+static Type binary_type(Sema *S, Expr *e, Type l, Type r);
+
 static Type check_binary(Sema *S, Expr *e) {
-    TokenKind op = e->as.binary.op;
     Type l = check_value(S, e->as.binary.lhs);
     Type r = check_value(S, e->as.binary.rhs);
+    return binary_type(S, e, l, r);
+}
+
+static Type binary_type(Sema *S, Expr *e, Type l, Type r) {
+    TokenKind op = e->as.binary.op;
     if (l.kind == TY_ERROR || r.kind == TY_ERROR) return set_type(e, ty(TY_ERROR));
 
     Type result = ty(TY_ERROR);
@@ -1825,7 +1895,8 @@ static Type check_assign(Sema *S, Expr *e) {
                 if (target->sym.field->autowired) {
                     error(S, target->span, "cannot assign to @Autowired field '" SV_FMT "'; it is final once injected",
                           SV_ARG(target->sym.field->name));
-                } else if ((target->sym.field->modifiers & MOD_FINAL) && !blank_final_init(S, target)) {
+                } else if ((target->sym.field->modifiers & MOD_FINAL) &&
+                           (e->as.assign.compound || !blank_final_init(S, target))) {
                     error(S, target->span, "cannot assign to final field '" SV_FMT "'",
                           SV_ARG(target->sym.field->name));
                 }
@@ -1837,6 +1908,24 @@ static Type check_assign(Sema *S, Expr *e) {
     } else {
         check_expr(S, target);
         error(S, target->span, "cannot assign to this expression");
+    }
+    if (e->as.assign.compound) {
+        /* target = (T)(target op x): the numeric result is cast back, as in Java. */
+        Expr *bin = e->as.assign.value;
+        Type r = check_value(S, bin->as.binary.rhs);
+        Type vt = binary_type(S, bin, tt, r);
+        if (vt.kind == TY_ERROR) return set_type(e, tt);
+        if (is_numeric(vt) && is_numeric(tt) && vt.kind != tt.kind) {
+            Expr *cast = ZNEW(S, Expr);
+            cast->kind = EXPR_CAST;
+            cast->span = bin->span;
+            cast->as.cast.operand = bin;
+            e->as.assign.value = cast;
+            set_type(cast, tt);
+        } else {
+            check_assignable(S, vt, tt, bin, "");
+        }
+        return set_type(e, tt);
     }
     Type vt = check_value_to(S, e->as.assign.value, tt);
     const Expr *val = e->as.assign.value;
@@ -2732,7 +2821,7 @@ static const char *const instant_fields[] = {"Instant EPOCH", NULL};
 static const char *const duration_members[] = {
     "static Duration ofDays(Int)", "static Duration ofHours(Int)", "static Duration ofMinutes(Int)",
     "static Duration ofSeconds(Int)", "static Duration ofSeconds(Int, Int)", "static Duration ofMillis(Int)",
-    "static Duration ofNanos(Int)", "static Duration between(Instant, Instant)",
+    "static Duration ofNanos(Int)", "static Duration parse(String)", "static Duration between(Instant, Instant)",
     "static Duration between(DateTime, DateTime)",
     "Int toDays()", "Int toHours()", "Int toMinutes()", "Int toSeconds()", "Int toMillis()", "Int toNanos()",
     "Int getSeconds()", "Int getNano()",
@@ -2818,7 +2907,67 @@ static const LibDef function_defs[] = {
      true, predicate_members, false, NULL, true},
 };
 
+/* coil.util.Optional (runtime/include/coil/util/optional.hpp). */
+static const char *const optional_members[] = {
+    "static Optional<T> of(T)", "static Optional<T> ofNullable(T)", "static Optional<T> empty()",
+    "Boolean isPresent()", "Boolean isEmpty()", "T get()", "T orElse(T)", "T orElseGet(Supplier<T>)",
+    "T orElseThrow()", "<X> T orElseThrow(Supplier<X>)", "void ifPresent(Consumer<T>)",
+    "void ifPresentOrElse(Consumer<T>, Runnable)", "Optional<T> filter(Predicate<T>)",
+    "<U> Optional<U> map(Function<T, U>)", "<U> Optional<U> flatMap(Function<T, Optional<U>>)",
+    "String toString()", "Int hashCode()", "Boolean equals(Optional<T>)", NULL,
+};
+
+/* coil.data (runtime/include/coil/data/repository.hpp). A library class
+ * lists the methods it inherits, too. */
+static const char *const sort_members[] = {
+    "static Sort by(String...)", "static Sort unsorted()", "Sort ascending()", "Sort descending()", "Sort and(Sort)",
+    "Boolean isSorted()", "Boolean isUnsorted()",
+    "String toString()", "Int hashCode()", "Boolean equals(Sort)", NULL,
+};
+#define PAGEABLE_MEMBERS                                                                                       \
+    "Boolean isPaged()", "Boolean isUnpaged()", "Int getPageNumber()", "Int getPageSize()", "Int getOffset()", \
+    "Sort getSort()", "Boolean hasPrevious()", "Pageable next()", "Pageable previousOrFirst()",                \
+    "Pageable first()", "String toString()", "Int hashCode()", "Boolean equals(Pageable)"
+static const char *const pageable_members[] = {"static Pageable unpaged()", PAGEABLE_MEMBERS, NULL};
+static const char *const page_request_members[] = {
+    "static PageRequest of(Int, Int)", "static PageRequest of(Int, Int, Sort)", "static PageRequest ofSize(Int)",
+    "PageRequest withPage(Int)", "PageRequest withSort(Sort)", PAGEABLE_MEMBERS, NULL,
+};
+static const char *const page_members[] = {
+    "List<T> getContent()", "Int getTotalElements()", "Int getTotalPages()", "Int getNumber()", "Int getSize()",
+    "Int getNumberOfElements()", "Sort getSort()", "Pageable getPageable()", "Boolean hasContent()",
+    "Boolean isEmpty()", "Boolean hasNext()", "Boolean hasPrevious()", "Boolean isFirst()", "Boolean isLast()",
+    "Pageable nextPageable()", "Pageable previousPageable()", "void forEach(Consumer<T>)",
+    "<U> Page<U> map(Function<T, U>)",
+    "String toString()", "Int hashCode()", "Boolean equals(Page<T>)", NULL,
+};
+#define CRUD_MEMBERS                                                                                            \
+    "abstract T save(T)", "abstract List<T> saveAll(Iterable<T>)", "abstract Optional<T> findById(ID)",         \
+    "abstract Boolean existsById(ID)", "abstract List<T> findAll()",                                            \
+    "abstract List<T> findAllById(Iterable<ID>)", "abstract Int count()", "abstract void deleteById(ID)",       \
+    "abstract void delete(T)", "abstract void deleteAllById(Iterable<ID>)",                                     \
+    "abstract void deleteAll(Iterable<T>)", "abstract void deleteAll()"
+static const char *const crud_members[] = {CRUD_MEMBERS, NULL};
+static const char *const jpa_members[] = {
+    CRUD_MEMBERS, "abstract List<T> findAll(Sort)", "abstract Page<T> findAll(Pageable)", NULL,
+};
+
+static const LibDef data_defs[] = {
+    {"Sort", "Sort", "coil.data.Sort", "::coil::data::Sort", {0}, 0, NULL, false, sort_members, false, NULL, false},
+    {"Pageable", "Pageable", "coil.data.Pageable", "::coil::data::Pageable", {0}, 0, NULL, false, pageable_members,
+     false, NULL, false},
+    {"PageRequest", "PageRequest", "coil.data.PageRequest", "::coil::data::PageRequest", {0}, 0, "Pageable", false,
+     page_request_members, false, NULL, false},
+    {"Page", "Page", "coil.data.Page", "::coil::data::Page", {"T"}, 1, NULL, false, page_members, false, NULL, false},
+    {"CrudRepository", "CrudRepository", "coil.data.CrudRepository", "::coil::data::CrudRepository", {"T", "ID"}, 2,
+     NULL, true, crud_members, false, NULL, true},
+    {"JpaRepository", "JpaRepository", "coil.data.JpaRepository", "::coil::data::JpaRepository", {"T", "ID"}, 2,
+     "CrudRepository<T, ID>", true, jpa_members, false, NULL, true},
+};
+
 static const LibDef util_defs[] = {
+    {"Optional", "Optional", "coil.util.Optional", "::coil::util::Optional", {"T"}, 1, NULL, false, optional_members,
+     false, NULL, false},
     {"Iterable", "Iterable", "coil.util.Iterable", "::coil::util::Iterable", {"T"}, 1, NULL, true, iterable_members, false, NULL, false},
     {"Collection", "Collection", "coil.util.Collection", "::coil::util::Collection", {"T"}, 1, "Iterable<T>", true,
      collection_members, false, NULL, false},
@@ -2928,6 +3077,25 @@ static const struct {
     {"coil.web.RequestParam", LIB_WEB_PARAM},
     {"coil.web.RequestHeader", LIB_WEB_PARAM},
     {"coil.web.RequestBody", LIB_WEB_PARAM},
+    {"coil.data.Entity", LIB_ENTITY},
+    {"coil.data.Table", LIB_TABLE},
+    {"coil.data.Id", LIB_ID},
+    {"coil.data.GeneratedValue", LIB_GENERATED},
+    {"coil.data.Column", LIB_COLUMN},
+    {"coil.data.Transient", LIB_TRANSIENT},
+    {"coil.data.ManyToOne", LIB_RELATION},
+    {"coil.data.OneToOne", LIB_RELATION},
+    {"coil.data.OneToMany", LIB_RELATION},
+    {"coil.data.ManyToMany", LIB_RELATION},
+    {"coil.data.JoinColumn", LIB_JOIN_COLUMN},
+    {"coil.data.JoinTable", LIB_JOIN_TABLE},
+    {"coil.json.JsonIgnore", LIB_JSON_IGNORE},
+    {"coil.json.JsonProperty", LIB_JSON_PROPERTY},
+    {"coil.json.JsonAlias", LIB_JSON_ALIAS},
+    {"coil.data.Query", LIB_QUERY},
+    {"coil.data.Modifying", LIB_MODIFYING},
+    {"coil.data.Param", LIB_PARAM},
+    {"coil.data.Transactional", LIB_TRANSACTIONAL},
 };
 
 /* Methods of the builtin types (java.lang's String, Long, Double, ...). The
@@ -2992,6 +3160,7 @@ typedef struct {
     Sema *S;
     ClassSym *owner;
     const char *p;
+    MethodSym *method; /* whose type parameters are in scope, or NULL */
 } SigParser;
 
 static void sig_ws(SigParser *sp) {
@@ -3014,6 +3183,13 @@ static StrView sig_word(SigParser *sp) {
 static Type sig_type(SigParser *sp) {
     StrView w = sig_word(sp);
     Type t;
+    for (unsigned i = 0; sp->method && i < sp->method->tparam_count; i++) {
+        if (!sv_eq_cstr(w, sp->method->tparams[i])) continue;
+        t = ty_cls(TY_PARAM, NULL);
+        t.meth = sp->method;
+        t.param = i;
+        return t;
+    }
     for (unsigned i = 0; i < sp->owner->tparam_count; i++) {
         if (sv_eq_cstr(w, sp->owner->tparams[i])) {
             t = ty_cls(TY_PARAM, sp->owner);
@@ -3046,10 +3222,11 @@ static Type sig_type(SigParser *sp) {
     return ty_generic(c, args, n);
 }
 
-/* "static List<T> of(T...)", "T get(Int)", "List(Collection<T>)" */
+/* "static List<T> of(T...)", "T get(Int)", "List(Collection<T>)",
+ * "<U> Optional<U> map(Function<T, U>)" */
 static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
-    SigParser sp = {S, owner, sig};
     MethodSym *m = ZNEW(S, MethodSym);
+    SigParser sp = {S, owner, sig, m};
     m->owner = owner;
     m->modifiers = MOD_PUBLIC;
     m->kind = MK_USER;
@@ -3059,6 +3236,14 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     } else if (strncmp(sig, "abstract ", 9) == 0) {
         m->is_abstract = m->is_virtual = true;
         sp.p += 9;
+    }
+    if (*sp.p == '<') {
+        sp.p++;
+        StrView n = sig_word(&sp); /* one is enough so far */
+        m->tparams = arena_alloc(S->arena, sizeof *m->tparams);
+        m->tparams[0] = arena_strndup(S->arena, n.ptr, n.len);
+        m->tparam_count = 1;
+        sp.p++; /* '>' */
     }
     const char *save = sp.p;
     StrView first = sig_word(&sp);
@@ -3114,7 +3299,7 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
 /* "Double PI": a public static final constant of a library class.
  * "String X = text" also records a String constant's value. */
 static FieldSym *sig_field(Sema *S, ClassSym *owner, const char *sig, size_t index) {
-    SigParser sp = {S, owner, sig};
+    SigParser sp = {S, owner, sig, NULL};
     FieldSym *f = ZNEW(S, FieldSym);
     f->type = sig_type(&sp);
     StrView name = sig_word(&sp);
@@ -3163,6 +3348,12 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Comparable") == 0) S->comparable_cls = comparable_class = c;
         if (strcmp(d->display, "CoilApplication") == 0) S->coil_app_cls = c;
         if (strcmp(d->qualified, "coil.http.Request") == 0) S->request_cls = c;
+        if (strcmp(d->display, "Optional") == 0) S->optional_cls = c;
+        if (strcmp(d->display, "CrudRepository") == 0) S->crud_cls = c;
+        if (strcmp(d->display, "JpaRepository") == 0) S->jpa_cls = c;
+        if (strcmp(d->display, "Page") == 0) S->page_cls = c;
+        if (strcmp(d->display, "Sort") == 0) S->sort_cls = c;
+        if (strcmp(d->display, "Pageable") == 0) S->pageable_cls = c;
     }
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
@@ -3175,7 +3366,7 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
             for (size_t j = 0; j < k; j++) c->fields[j] = sig_field(S, c, d->fields[j], j);
         }
         if (d->super) {
-            SigParser sp = {S, c, d->super};
+            SigParser sp = {S, c, d->super, NULL};
             c->supers = ZNEW(S, Type);
             c->supers[0] = sig_type(&sp);
             c->super_count = 1;
@@ -3558,9 +3749,20 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         }
         return LIB_NONE;
     }
-    if (c->library == LIB_NONE || c->library == LIB_ACCESS_LEVEL || c->library == LIB_UTIL ||
-        c->library == LIB_BUILTIN) {
+    if (c->library == LIB_NONE || c->library == LIB_ACCESS_LEVEL || c->library == LIB_GENERATION_TYPE ||
+        c->library == LIB_UTIL || c->library == LIB_BUILTIN) {
         error(S, a->span, "'%s' is not an annotation", c->qualified);
+        return LIB_NONE;
+    }
+    for (size_t i = 0; i < a->arg_count; i++) {
+        const AnnotationArg *arg = &a->args[i];
+        if (!arg->nested && !arg->is_list) continue;
+        bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
+                                                : sv_eq_cstr(arg->name, "joinColumns") ||
+                                                      sv_eq_cstr(arg->name, "inverseJoinColumns");
+        if (c->library == LIB_JSON_ALIAS && arg->is_list) continue;
+        if (takes && (c->library == LIB_RELATION || c->library == LIB_JOIN_TABLE)) continue;
+        error(S, arg->span, "@%s takes no %s here", name, arg->nested ? "annotation" : "list");
         return LIB_NONE;
     }
     return c->library;
@@ -3707,6 +3909,13 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
                 } else {
                     ms->param_anns[k] = an;
                 }
+            } else if (lk == LIB_PARAM && m->kind == MEMBER_METHOD && c->is_interface) {
+                if (!ms->query_params) ms->query_params = zalloc(S, m->param_count * sizeof *ms->query_params);
+                if (ms->query_params[k]) error(S, an->span, "duplicate annotation '@%s'", qualname_str(S, &an->name));
+                ms->query_params[k] = an;
+            } else if (lk == LIB_PARAM) {
+                error(S, an->span, "@%s is only allowed on a parameter of a repository method",
+                      qualname_str(S, &an->name));
             } else if (lk != LIB_NONE) {
                 error(S, an->span, "annotation '@%s' cannot be used on a parameter", qualname_str(S, &an->name));
             }
@@ -3938,9 +4147,9 @@ static void add_object_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
     c->hash_code = hash_code;
 }
 
-/* Annotations of coil.boot work on the @Application class (its bean) only,
- * until components arrive. */
-static bool is_bean_class(const ClassSym *c) { return c->is_application || c->is_component; }
+/* Classes whose objects the container creates, and repositories, which the
+ * compiler implements. */
+static bool is_bean_class(const ClassSym *c) { return c->is_application || c->is_component || c->is_repository; }
 
 static bool needs_component(Sema *S, const ClassSym *c, const Annotation *a, const char *what) {
     if (is_bean_class(c)) return true;
@@ -3977,6 +4186,10 @@ static bool json_body_type_ok(Sema *S, Type t, int depth) {
         if (t.cls == S->map_cls) {
             return t.nargs == 2 && t.args[0].kind != TY_OBJECT && json_body_type_ok(S, t.args[0], depth + 1) &&
                    json_body_type_ok(S, t.args[1], depth + 1);
+        }
+        static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID"};
+        for (size_t i = 0; t.cls->library != LIB_NONE && i < sizeof values / sizeof *values; i++) {
+            if (sv_eq_cstr(t.cls->name, values[i])) return true;
         }
         return t.cls->library == LIB_NONE && !t.cls->is_component && !t.cls->is_application;
     default: return false;
@@ -4023,6 +4236,20 @@ static bool check_lifecycle(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         ok = false;
     }
     return ok;
+}
+
+/* @Transactional on a class, or on its method m. Repository methods are
+ * atomic without it; there it is accepted as in Spring, and does nothing. */
+static bool check_transactional(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
+    Type up;
+    if (c->is_interface && as_super(self_type((ClassSym *)c), S->crud_cls, &up)) return false;
+    if (!needs_component(S, c, a, "the container gives it the database")) return false;
+    if (m && ((m->modifiers & MOD_STATIC) || m->is_abstract)) {
+        error(S, a->span, "@%s method '" SV_FMT "' must not be %s", qualname_str(S, &a->name), SV_ARG(m->name),
+              m->is_abstract ? "abstract" : "static");
+        return false;
+    }
+    return true;
 }
 
 static void check_autowired_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a, bool has_value) {
@@ -4160,8 +4387,21 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             continue;
         }
+        if (k == LIB_ENTITY || k == LIB_TABLE) {
+            const Annotation **slot = k == LIB_ENTITY ? &c->entity_ann : &c->table_ann;
+            if (*slot) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            *slot = a;
+            continue;
+        }
+        if (k == LIB_TRANSACTIONAL) {
+            if (c->transactional_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            c->transactional_ann = a;
+            continue;
+        }
         if (k == LIB_VALUE || k == LIB_POST_CONSTRUCT || k == LIB_PRE_DESTROY || k == LIB_AUTOWIRED ||
-            k == LIB_WEB_PARAM) {
+            k == LIB_WEB_PARAM || k == LIB_ID || k == LIB_GENERATED || k == LIB_COLUMN || k == LIB_TRANSIENT ||
+            k == LIB_QUERY || k == LIB_MODIFYING || k == LIB_PARAM || k == LIB_RELATION || k == LIB_JOIN_COLUMN ||
+            k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -4182,12 +4422,19 @@ static void declare_members(Sema *S, ClassSym *c) {
     if (c->prefix_ann && !c->is_controller) {
         error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
     }
-    if (c->is_abstract && (c->is_application || c->is_component)) {
+    if (c->is_repository && (c->is_application || c->is_controller)) {
+        error(S, d->name_span, "repository '%s' cannot be @%s", c->qualified,
+              c->is_application ? "Application" : "RestController");
+        c->is_application = c->is_component = c->is_controller = false;
+    } else if (c->is_repository) {
+        c->is_component = false; /* @Repository only names it */
+    } else if (c->is_abstract && (c->is_application || c->is_component)) {
         error(S, d->name_span, "%s '%s' cannot be a component: the container must create it",
               c->is_interface ? "interface" : "abstract class", c->qualified);
         c->is_application = c->is_component = c->is_controller = false;
     }
     unsigned routes = 0;
+    bool all_transactional = c->transactional_ann && check_transactional(S, c, NULL, c->transactional_ann);
 
     FieldVec fields = {0};
     MethodVec methods = {0}, ctors = {0};
@@ -4196,7 +4443,10 @@ static void declare_members(Sema *S, ClassSym *c) {
         const Member *m = &d->members[i];
         AccessorSpec get = {0}, set = {0};
         const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL,
-                         *override_ann = NULL;
+                         *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
+                         *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
+                         *join_column = NULL, *join_table = NULL;
+        JsonInfo json = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
             LibraryKind lk = resolve_annotation(S, a);
@@ -4233,8 +4483,48 @@ static void declare_members(Sema *S, ClassSym *c) {
                 } else {
                     route = a;
                 }
+            } else if ((lk == LIB_ID || lk == LIB_GENERATED || lk == LIB_COLUMN || lk == LIB_TRANSIENT) &&
+                       m->kind == MEMBER_FIELD) {
+                const Annotation **slot = lk == LIB_ID          ? &id
+                                          : lk == LIB_GENERATED ? &generated
+                                          : lk == LIB_COLUMN    ? &column
+                                                                : &transient;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
+            } else if ((lk == LIB_RELATION || lk == LIB_JOIN_COLUMN || lk == LIB_JOIN_TABLE) &&
+                       m->kind == MEMBER_FIELD) {
+                const Annotation **slot = lk == LIB_RELATION      ? &relation
+                                          : lk == LIB_JOIN_COLUMN ? &join_column
+                                                                  : &join_table;
+                if (*slot && lk == LIB_RELATION) {
+                    error(S, a->span, "a field takes only one of @ManyToOne, @OneToOne, @OneToMany and @ManyToMany");
+                } else if (*slot) {
+                    error(S, a->span, "duplicate annotation '@%s'", an);
+                }
+                *slot = a;
+            } else if ((lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY || lk == LIB_JSON_ALIAS) &&
+                       (m->kind == MEMBER_FIELD || m->kind == MEMBER_METHOD)) {
+                const Annotation **slot = lk == LIB_JSON_IGNORE     ? &json.ignore_ann
+                                          : lk == LIB_JSON_PROPERTY ? &json.property_ann
+                                                                    : &json.alias_ann;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (m->modifiers & MOD_STATIC) {
+                    error(S, a->span, "@%s cannot be used on a static member: JSON has the object's properties", an);
+                }
+                *slot = a;
+                json.given = true;
+            } else if ((lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_TRANSACTIONAL) &&
+                       m->kind == MEMBER_METHOD) {
+                const Annotation **slot = lk == LIB_QUERY ? &query : lk == LIB_MODIFYING ? &modifying : &transactional;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
             } else if (lk == LIB_VALUE || lk == LIB_POST_CONSTRUCT || lk == LIB_PRE_DESTROY || lk == LIB_AUTOWIRED ||
-                       lk == LIB_ROUTE || lk == LIB_WEB_PARAM || lk == LIB_OVERRIDE) {
+                       lk == LIB_ROUTE || lk == LIB_WEB_PARAM || lk == LIB_OVERRIDE || lk == LIB_ENTITY ||
+                       lk == LIB_TABLE || lk == LIB_ID || lk == LIB_GENERATED || lk == LIB_COLUMN ||
+                       lk == LIB_TRANSIENT || lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_PARAM ||
+                       lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
+                       lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
+                       lk == LIB_JSON_ALIAS) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -4287,6 +4577,14 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->decl = m;
             f->owner = c;
             f->index = fields.len;
+            f->id_ann = id;
+            f->generated_ann = generated;
+            f->column_ann = column;
+            f->transient_ann = transient;
+            f->relation_ann = relation;
+            f->join_column_ann = join_column;
+            f->join_table_ann = join_table;
+            f->json = json;
             if (value_ann) check_value_field(S, c, f, value_ann);
             if (autowired) check_autowired_field(S, c, f, autowired, value_ann != NULL);
             vec_push(&fields, f);
@@ -4296,6 +4594,7 @@ static void declare_members(Sema *S, ClassSym *c) {
             MethodSym *ms = declare_method(S, c, m);
             check_method_shape(S, c, ms, m);
             ms->override_ann = override_ann;
+            ms->json = json;
             if (is_static_method(ms) && c->tparam_count && !ms->tparam_count) {
                 bool uses = type_mentions_class_param(ms->ret, c);
                 for (size_t k = 0; k < ms->param_count; k++) uses = uses || type_mentions_class_param(ms->params[k], c);
@@ -4306,6 +4605,15 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
             if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
+            ms->query_ann = query;
+            ms->modifying_ann = modifying;
+            if (transactional) {
+                if (check_transactional(S, c, ms, transactional)) ms->transactional_ann = transactional;
+            } else if (all_transactional && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) && !ms->is_abstract &&
+                       !post && !pre) {
+                ms->transactional_ann = c->transactional_ann; /* like Spring's proxies: the public methods */
+            }
+            c->transactional = c->transactional || ms->transactional_ann;
             if (route) {
                 declare_handler(S, c, ms, route, &routes);
             } else {
@@ -4347,7 +4655,7 @@ static void declare_members(Sema *S, ClassSym *c) {
         vec_push(&ctors, m);
     }
     for (size_t k = 0; k < ctors.len; k++) ctors.items[k]->overload = (unsigned)k + 1;
-    if (is_bean_class(c)) {
+    if (is_bean_class(c) && !c->is_repository) {
         /* Like Spring, the application class is instantiated as a bean. */
         for (size_t k = 0; k < ctors.len && !c->boot_ctor; k++) {
             if (ctors.items[k]->param_count == 0) c->boot_ctor = ctors.items[k];
@@ -4441,7 +4749,10 @@ static void add_bridge(Sema *S, ClassSym *c, MethodVec *bridges, MethodSym *s, M
     if (s->owner->library != LIB_NONE && !s->is_virtual) return; /* nothing to override in C++ */
     for (size_t i = 0; i < bridges->len; i++) {
         MethodSym *b = bridges->items[i];
-        if (sv_eq(b->name, s->name) && b->overload == s->overload) return;
+        if (!sv_eq(b->name, s->name) || b->overload != s->overload || b->param_count != s->param_count) continue;
+        bool same = true; /* a library class's overloads share their C++ name */
+        for (size_t k = 0; k < s->param_count; k++) same = same && type_eq(b->params[k], seen_from(s->params[k], s, self));
+        if (same) return;
     }
     MethodSym *b = new_method(S, c, "", MK_BRIDGE, seen_from(s->ret, s, self), MOD_PUBLIC, s->param_count);
     b->name = s->name;
@@ -4481,6 +4792,36 @@ static void check_field_clash(Sema *S, ClassSym *c, ClassSym *from, ClassSym *ot
     for (size_t i = 0; i < from->superclass_count; i++) check_field_clash(S, c, from->supers[i].cls, other);
 }
 
+/* A repository interface may declare a method that CrudRepository or
+ * JpaRepository has (List<User> findAll();). It stays the library's. */
+static void drop_redeclared(Sema *S, ClassSym *c, Type self) {
+    size_t kept = 0;
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i], *same = NULL;
+        for (size_t k = 0; k < c->super_count && m->decl && !is_static_method(m); k++) {
+            size_t n;
+            MethodSym **sm = class_methods(c->supers[k].cls, &n);
+            for (size_t j = 0; j < n; j++) {
+                if ((sm[j]->owner == S->crud_cls || sm[j]->owner == S->jpa_cls) && same_sig(m, sm[j], self)) same = sm[j];
+            }
+        }
+        if (!same) {
+            c->methods[kept++] = m;
+            continue;
+        }
+        const char *sig = signature(S, m);
+        Type ret = seen_from(same->ret, same, self);
+        if (m->decl->body || m->query_ann) {
+            error(S, m->decl->name_span, "'%s' is a method of '%s', which cannot be replaced; use another name", sig,
+                  class_label(same->owner));
+        } else if (!type_eq(m->ret, ret) && m->ret.kind != TY_ERROR && ret.kind != TY_ERROR) {
+            error(S, m->decl->name_span, "'%s' must return '%s', as it does in '%s'", sig, type_name(ret),
+                  class_label(same->owner));
+        }
+    }
+    c->method_count = kept;
+}
+
 static void link_class(Sema *S, ClassSym *c) {
     if (c->library != LIB_NONE || c->link_visit) return;
     c->link_visit = 1;
@@ -4489,6 +4830,8 @@ static void link_class(Sema *S, ClassSym *c) {
     S->cls = c;
     Type self = self_type(c);
     MethodVec vis = {0}, bridges = {0};
+    Type crud;
+    if (c->is_interface && as_super(self, S->crud_cls, &crud)) drop_redeclared(S, c, self);
     for (size_t i = 0; i < c->method_count; i++) vec_push(&vis, c->methods[i]);
 
     /* Overrides of the own methods. */
@@ -4712,8 +5055,8 @@ static void order_field_type(Sema *S, ClassSym *c, FieldSym *f, Type t, ClassVec
     if (d->visit == 1) {
         error_in(S, c->file, f->decl->name_span,
                  "field '" SV_FMT "' makes '%s' contain itself; objects are values, so a class "
-                 "cannot contain an instance of itself",
-                 SV_ARG(f->name), d->qualified);
+                 "cannot contain an instance of itself%s",
+                 SV_ARG(f->name), d->qualified, f->relation_ann ? " (store the other's id in a field instead)" : "");
         return;
     }
     order_containment(S, d, out);
@@ -4738,7 +5081,7 @@ static void order_containment(Sema *S, ClassSym *c, ClassVec *out) {
 
 /* Does this top-level statement of a constructor assign field f? */
 static bool assigns_field(const Stmt *s, const FieldSym *f) {
-    if (s->kind != STMT_EXPR || s->as.expr->kind != EXPR_ASSIGN) return false;
+    if (s->kind != STMT_EXPR || s->as.expr->kind != EXPR_ASSIGN || s->as.expr->as.assign.compound) return false;
     const Expr *t = s->as.expr->as.assign.target;
     if (t->ref != REF_FIELD || t->sym.field != f) return false;
     return t->kind == EXPR_NAME || t->as.member.object->kind == EXPR_THIS;
@@ -5067,8 +5410,851 @@ static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
     }
 }
 
-/* Pass 5: fold annotation arguments (@Value, bean names, routes) to their
- * constant strings. */
+/* ---- Entities (coil.data) ---- */
+
+/* Hibernate's snake-case naming strategy, Spring Boot's default, which also
+ * applies to names given in annotations: "OrderItem" -> "order_item". */
+static const char *snake_case(Sema *S, StrView n) {
+    StrBuf b = {0};
+    sb_append(&b, "");
+    for (size_t i = 0; i < n.len; i++) {
+        unsigned char c = (unsigned char)n.ptr[i];
+        if (i > 0 && i + 1 < n.len && isupper(c)) {
+            unsigned char before = (unsigned char)n.ptr[i - 1], after = (unsigned char)n.ptr[i + 1];
+            if ((islower(before) || isdigit(before)) && (islower(after) || isdigit(after))) sb_append(&b, "_");
+        }
+        char out = c == '.' ? '_' : (char)tolower(c);
+        sb_append_n(&b, &out, 1);
+    }
+    const char *s = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+    return s;
+}
+
+/* The ::coil::data::ColumnType that stores a t, or NULL. */
+static const char *column_type(Type t) {
+    switch (t.kind) {
+    case TY_STRING: return "String";
+    case TY_INT: return "Int";
+    case TY_DOUBLE: return "Double";
+    case TY_FLOAT: return "Float";
+    case TY_BOOL: return "Boolean";
+    case TY_CHAR: return "Char";
+    case TY_OBJECT: {
+        static const char *const names[] = {"Date", "DateTime", "Instant", "UUID"};
+        if (t.cls->library != LIB_UTIL || strcmp(t.cls->package, "coil.util") != 0) return NULL;
+        for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) {
+            if (sv_eq_cstr(t.cls->name, names[i])) return names[i];
+        }
+        return NULL;
+    }
+    default: return NULL;
+    }
+}
+
+static void fold_bool(Sema *S, const Annotation *a, const ArgSpec *arg, bool *out) {
+    if (!arg->value || check_value(S, arg->value).kind == TY_ERROR) return;
+    if (arg->value->kind == EXPR_BOOL) {
+        *out = arg->value->as.boolean;
+    } else {
+        error(S, arg->value->span, "@%s argument '%s' must be true or false", qualname_str(S, &a->name), arg->name);
+    }
+}
+
+/* @GeneratedValue, with strategy = GenerationType.IDENTITY or AUTO: the same here. */
+static void check_generated(Sema *S, const FieldSym *f) {
+    const Annotation *a = f->generated_ann;
+    if (!f->id_ann) {
+        error(S, a->span, "@GeneratedValue is only allowed on the @Id field");
+    } else if (f->type.kind != TY_INT && f->type.kind != TY_ERROR) {
+        error(S, a->span, "a generated @Id must be an Int, not '%s'", type_name(f->type));
+    }
+    ArgSpec spec[] = {{"strategy", NULL, NULL}};
+    if (!annotation_args(S, a, spec, 1) || !spec[0].value) return;
+    const Expr *v = spec[0].value;
+    const char *owner = v->kind == EXPR_MEMBER ? expr_path(S, v->as.member.object) : NULL;
+    ClassSym *c = NULL;
+    if (owner) c = strchr(owner, '.') ? find_class(S, owner) : lookup_class_name(S, S->file, sv_from_cstr(owner));
+    if (!c && owner && strcmp(owner, "GenerationType") == 0) {
+        error(S, v->as.member.object->span,
+              "cannot find symbol 'GenerationType' (missing 'import coil.data.GenerationType;'?)");
+    } else if (!c || c->library != LIB_GENERATION_TYPE ||
+               !(sv_eq_cstr(v->as.member.name, "IDENTITY") || sv_eq_cstr(v->as.member.name, "AUTO"))) {
+        error(S, v->span, "@GeneratedValue supports only GenerationType.IDENTITY and GenerationType.AUTO, which both "
+                          "let the database number the rows");
+    }
+}
+
+/* Two fields of an entity can't share a column. */
+static void check_column_free(Sema *S, const ClassSym *c, const FieldSym *f) {
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *o = c->fields[i];
+        if (o == f || !o->column || strcmp(o->column, f->column) != 0) continue;
+        error(S, f->decl->name_span, "column '%s' of entity '%s' is already mapped by field '" SV_FMT "'", f->column,
+              c->qualified, SV_ARG(o->name));
+        break;
+    }
+}
+
+static bool element_type(const Sema *S, Type t, Type *out);
+
+static void fold_column(Sema *S, ClassSym *c, FieldSym *f) {
+    const char *type = column_type(f->type);
+    if (!type) {
+        Type el;
+        bool many = element_type(S, f->type, &el);
+        if (!many) el = f->type;
+        if (el.kind == TY_OBJECT && el.cls->entity_ann) {
+            error(S, f->decl->type->span, "field '" SV_FMT "' of entity '%s' refers to entity '%s': say how with %s, or "
+                                          "leave it out with @Transient",
+                  SV_ARG(f->name), c->qualified, el.cls->qualified,
+                  many ? "@OneToMany or @ManyToMany" : "@ManyToOne or @OneToOne");
+        } else if (f->type.kind != TY_ERROR) {
+            error(S, f->decl->type->span,
+                  "field '" SV_FMT "' of entity '%s' has type '%s', which can't be stored in a column yet; use String, "
+                  "Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient",
+                  SV_ARG(f->name), c->qualified, type_name(f->type));
+        }
+        return;
+    }
+    f->column = snake_case(S, f->name);
+    f->column_type = type;
+    f->column_length = 255;
+    f->column_nullable = true;
+    if (f->column_ann) {
+        const Annotation *a = f->column_ann;
+        ArgSpec spec[] = {{"name", NULL, NULL}, {"nullable", NULL, NULL}, {"unique", NULL, NULL}, {"length", NULL, NULL}};
+        if (annotation_args(S, a, spec, 4)) {
+            const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+            if (name && name[0]) f->column = snake_case(S, sv_from_cstr(name));
+            fold_bool(S, a, &spec[1], &f->column_nullable);
+            fold_bool(S, a, &spec[2], &f->column_unique);
+            Expr *len = spec[3].value;
+            if (len && check_value(S, len).kind != TY_ERROR) {
+                if (len->kind != EXPR_INT || len->value.i < 1 || len->value.i > INT32_MAX) {
+                    error(S, len->span, "@%s argument 'length' must be a positive whole number",
+                          qualname_str(S, &a->name));
+                } else {
+                    f->column_length = len->value.i;
+                }
+            }
+        }
+    }
+    if (f->id_ann) f->column_nullable = false;
+    check_column_free(S, c, f);
+}
+
+/* ---- Relations between entities ---- */
+
+/* @ManyToOne, @OneToMany, ...: the kind, and the entity it leads to. */
+static void find_relation(Sema *S, ClassSym *c, FieldSym *f) {
+    const Annotation *a = f->relation_ann;
+    const char *an = qualname_str(S, &a->name);
+    StrView simple = annotation_simple(a);
+    bool many = sv_eq_cstr(simple, "OneToMany") || sv_eq_cstr(simple, "ManyToMany");
+    if (f->id_ann || f->generated_ann || f->column_ann) {
+        error(S, a->span, "a @%s field cannot have @%s%s", an, f->id_ann ? "Id" : f->generated_ann ? "GeneratedValue" : "Column",
+              f->column_ann && !many ? "; use @JoinColumn" : "");
+        return;
+    }
+    if ((f->join_column_ann && many) || (f->join_table_ann && !sv_eq_cstr(simple, "ManyToMany"))) {
+        const Annotation *j = f->join_column_ann && many ? f->join_column_ann : f->join_table_ann;
+        error(S, j->span, "@%s cannot be used with @%s%s", qualname_str(S, &j->name), an,
+              sv_eq_cstr(simple, "OneToMany") ? "; the other entity's @ManyToOne field has the column" : "");
+        return;
+    }
+    if (f->type.kind == TY_ERROR) return;
+    Type el = f->type;
+    bool holds = !many || (f->type.kind == TY_OBJECT && (f->type.cls == S->list_cls || f->type.cls == S->set_cls) &&
+                           element_type(S, f->type, &el));
+    if (!holds || el.kind != TY_OBJECT || !el.cls->entity_ann) {
+        error(S, f->decl->type->span, "a @%s field must be %s, not '%s'", an,
+              many ? "a List or Set of an @Entity class" : "an @Entity class", type_name(f->type));
+        return;
+    }
+    f->relation = !many ? REL_TO_ONE : sv_eq_cstr(simple, "OneToMany") ? REL_ONE_TO_MANY : REL_MANY_TO_MANY;
+    f->target = el.cls;
+    (void)c;
+}
+
+static const AnnotationArg *find_arg(const Annotation *a, const char *name) {
+    for (size_t i = 0; i < a->arg_count; i++) {
+        if (sv_eq_cstr(a->args[i].name, name)) return &a->args[i];
+    }
+    return NULL;
+}
+
+/* An argument such as CascadeType.ALL: its index in names, or -1 after an error. */
+static int enum_constant(Sema *S, const Annotation *a, const Expr *v, const char *type, const char *const *names) {
+    const char *owner = v->kind == EXPR_MEMBER ? expr_path(S, v->as.member.object) : NULL;
+    ClassSym *c = NULL;
+    if (owner) c = strchr(owner, '.') ? find_class(S, owner) : lookup_class_name(S, S->file, sv_from_cstr(owner));
+    if (!c && owner && strcmp(owner, type) == 0) {
+        error(S, v->as.member.object->span, "cannot find symbol '%s' (missing 'import coil.data.%s;'?)", type, type);
+        return -1;
+    }
+    if (c && c->library == LIB_GENERATION_TYPE && sv_eq_cstr(c->name, type)) {
+        for (int i = 0; names[i]; i++) {
+            if (sv_eq_cstr(v->as.member.name, names[i])) return i;
+        }
+    }
+    StrBuf b = {0};
+    for (int i = 0; names[i]; i++) sb_printf(&b, "%s%s", i ? ", " : "", names[i]);
+    if (v->kind != EXPR_ERROR) {
+        error(S, v->span, "@%s needs a constant of %s here: %s", qualname_str(S, &a->name), type, b.data);
+    }
+    sb_free(&b);
+    return -1;
+}
+
+static void fold_cascade(Sema *S, FieldSym *f) {
+    static const char *const names[] = {"ALL", "PERSIST", "MERGE", "REMOVE", "REFRESH", "DETACH", NULL};
+    /* Nothing is ever refreshed or detached: entities are values. */
+    static const unsigned bits[] = {CASCADE_PERSIST | CASCADE_MERGE | CASCADE_REMOVE, CASCADE_PERSIST, CASCADE_MERGE,
+                                    CASCADE_REMOVE, 0, 0};
+    const AnnotationArg *arg = find_arg(f->relation_ann, "cascade");
+    if (!arg) return;
+    size_t n = arg->is_list ? arg->list_count : 1;
+    for (size_t i = 0; i < n; i++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+        if (one->nested) {
+            error(S, one->span, "@%s needs a constant of CascadeType here", qualname_str(S, &f->relation_ann->name));
+            continue;
+        }
+        int k = enum_constant(S, f->relation_ann, one->value, "CascadeType", names);
+        if (k >= 0) f->cascade |= bits[k];
+    }
+}
+
+/* @JoinColumn's name, if given. */
+static const char *join_column_name(Sema *S, const Annotation *a, FieldSym *details) {
+    ArgSpec spec[] = {{"name", NULL, NULL}, {"nullable", NULL, NULL}, {"unique", NULL, NULL}};
+    if (!annotation_args(S, a, spec, details ? 3 : 1)) return NULL;
+    if (details) {
+        fold_bool(S, a, &spec[1], &details->column_nullable);
+        fold_bool(S, a, &spec[2], &details->column_unique);
+    }
+    const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    return name && name[0] ? snake_case(S, sv_from_cstr(name)) : NULL;
+}
+
+/* joinColumns = @JoinColumn(name = "..."), of a @JoinTable. */
+static const char *join_table_column(Sema *S, const Annotation *a, const char *arg_name) {
+    const AnnotationArg *arg = find_arg(a, arg_name);
+    if (!arg) return NULL;
+    if (arg->is_list && arg->list_count == 1) arg = &arg->list[0];
+    if (!arg->nested) {
+        error(S, arg->span, "@%s argument '%s' must be one @JoinColumn(name = \"...\")", qualname_str(S, &a->name),
+              arg_name);
+        return NULL;
+    }
+    LibraryKind k = resolve_annotation(S, arg->nested);
+    if (k == LIB_JOIN_COLUMN) return join_column_name(S, arg->nested, NULL);
+    if (k != LIB_NONE) error(S, arg->span, "@%s argument '%s' must be a @JoinColumn", qualname_str(S, &a->name), arg_name);
+    return NULL;
+}
+
+static const FieldSym *id_field(const ClassSym *c) {
+    for (size_t i = 0; i < c->field_count; i++) {
+        if (c->fields[i]->id_ann) return c->fields[i];
+    }
+    return NULL;
+}
+
+static const char *join_words(Sema *S, const char *a, const char *b) {
+    StrBuf s = {0};
+    sb_printf(&s, "%s_%s", a, b);
+    const char *r = arena_strdup(S->arena, s.data);
+    sb_free(&s);
+    return r;
+}
+
+/* Columns and tables of a relation. Needs every entity's own columns. */
+static void fold_relation(Sema *S, ClassSym *c, FieldSym *f) {
+    const Annotation *a = f->relation_ann;
+    const char *an = qualname_str(S, &a->name);
+    const FieldSym *own_id = id_field(c), *id = id_field(f->target);
+    if (!own_id || !own_id->column || !id || !id->column) return; /* reported */
+    bool many = f->relation != REL_TO_ONE, one_to_many = f->relation == REL_ONE_TO_MANY;
+
+    /* fetch, cascade, then optional / mappedBy, orphanRemoval */
+    ArgSpec spec[] = {{"fetch", NULL, NULL}, {"cascade", NULL, NULL}, {many ? "mappedBy" : "optional", NULL, NULL},
+                      {"orphanRemoval", NULL, NULL}};
+    if (!many && find_arg(a, "mappedBy")) {
+        error(S, a->span, "@%s cannot have 'mappedBy': objects are values, so '%s' and '%s' cannot contain each other; "
+                          "declare the relation on one side, and find the other with a repository query",
+              an, c->qualified, f->target->qualified);
+        return;
+    }
+    if (!annotation_args(S, a, spec, one_to_many ? 4 : 3)) return;
+    static const char *const fetch_types[] = {"LAZY", "EAGER", NULL};
+    if (spec[0].value) enum_constant(S, a, spec[0].value, "FetchType", fetch_types);
+    fold_cascade(S, f);
+
+    if (!many) {
+        bool optional = true;
+        fold_bool(S, a, &spec[2], &optional);
+        const char *type = id->column_type;
+        f->column_nullable = true;
+        f->column_unique = sv_eq_cstr(annotation_simple(a), "OneToOne");
+        const char *name = f->join_column_ann ? join_column_name(S, f->join_column_ann, f) : NULL;
+        f->column = name ? name : join_words(S, snake_case(S, f->name), id->column);
+        f->column_type = type;
+        f->column_length = id->column_length;
+        if (!optional) f->column_nullable = false;
+        check_column_free(S, c, f);
+        return;
+    }
+
+    const char *mapped = spec[2].value ? fold_string(S, a, spec[2].value) : NULL;
+    if (spec[2].value && !mapped) return;
+    if (mapped) {
+        RelationKind want = one_to_many ? REL_TO_ONE : REL_MANY_TO_MANY;
+        for (size_t i = 0; i < f->target->field_count; i++) {
+            const FieldSym *o = f->target->fields[i];
+            if (sv_eq_cstr(o->name, mapped) && o->relation == want && o->target == c) f->mapped_by = o;
+        }
+        if (!f->mapped_by || (f->mapped_by->relation_ann && find_arg(f->mapped_by->relation_ann, "mappedBy"))) {
+            error(S, spec[2].value->span, "'%s' is not a @%s field of '%s' that refers to '%s'", mapped,
+                  one_to_many ? "ManyToOne" : "ManyToMany", f->target->qualified, c->qualified);
+            f->mapped_by = NULL;
+            f->relation = REL_NONE;
+            return;
+        }
+    }
+    if (one_to_many) {
+        if (!mapped) {
+            error(S, a->span, "@%s needs mappedBy = \"...\", the @ManyToOne field of '%s' that refers to '%s'", an,
+                  f->target->qualified, c->qualified);
+            f->relation = REL_NONE;
+        }
+        fold_bool(S, a, &spec[3], &f->orphan_removal);
+        return;
+    }
+    if (mapped) {
+        if (f->join_table_ann) error(S, f->join_table_ann->span, "@JoinTable belongs on the field that 'mappedBy' names");
+        return;
+    }
+    /* Spring Boot's names: table student_courses (student_id, courses_id). */
+    f->join_table = join_words(S, c->table, snake_case(S, f->name));
+    f->join_owner = join_words(S, snake_case(S, c->name), own_id->column);
+    f->join_target = join_words(S, snake_case(S, f->name), id->column);
+    if (f->join_table_ann) {
+        const Annotation *j = f->join_table_ann;
+        ArgSpec js[] = {{"name", NULL, NULL}, {"joinColumns", NULL, NULL}, {"inverseJoinColumns", NULL, NULL}};
+        if (!annotation_args(S, j, js, 3)) return;
+        const char *name = js[0].value ? fold_string(S, j, js[0].value) : NULL;
+        if (name && name[0]) f->join_table = snake_case(S, sv_from_cstr(name));
+        const char *owner = join_table_column(S, j, "joinColumns"), *target = join_table_column(S, j, "inverseJoinColumns");
+        if (owner) f->join_owner = owner;
+        if (target) f->join_target = target;
+    }
+    if (strcmp(f->join_owner, f->join_target) == 0) {
+        error(S, a->span, "both columns of table '%s' are called '%s'; name them with @JoinTable", f->join_table,
+              f->join_owner);
+    }
+}
+
+static void fold_relations(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->method = NULL;
+    S->field = NULL;
+    S->is_static = true;
+    S->locals.len = 0;
+    for (size_t i = 0; i < c->field_count; i++) {
+        if (c->fields[i]->relation != REL_NONE) fold_relation(S, c, c->fields[i]);
+    }
+}
+
+static MethodSym *find_no_arg_ctor(ClassSym *c);
+
+/* @Entity: the table's name and its columns. */
+static void fold_entity(Sema *S, ClassSym *c) {
+    if (!c->entity_ann) {
+        if (c->table_ann) error(S, c->table_ann->span, "@Table needs @Entity on the class");
+        for (size_t i = 0; i < c->field_count; i++) {
+            const FieldSym *f = c->fields[i];
+            const Annotation *a = f->id_ann          ? f->id_ann
+                                  : f->generated_ann ? f->generated_ann
+                                  : f->column_ann    ? f->column_ann
+                                  : f->relation_ann    ? f->relation_ann
+                                  : f->join_column_ann ? f->join_column_ann
+                                  : f->join_table_ann  ? f->join_table_ann
+                                                       : f->transient_ann;
+            if (a) error(S, a->span, "@%s is only allowed in an @Entity class", qualname_str(S, &a->name));
+        }
+        return;
+    }
+    Span at = c->decl->name_span;
+    const char *bad = c->is_interface       ? "an interface"
+                      : c->is_abstract      ? "an abstract class"
+                      : c->tparam_count     ? "a generic class"
+                      : is_bean_class(c)    ? "a component"
+                      : c->superclass_count ? "a subclass (inheritance is not supported yet)"
+                                            : NULL;
+    if (bad) {
+        error(S, at, "entity '%s' cannot be %s", c->qualified, bad);
+        return;
+    }
+    if (!find_no_arg_ctor(c)) error(S, at, "entity '%s' needs a no-argument constructor", c->qualified);
+
+    c->table = snake_case(S, c->name);
+    const Annotation *named[] = {c->entity_ann, c->table_ann}; /* @Table's name wins */
+    for (size_t i = 0; i < 2; i++) {
+        ArgSpec spec[] = {{"name", NULL, NULL}};
+        if (!named[i] || !annotation_args(S, named[i], spec, 1) || !spec[0].value) continue;
+        const char *name = fold_string(S, named[i], spec[0].value);
+        if (name && name[0]) c->table = snake_case(S, sv_from_cstr(name));
+    }
+
+    const FieldSym *id = NULL;
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        const Annotation *simple[] = {f->id_ann, f->transient_ann};
+        for (size_t k = 0; k < 2; k++) {
+            if (simple[k] && simple[k]->arg_count) {
+                error(S, simple[k]->span, "@%s takes no arguments", qualname_str(S, &simple[k]->name));
+            }
+        }
+        if (f->generated_ann) check_generated(S, f);
+        if (f->id_ann) {
+            if (is_static_field(f) || f->transient_ann) {
+                error(S, f->id_ann->span, "the @Id field cannot be %s", is_static_field(f) ? "static" : "@Transient");
+            } else if (id) {
+                error(S, f->id_ann->span, "entity '%s' has more than one @Id; composite keys are not supported yet",
+                      c->qualified);
+            }
+            id = f;
+        }
+        if (f->relation_ann && (is_static_field(f) || f->transient_ann)) {
+            error(S, f->relation_ann->span, "a @%s field cannot be %s", qualname_str(S, &f->relation_ann->name),
+                  is_static_field(f) ? "static" : "@Transient");
+        } else if (f->relation_ann) {
+            find_relation(S, c, f);
+        } else if (f->join_column_ann || f->join_table_ann) {
+            const Annotation *j = f->join_column_ann ? f->join_column_ann : f->join_table_ann;
+            error(S, j->span, "@%s needs %s on the field", qualname_str(S, &j->name),
+                  f->join_column_ann ? "@ManyToOne or @OneToOne" : "@ManyToMany");
+        } else if (!is_static_field(f) && !f->transient_ann) {
+            fold_column(S, c, f);
+        }
+    }
+    if (!id) error(S, at, "entity '%s' has no identifier: mark a field with @Id", c->qualified);
+}
+
+/* ---- Repositories (coil.data) ---- */
+
+/* @Query, @Modifying, @Param and @Transactional of one method. */
+static void fold_query(Sema *S, ClassSym *c, MethodSym *m) {
+    if (m->transactional_ann && m->transactional_ann != c->transactional_ann) {
+        ArgSpec spec[] = {{"readOnly", NULL, NULL}};
+        bool read_only;
+        if (annotation_args(S, m->transactional_ann, spec, 1)) fold_bool(S, m->transactional_ann, &spec[0], &read_only);
+    }
+    if (m->modifying_ann) {
+        /* There is no persistence context to clear or flush. */
+        ArgSpec spec[] = {{"clearAutomatically", NULL, NULL}, {"flushAutomatically", NULL, NULL}};
+        bool ignored;
+        if (annotation_args(S, m->modifying_ann, spec, 2)) {
+            for (size_t i = 0; i < 2; i++) fold_bool(S, m->modifying_ann, &spec[i], &ignored);
+        }
+        if (!m->query_ann) error(S, m->modifying_ann->span, "@Modifying needs @Query on the method");
+    }
+    if (!m->query_ann && !m->query_params) return;
+    Type up;
+    const Annotation *a = m->query_ann;
+    if (a && (!m->is_abstract || !as_super(self_type(c), S->crud_cls, &up))) {
+        error(S, a->span, "@%s is only allowed on a method without a body in a repository interface "
+                          "(one that extends CrudRepository or JpaRepository)",
+              qualname_str(S, &a->name));
+        return;
+    }
+    m->param_names = zalloc(S, (m->param_count + 1) * sizeof *m->param_names);
+    for (size_t i = 0; i < m->param_count; i++) {
+        StrView n = m->decl->params[i].name;
+        m->param_names[i] = arena_strndup(S->arena, n.ptr, n.len);
+        if (!m->query_params || !m->query_params[i]) continue;
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        const Annotation *p = m->query_params[i];
+        if (!annotation_args(S, p, spec, 1)) continue;
+        if (!spec[0].value) {
+            error(S, p->span, "@%s needs a name: @Param(\"...\")", qualname_str(S, &p->name));
+        } else {
+            const char *name = fold_string(S, p, spec[0].value);
+            if (name) m->param_names[i] = name;
+        }
+    }
+    if (!a) return;
+    ArgSpec spec[] = {{"value", NULL, NULL}, {"nativeQuery", NULL, NULL}};
+    if (!annotation_args(S, a, spec, 2)) return;
+    bool native = false;
+    fold_bool(S, a, &spec[1], &native);
+    const char *sql = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    if (!spec[0].value) {
+        error(S, a->span, "@%s needs the query: @Query(value = \"select ...\", nativeQuery = true)",
+              qualname_str(S, &a->name));
+    } else if (!native) {
+        error(S, a->span, "JPQL is not supported yet: write SQL, with the names of tables and columns, and add "
+                          "nativeQuery = true");
+    } else {
+        m->sql = sql;
+    }
+}
+
+/* T of a collection type (List<T>, Set<T>, Iterable<T>). */
+static bool element_type(const Sema *S, Type t, Type *out) {
+    Type up;
+    if (t.kind != TY_OBJECT || !as_super(t, S->iterable_cls, &up) || !up.nargs) return false;
+    *out = up.args[0];
+    return true;
+}
+
+/* Is t `cls`<arg>? */
+static bool wraps(Type t, const ClassSym *cls, Type arg) {
+    return t.kind == TY_OBJECT && t.cls == cls && t.nargs == 1 && type_eq(t.args[0], arg);
+}
+
+static bool has_type_error(const RepositoryQuery *q) {
+    bool bad = q->ret.kind == TY_ERROR;
+    for (size_t i = 0; i < q->method->param_count; i++) bad = bad || q->params[i].kind == TY_ERROR;
+    return bad;
+}
+
+typedef Vec(EntityProp) PropVec;
+
+/* The properties that a method name can have: e's own, then those of the
+ * entities it refers to, as "customerName" and "customer_name". */
+static void collect_props(Sema *S, const ClassSym *e, const char *name, const char *path, int depth, PropVec *out) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < e->field_count; i++) {
+            const FieldSym *f = e->fields[i];
+            if (!f->column || (pass && (f->relation != REL_TO_ONE || depth > 5))) continue;
+            StrBuf p = {0};
+            sb_printf(&p, "%s%s" SV_FMT, path, path[0] ? "." : "", SV_ARG(f->name));
+            const char *full = arena_strdup(S->arena, p.data);
+            sb_free(&p);
+            for (int under = 0; under < (name[0] ? 2 : 1); under++) {
+                StrBuf n = {0};
+                sb_printf(&n, "%s%s" SV_FMT, name, under ? "_" : "", SV_ARG(f->name));
+                if (name[0]) n.data[strlen(name) + (size_t)under] = (char)toupper((unsigned char)n.data[strlen(name) + (size_t)under]);
+                const char *joined = arena_strdup(S->arena, n.data);
+                sb_free(&n);
+                if (pass) {
+                    collect_props(S, f->target, joined, full, depth + 1, out);
+                } else {
+                    EntityProp prop = {sv_from_cstr(joined), full, f->type, f->relation != REL_NONE};
+                    vec_push(out, prop);
+                }
+            }
+        }
+    }
+}
+
+/* findByNameAndAgeGreaterThan(...): the query that the method's name says. */
+static bool derive_method(Sema *S, const ClassSym *repo, RepositoryQuery *q) {
+    const MethodSym *m = q->method;
+    const FileScope *file = m->owner->file;
+    Span at = m->decl->name_span;
+    const ClassSym *e = repo->entity_type.cls;
+    PropVec found = {0};
+    collect_props(S, e, "", "", 0, &found);
+    StrView *names = zalloc(S, (found.len + 1) * sizeof *names);
+    for (size_t i = 0; i < found.len; i++) names[i] = found.items[i].name;
+    const EntityProp *all = q->props = arena_memdup(S->arena, found.items, found.len * sizeof *found.items);
+    DerivedQuery *d = &q->derived;
+    const char *err = derive_query(S->arena, m->name, names, found.len, d);
+    vec_free(&found);
+    if (err) {
+        StrBuf props = {0};
+        if (strncmp(err, "there is no property", 20) == 0) {
+            sb_printf(&props, " in entity '%s' (it has ", e->qualified);
+            const char *sep = "";
+            for (size_t i = 0; i < e->field_count; i++) {
+                if (!e->fields[i]->column) continue;
+                sb_printf(&props, "%s" SV_FMT, sep, SV_ARG(e->fields[i]->name));
+                sep = ", ";
+            }
+            sb_append(&props, ")");
+        }
+        error_in(S, file, at, "no query for repository method '" SV_FMT "': %s%s", SV_ARG(m->name), err,
+                 props.data ? props.data : "");
+        sb_free(&props);
+        return false;
+    }
+
+    size_t next = 0;
+    for (size_t i = 0; i < d->cond_count; i++) {
+        QueryCond *c = &d->conds[i];
+        const EntityProp *f = &all[c->property];
+        bool text = f->type.kind == TY_STRING;
+        bool can_ignore = text && (c->operand == OPERAND_VALUE || c->operand == OPERAND_TEXT || c->operand == OPERAND_LIST);
+        if (c->ignore_case && !can_ignore) {
+            error_in(S, file, at, "IgnoreCase cannot be used here in '" SV_FMT "': it compares String properties, and "
+                                  "'" SV_FMT "' is '%s'",
+                     SV_ARG(m->name), SV_ARG(f->name), type_name(f->type));
+            return false;
+        }
+        c->ignore_case = c->ignore_case || (d->all_ignore_case && can_ignore);
+        if ((c->operand == OPERAND_TEXT && !text) || (c->operand == OPERAND_BOOLEAN && f->type.kind != TY_BOOL)) {
+            error_in(S, file, at, "'%s' in '" SV_FMT "' needs a %s property, and '" SV_FMT "' is '%s'", c->op,
+                     SV_ARG(m->name), c->operand == OPERAND_TEXT ? "String" : "Boolean", SV_ARG(f->name),
+                     type_name(f->type));
+            return false;
+        }
+        if (f->is_entity && (c->operand == OPERAND_RANGE || (c->operand == OPERAND_VALUE && strcmp(c->op, "Is") != 0 &&
+                                                            strcmp(c->op, "IsNot") != 0))) {
+            error_in(S, file, at, "'%s' in '" SV_FMT "' cannot compare '" SV_FMT "', which is an entity", c->op,
+                     SV_ARG(m->name), SV_ARG(f->name));
+            return false;
+        }
+        size_t takes = c->operand == OPERAND_RANGE ? 2 : c->operand == OPERAND_NONE || c->operand == OPERAND_BOOLEAN ? 0 : 1;
+        for (size_t k = 0; k < takes; k++, next++) {
+            if (next >= m->param_count) {
+                error_in(S, file, at, "'%s' has no parameter for the %scondition on '" SV_FMT "'", signature(S, m),
+                         k ? "second value of the " : "", SV_ARG(f->name));
+                return false;
+            }
+            Type t = q->params[next], el;
+            bool list = c->operand == OPERAND_LIST;
+            bool ok = list ? element_type(S, t, &el) && type_eq(el, f->type) : type_eq(t, f->type);
+            if (!ok) {
+                error_in(S, file, m->decl->params[next].span,
+                         "parameter '" SV_FMT "' of '" SV_FMT "' must be %s%s%s for property '" SV_FMT "', not '%s'",
+                         SV_ARG(m->decl->params[next].name), SV_ARG(m->name), list ? "a collection of '" : "'",
+                         type_name(f->type), "'", SV_ARG(f->name), type_name(t));
+                return false;
+            }
+        }
+    }
+    q->arg_count = next;
+    bool pageable = false;
+    if (next < m->param_count && d->action == QUERY_FIND) {
+        Type up;
+        pageable = q->params[next].kind == TY_OBJECT && as_super(q->params[next], S->pageable_cls, &up);
+        if (pageable || (q->params[next].kind == TY_OBJECT && q->params[next].cls == S->sort_cls)) next++;
+    }
+    if (next < m->param_count) {
+        error_in(S, file, m->decl->params[next].span, "parameter '" SV_FMT "' of '" SV_FMT "' belongs to no condition",
+                 SV_ARG(m->decl->params[next].name), SV_ARG(m->name));
+        return false;
+    }
+
+    Type entity = repo->entity_type;
+    const char *want;
+    switch (d->action) {
+    case QUERY_COUNT:
+        q->call = q->ret.kind == TY_INT ? "count" : NULL;
+        want = "'Int'";
+        break;
+    case QUERY_EXISTS:
+        q->call = q->ret.kind == TY_BOOL ? "exists" : NULL;
+        want = "'Boolean'";
+        break;
+    case QUERY_DELETE:
+        q->call = q->ret.kind == TY_INT || q->ret.kind == TY_VOID ? "remove" : NULL;
+        want = "'void' or 'Int'";
+        break;
+    default: {
+        q->call = type_eq(q->ret, entity)                   ? "find_one"
+                  : wraps(q->ret, S->optional_cls, entity)  ? "find_optional"
+                  : wraps(q->ret, S->list_cls, entity)      ? "find_list"
+                  : wraps(q->ret, S->page_cls, entity)      ? "find_page"
+                                                            : NULL;
+        StrBuf b = {0};
+        const char *n = type_name(entity);
+        sb_printf(&b, "'%s', 'Optional<%s>', 'List<%s>' or 'Page<%s>'", n, n, n, n);
+        want = arena_strdup(S->arena, b.data);
+        sb_free(&b);
+        if (q->call && strcmp(q->call, "find_page") == 0 && !pageable) {
+            error_in(S, file, at, "'" SV_FMT "' returns a Page, so its last parameter must be a Pageable", SV_ARG(m->name));
+            return false;
+        }
+    }
+    }
+    if (q->call) return true;
+    error_in(S, file, at, "'" SV_FMT "' must return %s, not '%s'", SV_ARG(m->name), want, type_name(q->ret));
+    return false;
+}
+
+/* @Query(value = "select ...", nativeQuery = true). */
+static bool native_method(Sema *S, RepositoryQuery *q) {
+    const MethodSym *m = q->method;
+    const FileScope *file = m->owner->file;
+    Span at = m->decl->name_span;
+    size_t n = m->param_count;
+    q->is_native = true;
+    q->arg_count = n;
+    StrView *names = zalloc(S, (n + 1) * sizeof *names);
+    bool *lists = zalloc(S, (n + 1) * sizeof *lists), *used = zalloc(S, (n + 1) * sizeof *used);
+    for (size_t i = 0; i < n; i++) {
+        Type el = q->params[i];
+        names[i] = sv_from_cstr(m->param_names[i]);
+        lists[i] = element_type(S, q->params[i], &el);
+        if (column_type(el)) continue;
+        error_in(S, file, m->decl->params[i].span, "parameter '" SV_FMT "' of a @Query method cannot be '%s'%s",
+                 SV_ARG(m->decl->params[i].name), type_name(q->params[i]),
+                 el.kind == TY_OBJECT && (el.cls == S->sort_cls || el.cls == S->pageable_cls)
+                     ? "; write 'order by' and 'limit' in the query"
+                     : "");
+        return false;
+    }
+    const char *err = split_sql(S->arena, m->sql, names, lists, n, &q->sql);
+    if (err) {
+        error_in(S, file, m->query_ann->span, "the query of '" SV_FMT "' is wrong: %s", SV_ARG(m->name), err);
+        return false;
+    }
+    for (size_t i = 0; i < q->sql.slot_count; i++) used[q->sql.slots[i]] = true;
+    for (size_t i = 0; i < n; i++) {
+        if (used[i]) continue;
+        error_in(S, file, m->decl->params[i].span, "the query of '" SV_FMT "' doesn't use parameter ':%s'",
+                 SV_ARG(m->name), m->param_names[i]);
+        return false;
+    }
+
+    if (m->modifying_ann) {
+        q->call = "native_modify";
+        if (q->ret.kind == TY_VOID || q->ret.kind == TY_INT) return true;
+        error_in(S, file, at, "@Modifying method '" SV_FMT "' must return 'void' or 'Int', the number of rows, not '%s'",
+                 SV_ARG(m->name), type_name(q->ret));
+        return false;
+    }
+    const char *sql = m->sql;
+    while (isspace((unsigned char)*sql)) sql++;
+    static const char *const changes[] = {"insert", "update", "delete"};
+    for (size_t i = 0; i < 3; i++) {
+        size_t k = 0;
+        while (k < 6 && tolower((unsigned char)sql[k]) == changes[i][k]) k++;
+        if (k < 6 || !isspace((unsigned char)sql[6]) || strstr(sql, "returning") || strstr(sql, "RETURNING")) continue;
+        error_in(S, file, at, "'" SV_FMT "' changes rows, so it needs @Modifying", SV_ARG(m->name));
+        return false;
+    }
+    Type r = q->ret;
+    q->call = "native_one";
+    if (r.kind == TY_OBJECT && (r.cls == S->list_cls || r.cls == S->optional_cls) && r.nargs == 1) {
+        q->call = r.cls == S->list_cls ? "native_list" : "native_optional";
+        r = r.args[0];
+    }
+    q->result = r;
+    if (column_type(r) || (r.kind == TY_OBJECT && r.cls->table)) return true;
+    error_in(S, file, at, "@Query method '" SV_FMT "' cannot return '%s'; use an entity, a type that a column can have, "
+                          "or an Optional or List of those",
+             SV_ARG(m->name), type_name(q->ret));
+    return false;
+}
+
+/* Checks a repository's entity, and implements its methods. Needs the folded
+ * annotations of all classes. */
+static void fold_repository(Sema *S, ClassSym *c) {
+    Span at = c->decl->name_span;
+    Type e = c->entity_type;
+    if (e.kind == TY_ERROR || c->id_type.kind == TY_ERROR) return;
+    if (e.kind != TY_OBJECT || !e.cls->entity_ann) {
+        error_in(S, c->file, at, "repository '%s' is for '%s', which is not an @Entity class", c->qualified, type_name(e));
+        return;
+    }
+    if (!e.cls->table) return; /* reported */
+    for (size_t i = 0; i < e.cls->field_count; i++) {
+        const FieldSym *f = e.cls->fields[i];
+        if (!f->id_ann || f->type.kind == TY_ERROR || type_eq(f->type, c->id_type)) continue;
+        error_in(S, c->file, at, "repository '%s' has ids of type '%s', but the @Id of entity '%s' is '%s'", c->qualified,
+                 type_name(c->id_type), e.cls->qualified, type_name(f->type));
+        return;
+    }
+    Vec(RepositoryQuery) queries = {0};
+    for (size_t i = 0; i < c->vis_count; i++) {
+        MethodSym *m = c->vis[i];
+        if (!m->is_abstract || m->owner->library != LIB_NONE || m->tparam_count) continue;
+        RepositoryQuery q = {0};
+        q.method = m;
+        q.result = ty(TY_VOID);
+        q.ret = type_in_class(m->ret, m->owner, c);
+        q.params = zalloc(S, (m->param_count + 1) * sizeof *q.params);
+        for (size_t k = 0; k < m->param_count; k++) q.params[k] = type_in_class(m->params[k], m->owner, c);
+        if (has_type_error(&q) || (m->query_ann && !m->sql)) continue;
+        if (m->query_ann ? native_method(S, &q) : derive_method(S, c, &q)) vec_push(&queries, q);
+    }
+    c->queries = arena_memdup(S->arena, queries.items, queries.len * sizeof *queries.items);
+    c->query_count = queries.len;
+    vec_free(&queries);
+}
+
+/* Pass 5: fold annotation arguments (@Value, bean names, routes, tables) to
+ * their constant strings. */
+static void fold_json_info(Sema *S, JsonInfo *j, const MethodSym *m) {
+    if (!j->given) return;
+    if (j->ignore_ann) {
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        j->ignore = true;
+        if (annotation_args(S, j->ignore_ann, spec, 1)) fold_bool(S, j->ignore_ann, &spec[0], &j->ignore);
+    }
+    if (j->property_ann) {
+        const Annotation *a = j->property_ann;
+        ArgSpec spec[] = {{"value", NULL, NULL}, {"access", NULL, NULL}};
+        j->property = true;
+        if (annotation_args(S, a, spec, 2)) {
+            const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+            if (name && name[0]) j->name = name;
+            const char *access = spec[1].value ? expr_path(S, spec[1].value) : NULL;
+            if (access && strncmp(access, "coil.json.", 10) == 0) access += 10;
+            j->read_only = access && strcmp(access, "JsonProperty.Access.READ_ONLY") == 0;
+            j->write_only = access && strcmp(access, "JsonProperty.Access.WRITE_ONLY") == 0;
+            bool both = access && (strcmp(access, "JsonProperty.Access.READ_WRITE") == 0 ||
+                                   strcmp(access, "JsonProperty.Access.AUTO") == 0);
+            if (spec[1].value && spec[1].value->kind != EXPR_ERROR && !j->read_only && !j->write_only && !both) {
+                error(S, spec[1].value->span, "the access of @%s must be JsonProperty.Access.READ_ONLY, WRITE_ONLY, "
+                                              "READ_WRITE or AUTO", qualname_str(S, &a->name));
+            }
+        }
+    }
+    if (j->alias_ann) {
+        const Annotation *a = j->alias_ann;
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        if (annotation_args(S, a, spec, 1)) {
+            const AnnotationArg *arg = a->arg_count ? &a->args[0] : NULL;
+            size_t n = !arg ? 0 : arg->is_list ? arg->list_count : 1;
+            j->aliases = zalloc(S, (n + 1) * sizeof *j->aliases);
+            for (size_t i = 0; i < n; i++) {
+                const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+                const char *name = NULL;
+                if (one->nested) error(S, one->span, "@%s needs names, as Strings", qualname_str(S, &a->name));
+                else name = fold_string(S, a, one->value);
+                if (name) j->aliases[j->alias_count++] = name;
+            }
+            if (!n) error(S, a->span, "@%s needs a name", qualname_str(S, &a->name));
+        }
+    }
+    const Annotation *a = j->property_ann ? j->property_ann : j->alias_ann;
+    if (m && a && !(m->modifiers & MOD_STATIC) && !json_accessor_shape(m)) {
+        error(S, a->span, "@%s needs a field, a getter or a setter", qualname_str(S, &a->name));
+    }
+}
+
+/* @JsonProperty can give two properties the same name. */
+static void check_json_names(Sema *S, ClassSym *c) {
+    for (int reading = 0; reading < 2; reading++) {
+        size_t n;
+        bool reported = false;
+        JsonProp *p = json_properties(c, reading, &n);
+        for (size_t i = 1; i < n && !reported; i++) {
+            for (size_t k = 0; k < i && !reported; k++) {
+                if (strcmp(p[i].name, p[k].name) != 0) continue;
+                const ClassSym *a = p[i].method ? p[i].method->owner : p[i].field->owner;
+                const ClassSym *b = p[k].method ? p[k].method->owner : p[k].field->owner;
+                reported = true;
+                if (a != c && b != c) continue; /* reported for the superclass */
+                const JsonProp *own = a == c ? &p[i] : &p[k];
+                const Member *d = own->field ? own->field->decl : own->method->decl;
+                if (!d && own->method->field) d = own->method->field->decl;
+                error_in(S, c->file, d ? d->name_span : c->decl->name_span,
+                         "class '%s' has two properties called '%s' in JSON", c->qualified, p[i].name);
+            }
+        }
+        json_free(p, n);
+        if (reported) return;
+    }
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -5082,6 +6268,8 @@ static void fold_annotations(Sema *S, ClassSym *c) {
         const char *v = fold_string(S, f->value_ann, f->value_ann->args[0].value);
         if (v) f->value_text = v;
     }
+    for (size_t i = 0; i < c->field_count; i++) fold_json_info(S, &c->fields[i]->json, NULL);
+    for (size_t i = 0; i < c->method_count; i++) fold_json_info(S, &c->methods[i]->json, c->methods[i]);
     if (is_bean_class(c)) c->bean_name = decapitalize(S, c->name);
     if (c->component_ann) {
         ArgSpec spec[] = {{"value", NULL, NULL}};
@@ -5100,7 +6288,14 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     }
     for (size_t i = 0; i < c->method_count; i++) {
         if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
+        fold_query(S, c, c->methods[i]);
     }
+    if (c->transactional_ann) {
+        ArgSpec spec[] = {{"readOnly", NULL, NULL}};
+        bool read_only;
+        if (annotation_args(S, c->transactional_ann, spec, 1)) fold_bool(S, c->transactional_ann, &spec[0], &read_only);
+    }
+    fold_entity(S, c);
 }
 
 /* ---- Pass 6: components and their wiring ------------------------------------ */
@@ -5166,6 +6361,81 @@ static bool same_route_shape(const char *a, const char *b) {
     return *a == *b;
 }
 
+/* The entities of an application: like its components, those in its package
+ * and the packages below it. */
+static void add_entity(Sema *S, ClassVec *out, ClassSym *c, const ClassVec *from) {
+    for (size_t i = 0; i < out->len; i++) {
+        if (out->items[i] == c) return;
+    }
+    bool ours = false;
+    for (size_t i = 0; i < from->len; i++) ours = ours || from->items[i] == c;
+    if (!ours || c->entity_visit) return;
+    c->entity_visit = true;
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (f->relation != REL_TO_ONE) continue;
+        if (f->target->entity_visit && f->target->is_poly) { /* others: order_containment() */
+            error_in(S, c->file, f->decl->name_span,
+                     "field '" SV_FMT "' makes '%s' refer to itself, so loading one would never end "
+                     "(store the other's id in a field instead)",
+                     SV_ARG(f->name), f->target->qualified);
+        }
+        add_entity(S, out, f->target, from);
+    }
+    c->entity_visit = false;
+    vec_push(out, c);
+}
+
+/* Tables that others refer to must be created first. */
+static void order_entities(Sema *S, ClassVec *entities) {
+    ClassVec sorted = {0};
+    for (size_t i = 0; i < entities->len; i++) add_entity(S, &sorted, entities->items[i], entities);
+    for (size_t i = 0; i < entities->len; i++) entities->items[i] = sorted.items[i];
+    vec_free(&sorted);
+    for (size_t i = 0; i < entities->len; i++) {
+        ClassSym *c = entities->items[i];
+        for (size_t k = 0; k < c->field_count; k++) {
+            const FieldSym *f = c->fields[k];
+            bool known = f->relation == REL_NONE;
+            for (size_t j = 0; j < entities->len && !known; j++) known = entities->items[j] == f->target;
+            if (!known) {
+                error_in(S, c->file, f->decl->name_span,
+                         "field '" SV_FMT "' refers to entity '%s', which is not in the application's package, or below it",
+                         SV_ARG(f->name), f->target->qualified);
+            }
+            for (size_t j = 0; f->join_table && j < entities->len; j++) {
+                if (strcmp(entities->items[j]->table, f->join_table) != 0) continue;
+                error_in(S, c->file, f->decl->name_span, "table '%s' for field '" SV_FMT "' is already the table of entity "
+                                                         "'%s'; name one with @JoinTable(name = \"...\")",
+                         f->join_table, SV_ARG(f->name), entities->items[j]->qualified);
+            }
+        }
+    }
+}
+
+static void scan_entities(Sema *S, ClassSym *app) {
+    ClassVec found = {0};
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (c->table && in_package(c->package, app->package)) vec_push(&found, c);
+    }
+    if (found.len) qsort(found.items, found.len, sizeof *found.items, scan_cmp);
+    for (size_t i = 0; i < found.len; i++) {
+        ClassSym *c = found.items[i];
+        for (size_t j = 0; j < i; j++) {
+            if (strcmp(found.items[j]->table, c->table) != 0) continue;
+            error_in(S, c->file, c->decl->name_span,
+                     "entity '%s' uses table '%s', which entity '%s' already does; name one with @Table(name = \"...\")",
+                     c->qualified, c->table, found.items[j]->qualified);
+            break;
+        }
+    }
+    order_entities(S, &found);
+    app->entities = arena_memdup(S->arena, found.items, found.len * sizeof *found.items);
+    app->entity_count = found.len;
+    vec_free(&found);
+}
+
 /* One application's context: the application class, then the components it
  * scans. Checks injection targets, bean names and mappings. */
 static void wire_application(Sema *S, ClassSym *app) {
@@ -5173,7 +6443,9 @@ static void wire_application(Sema *S, ClassSym *app) {
     vec_push(&beans, app);
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
-        if (c->is_component && !c->is_application && in_package(c->package, app->package)) vec_push(&scanned, c);
+        if ((c->is_component || c->is_repository) && !c->is_application && in_package(c->package, app->package)) {
+            vec_push(&scanned, c);
+        }
     }
     if (scanned.len) qsort(scanned.items, scanned.len, sizeof *scanned.items, scan_cmp);
     for (size_t i = 0; i < scanned.len; i++) vec_push(&beans, scanned.items[i]);
@@ -5188,8 +6460,15 @@ static void wire_application(Sema *S, ClassSym *app) {
                      "bean name '%s' for class '%s' conflicts with class '%s' in application '%s'; name one "
                      "with @%s(\"...\")",
                      b->bean_name, b->qualified, o->qualified, app->qualified,
-                     b->component_ann ? qualname_str(S, &b->component_ann->name) : "Component");
+                     b->component_ann ? qualname_str(S, &b->component_ann->name)
+                     : b->is_repository ? "Repository" : "Component");
             break;
+        }
+        if (b->is_repository && b->entity_type.kind == TY_OBJECT && b->entity_type.cls->table &&
+            !in_package(b->entity_type.cls->package, app->package)) {
+            error_in(S, b->file, b->decl->name_span,
+                     "repository '%s' is for entity '%s', which is not in package '%s' of application '%s', or below it",
+                     b->qualified, b->entity_type.cls->qualified, app->package, app->qualified);
         }
         for (size_t k = 0; k < b->field_count; k++) {
             FieldSym *f = b->fields[k];
@@ -5240,8 +6519,11 @@ static void check_wiring(Sema *S) {
             FieldSym *f = c->fields[k];
             if (f->autowired && !is_bean_class(f->type.cls)) {
                 error_in(S, c->file, f->decl->type->span,
-                         "'%s' is not a component; annotate it with @Component, @Service or @Repository to "
-                         "inject it",
+                         f->type.cls->is_interface
+                             ? "'%s' is not a component; inject the class that implements it, or let it extend "
+                               "JpaRepository<Entity, Id>"
+                             : "'%s' is not a component; annotate it with @Component, @Service or @Repository to "
+                               "inject it",
                          f->type.cls->qualified);
             }
         }
@@ -5252,7 +6534,23 @@ static void check_wiring(Sema *S) {
     }
     vec_free(&path);
     for (size_t i = 0; i < S->classes.len; i++) {
-        if (S->classes.items[i]->is_application) wire_application(S, S->classes.items[i]);
+        if (!S->classes.items[i]->is_application) continue;
+        wire_application(S, S->classes.items[i]);
+        scan_entities(S, S->classes.items[i]);
+    }
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (!c->table) continue;
+        bool found = false;
+        for (size_t k = 0; k < S->classes.len && !found; k++) {
+            const ClassSym *app = S->classes.items[k];
+            found = app->is_application && in_package(c->package, app->package);
+        }
+        if (!found) {
+            warning_in(S, c->file, c->decl->name_span,
+                       "entity '%s' gets no table: it isn't in the package of an @Application class, or below it",
+                       c->qualified);
+        }
     }
 }
 
@@ -5338,6 +6636,9 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_push(&S.libs, make_library_class(&S, "Getter", "coil.Getter", LIB_GETTER));
     vec_push(&S.libs, make_library_class(&S, "Setter", "coil.Setter", LIB_SETTER));
     vec_push(&S.libs, make_library_class(&S, "AccessLevel", "coil.AccessLevel", LIB_ACCESS_LEVEL));
+    vec_push(&S.libs, make_library_class(&S, "GenerationType", "coil.data.GenerationType", LIB_GENERATION_TYPE));
+    vec_push(&S.libs, make_library_class(&S, "CascadeType", "coil.data.CascadeType", LIB_GENERATION_TYPE));
+    vec_push(&S.libs, make_library_class(&S, "FetchType", "coil.data.FetchType", LIB_GENERATION_TYPE));
     S.override_cls = make_library_class(&S, "Override", "coil.lang.Override", LIB_OVERRIDE);
     vec_push(&S.libs, S.override_cls);
     make_lib_classes(&S, function_defs, sizeof function_defs / sizeof function_defs[0], LIB_UTIL);
@@ -5345,6 +6646,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, lang_defs, sizeof lang_defs / sizeof lang_defs[0], LIB_UTIL);
     make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
     make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
+    make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
     for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
         const char *q = annotation_defs[i].qualified;
         vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
@@ -5393,6 +6695,13 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         ClassSym *c = S.classes.items[i];
         c->in_hierarchy = c->is_interface || c->has_subclasses || c->super_count > 0;
         c->is_poly = c->is_interface || c->is_abstract || c->has_subclasses || c->is_throwable;
+        Type up;
+        if (c->is_interface && !c->tparam_count && as_super(self_type(c), S.crud_cls, &up)) {
+            c->is_repository = true;
+            c->is_jpa = as_super(self_type(c), S.jpa_cls, &up);
+            c->entity_type = up.args[0];
+            c->id_type = up.args[1];
+        }
     }
     for (size_t i = 0; i < S.classes.len; i++) declare_members(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) link_class(&S, S.classes.items[i]);
@@ -5401,6 +6710,13 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     check_entry(&S);
     for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) {
+        if (S.classes.items[i]->table) fold_relations(&S, S.classes.items[i]);
+    }
+    for (size_t i = 0; i < S.classes.len; i++) {
+        if (S.classes.items[i]->is_repository) fold_repository(&S, S.classes.items[i]);
+    }
+    for (size_t i = 0; i < S.classes.len; i++) check_json_names(&S, S.classes.items[i]);
     check_wiring(&S);
 
     FieldVec statics = {0};

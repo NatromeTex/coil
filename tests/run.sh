@@ -276,7 +276,7 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
             bad "compiling sqlite3.c"
     fi
     data_flags=(-std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include -Iruntime/vendor/sqlite3)
-    for t in unit_test driver_test; do
+    for t in unit_test driver_test schema_test; do
         if ! $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" "${data_libs[@]}" 2>"$tmp"; then
             bad "tests/data/$t.cpp does not compile"
             head -30 "$tmp"
@@ -289,12 +289,25 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
     }
     data_run unit "$data_out/unit_test"
     data_run sqlite "$data_out/driver_test" "jdbc:sqlite::memory:"
+    data_run sqlite-schema "$data_out/schema_test" "jdbc:sqlite::memory:"
     data_file=$(mktemp -u "$data_out/file-XXXXXX.db")
     data_run sqlite-file "$data_out/driver_test" "jdbc:sqlite:$data_file"
     rm -f "$data_file"
+    # The repositories program gives the same results on every database; only
+    # the ids of failed inserts and the databases' own messages differ.
+    data_program() { # <program> <url>
+        local own='Connected to|could not execute statement|^  Detail: |Row was updated or deleted'
+        "$COIL" build "tests/run/$1" >/dev/null || return 1
+        DATABASE_URL=$2 "$COIL" run "tests/run/$1" >"$data_out/$1.out" 2>&1
+        diff <(sed '/^--- stderr$/,$d' "tests/run/$1.expected" | grep -Ev "$own") \
+            <(mask "$data_out/$1.out" | tr -d '\r' | grep -Ev "$own")
+    }
     data_server() { # <label> <url> <port>
         if (exec 3<>"/dev/tcp/127.0.0.1/$3") 2>/dev/null; then
             data_run "$1" "$data_out/driver_test" "$2"
+            data_run "$1-schema" "$data_out/schema_test" "$2"
+            data_run "$1-repositories" data_program repositories "$2"
+            data_run "$1-relations" data_program relations "$2"
         else
             echo "SKIP: data: $1 (no server on 127.0.0.1:$3)"
         fi

@@ -371,7 +371,7 @@ private:
         case SqlValue::Kind::Int: return 20;     // int8
         case SqlValue::Kind::Double: return 701; // float8
         case SqlValue::Kind::Bool: return 16;
-        case SqlValue::Kind::Text: return unspecified_strings_ ? 0 : 1043; // varchar
+        case SqlValue::Kind::Text: return unspecified_strings_ || v.is_untyped() ? 0 : 1043; // varchar
         case SqlValue::Kind::Bytes: return 17;
         default: return 0; // unspecified: the server infers it
         }

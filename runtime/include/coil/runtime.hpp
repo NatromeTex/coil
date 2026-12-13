@@ -92,6 +92,10 @@ private:
 
 struct ObjView;
 
+namespace web {
+class JsonWriter;
+}
+
 class Poly {
 public:
     virtual ~Poly() = default;
@@ -102,6 +106,7 @@ public:
     virtual Int coil_hash() = 0;                   // hashCode()
     virtual bool coil_equals(const ObjView &o) = 0; // equals(Object)
     virtual String coil_trace() { return coil_str(); } // exceptions: with their causes
+    virtual bool coil_json_any(web::JsonWriter &) { return false; } // writes its properties, if it has any
 };
 
 template <class T>
@@ -255,6 +260,7 @@ struct AnyOps {
     bool (*equals)(const void *, const ObjView &);
     const void *(*object)(const void *); // address for identity; null for builtins
     const Poly *(*poly)(const void *);   // hierarchy objects; null otherwise
+    void (*json)(const void *, web::JsonWriter &);
 };
 
 struct ObjView {
@@ -715,6 +721,8 @@ int run_main(F &&body) {
 #include <coil/util/helpers.hpp>
 #include <coil/util/time.hpp>
 #include <coil/lang/class.hpp>
+#include <coil/util/optional.hpp>
+#include <coil/data/repository.hpp>
 #include <coil/boot/convert.hpp>
 #include <coil/web/web.hpp>
 #include <coil/boot/boot.hpp>

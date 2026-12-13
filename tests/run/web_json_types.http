@@ -1,0 +1,97 @@
+wait started on port
+GET /animals
+###
+GET /named
+###
+GET /map
+###
+GET /object
+###
+GET /text
+###
+GET /entity
+###
+GET /problem
+###
+GET /ratio
+###
+POST /dog
+Content-Type: application/json
+
+{"id": 5, "name": "Fido", "legs": 3, "good": false, "secret": "s"}
+###
+POST /dog
+Content-Type: application/json
+
+{"friend": {"name": "Tom"}}
+###
+POST /box
+Content-Type: application/json
+
+{"value": {"name": "a"}, "other": {"name": "b"}, "colour": "red"}
+###
+POST /times
+Content-Type: application/json
+
+{"day": "2026-12-14", "local": "2026-12-14T10:11:12.5", "instant": "2026-12-14T10:11:12Z", "length": "PT1H30M0.25S", "id": "123e4567-e89b-12d3-a456-426614174000", "days": ["2024-02-29", null], "named": {"a": "1970-01-01T00:00:00Z"}}
+###
+POST /times
+Content-Type: application/json
+
+{"day": "", "instant": 1.5, "length": -90, "id": null}
+###
+POST /times
+Content-Type: application/json
+
+{"length": "-P1DT-2H"}
+###
+POST /times
+Content-Type: application/json
+
+{"day": "2026-02-30"}
+###
+POST /times
+Content-Type: application/json
+
+{"day": "14.12.2026"}
+###
+POST /times
+Content-Type: application/json
+
+{"day": 5}
+###
+POST /times
+Content-Type: application/json
+
+{"id": "x"}
+###
+POST /times
+Content-Type: application/json
+
+{"length": "PT"}
+###
+POST /anything
+Content-Type: application/json
+
+{"value": {"a": [1, 2.5, "x", null, {"b": true}]}, "more": {"n": 12345678901234567890, "e": 1e3}, "ratio": 1}
+###
+POST /raw
+Content-Type: application/json
+
+[1, {"a": null}]
+###
+POST /raw
+Content-Type: application/json
+
+"text"
+###
+POST /days
+Content-Type: application/json
+
+["2026-12-14"]
+###
+POST /kinds
+Content-Type: application/json
+
+{"a": 1, "b": 1.0, "c": "1", "d": true, "e": null}
+###

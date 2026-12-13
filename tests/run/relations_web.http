@@ -1,0 +1,28 @@
+wait started on port
+POST /authors
+Content-Type: application/json
+
+{"name": "Ann", "books": [{"title": "One"}, {"title": "Two"}]}
+###
+GET /authors/1
+###
+POST /books
+Content-Type: application/json
+
+{"title": "Four", "author": {"id": 1}}
+###
+GET /books/by/Ann
+###
+POST /authors
+Content-Type: application/json
+
+{"id": 1, "name": "Ann B", "books": [{"id": 2, "title": "Two, again"}]}
+###
+GET /books/by/Ann%20B
+###
+DELETE /authors/1
+###
+GET /authors/1
+###
+GET /books/by/Ann%20B
+###

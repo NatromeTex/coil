@@ -25,6 +25,15 @@ int fs_mkdirs(const char *path);
 /* Writes (replacing) a whole file. Returns 0 or an errno value. */
 int fs_write_file(const char *path, const char *data, size_t len);
 
+/* Renames a file, replacing `to`. Returns 0 or an errno value. */
+int fs_rename(const char *from, const char *to);
+
+/* The user's directory for coil's caches. Caller frees. NULL if unknown. */
+char *fs_cache_dir(void);
+
+/* This process's id. */
+long proc_id(void);
+
 /* Absolute, symlink-free path. Caller frees. NULL on failure. */
 char *fs_realpath(const char *path);
 

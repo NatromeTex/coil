@@ -121,7 +121,9 @@ From lowest to highest precedence:
 - `==` compares `String`s by their text, and objects by identity. Compare the contents of
   objects with `equals`, and the order of strings with `compareTo`.
 - Operands are evaluated from left to right.
-- There is no `++`, `+=`, `?:`, or bitwise operator.
+- `x += y` is short for `x = x + y`, and `-=`, `*=`, `/=` and `%=` work alike. `x` is evaluated once,
+  and the result is converted to its type: after `Int n = 7; n *= 1.5;`, `n` is `10`.
+- There is no `++`, `?:`, or bitwise operator.
 
 ## Statements
 
@@ -632,7 +634,7 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 ## Not supported yet
 
 - Statements: `switch`, `do`, `try` with resources, and labels
-- Operators: `++`, `--`, `+=` and the like, `?:`, bitwise operators, `[ ]`
+- Operators: `++`, `--`, `?:`, bitwise operators, `[ ]`
 - Enums, records, nested classes, anonymous classes, arrays, `var`
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)
 - Static fields in generic classes, and generic methods that are abstract or that override

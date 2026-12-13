@@ -1,5 +1,7 @@
 #include "coil/codegen.h"
 
+#include "coil/json.h"
+
 #include <inttypes.h>
 #include <stdio.h>
 #include <string.h>
@@ -800,6 +802,21 @@ static void emit_expr(Gen *g, const Expr *e) {
         break;
     case EXPR_BINARY: emit_binary(g, e); break;
     case EXPR_ASSIGN:
+        if (e->as.assign.compound && impure(e->as.assign.target) && bound_len < sizeof bound / sizeof bound[0]) {
+            /* list.get(next()).n += 1 evaluates its target once. It is an
+             * argument, so that temporaries in it live long enough. */
+            unsigned id = ++temp_count;
+            sb_printf(g->out, "%s(auto &&coil_t%u) { return coil_t%u = ", in_function ? "[&]" : "[]", id, id);
+            bound[bound_len].e = e->as.assign.target;
+            bound[bound_len].id = id;
+            bound_len++;
+            emit_any(g, e->as.assign.value);
+            bound_len--;
+            sb_append(g->out, "; }(");
+            emit_expr(g, e->as.assign.target);
+            sb_append(g->out, ")");
+            break;
+        }
         sb_append(g->out, "(");
         emit_expr(g, e->as.assign.target);
         sb_append(g->out, " = ");
@@ -967,7 +984,7 @@ static void hoist_expr(Gen *g, const Expr *e, int depth) {
         hoist_expr(g, e->as.binary.rhs, depth);
         break;
     case EXPR_ASSIGN:
-        hoist_expr(g, e->as.assign.target, depth);
+        if (!e->as.assign.compound) hoist_expr(g, e->as.assign.target, depth); /* else it is in value */
         hoist_expr(g, e->as.assign.value, depth);
         break;
     case EXPR_CAST: hoist_expr(g, e->as.cast.operand, depth); break;
@@ -1196,6 +1213,19 @@ static bool has_body(const MethodSym *m) { return !m->decl || m->decl->body; }
 
 static bool is_bean(const ClassSym *c) { return c->is_application || c->is_component; }
 
+/* Set by codegen_cpp: the program has a database (codegen_uses_data). */
+static bool uses_data;
+
+/* The topmost class of c's chain with @Transactional methods, if any: it
+ * holds the application's database. */
+static const ClassSym *database_holder(const ClassSym *c) {
+    const ClassSym *found = NULL;
+    for (; uses_data && c; c = c->superclass ? c->superclass->cls : NULL) {
+        if (c->transactional) found = c;
+    }
+    return found;
+}
+
 /* The no-argument constructor Jackson creates a request body with, if any. */
 static const MethodSym *json_ctor(const ClassSym *c) {
     for (size_t i = 0; i < c->ctor_count; i++) {
@@ -1330,6 +1360,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
                           "    void coil_boot_init(const ::coil::String &coil_bean);\n"
                           "    void coil_boot_destroy(const ::coil::String &coil_bean);\n");
     }
+    if (database_holder(c) == c) sb_append(g->out, "    std::shared_ptr<::coil::data::Database> coil_db;\n");
     if (c->is_application) sb_append(g->out, "    static void coil_boot_context(::coil::boot::Context &coil_ctx);\n");
     for (size_t i = 0; i < c->method_count; i++) {
         if (!c->methods[i]->route_path) continue;
@@ -1338,6 +1369,10 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x);\n");
     }
     if (g->web) sb_append(g->out, "    void coil_json(::coil::web::JsonWriter &coil_w);\n");
+    if (g->web && c->in_hierarchy && !c->is_interface) {
+        sb_append(g->out, "    bool coil_json_any(::coil::web::JsonWriter &coil_w) override {\n"
+                          "        coil_json(coil_w);\n        return true;\n    }\n");
+    }
     if (g->web) {
         sb_append(g->out, "    void coil_json_read(const ::coil::web::JsonValue &coil_v);\n");
         if (json_ctor(c) && !c->is_abstract) {
@@ -1398,11 +1433,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
             sb_append(g->out, " ");
             emit_method_name(g, m);
             emit_params(g, m);
-            sb_append(g->out, " override { return this->");
-            emit_method_name(g, m->target);
-            sb_append(g->out, "(");
-            for (size_t k = 0; k < m->param_count; k++) sb_printf(g->out, "%scoil_b%zu", k ? ", " : "", k);
-            sb_append(g->out, "); }\n");
+            sb_append(g->out, " override;\n");
             continue;
         }
         emit_method_template(g, m);
@@ -1655,6 +1686,7 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     sb_append(g->out, "void ");
     emit_ident(g, c->name);
     sb_append(g->out, "::coil_boot_inject([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
+    if (database_holder(c)) sb_append(g->out, "    this->coil_db = ::coil::boot::database_of(coil_inject.state());\n");
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         if (f->autowired) {
@@ -1690,17 +1722,252 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     sb_append(g->out, "}\n\n");
 }
 
+static size_t column_index(const ClassSym *c, const FieldSym *f) {
+    size_t n = 0;
+    for (size_t i = 0; i < c->field_count && c->fields[i] != f; i++) n += c->fields[i]->column != NULL;
+    return n;
+}
+
+/* Tells a visitor (runtime/include/coil/data/relations.hpp) the entity's
+ * relations to others. */
+static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
+    bool any = false;
+    for (size_t k = 0; k < c->field_count; k++) any = any || c->fields[k]->relation != REL_NONE;
+    sb_printf(g->out, "    static constexpr bool relations = %s;\n    template <class V>\n"
+                      "    static void visit([[maybe_unused]] V &v) {\n", any ? "true" : "false");
+    for (size_t k = 0; k < c->field_count; k++) {
+        const FieldSym *f = c->fields[k], *m = f->mapped_by;
+        if (f->relation == REL_NONE) continue;
+        static const char *const calls[] = {"", "to_one", "one_to_many", "many_to_many"};
+        sb_printf(g->out, "        v.%s(&%s::", calls[f->relation], n);
+        emit_field_name(g, f);
+        if (f->relation == REL_TO_ONE) {
+            sb_printf(g->out, ", %zu, \"%s." SV_FMT "\", %u);\n", column_index(c, f), c->qualified, SV_ARG(f->name),
+                      f->cascade);
+            continue;
+        }
+        if (f->relation == REL_ONE_TO_MANY) {
+            sb_append(g->out, ", &");
+            emit_class_name(g, f->target);
+            sb_append(g->out, "::");
+            emit_field_name(g, m);
+            sb_printf(g->out, ", %zu, %u, %s);\n", column_index(f->target, m), f->cascade,
+                      f->orphan_removal ? "true" : "false");
+            continue;
+        }
+        const FieldSym *o = m ? m : f; /* the side that has the table */
+        sb_append(g->out, ", JoinTable{");
+        emit_c_string(g, o->join_table);
+        sb_append(g->out, ", ");
+        emit_c_string(g, m ? o->join_target : o->join_owner);
+        sb_append(g->out, ", ");
+        emit_c_string(g, m ? o->join_owner : o->join_target);
+        sb_printf(g->out, "}, %s, \"%s." SV_FMT "\", %u);\n", m ? "false" : "true", c->qualified, SV_ARG(f->name),
+                  f->cascade);
+    }
+    sb_append(g->out, "    }\n    static void join_tables([[maybe_unused]] std::vector<TableDef> &out) {\n");
+    for (size_t k = 0; k < c->field_count; k++) {
+        const FieldSym *f = c->fields[k];
+        if (!f->join_table) continue;
+        sb_printf(g->out, "        out.push_back(join_table_def<%s, ", n);
+        emit_class_name(g, f->target);
+        sb_printf(g->out, ">(\"%s." SV_FMT "\", {", c->qualified, SV_ARG(f->name));
+        emit_c_string(g, f->join_table);
+        sb_append(g->out, ", ");
+        emit_c_string(g, f->join_owner);
+        sb_append(g->out, ", ");
+        emit_c_string(g, f->join_target);
+        sb_printf(g->out, "}, %s));\n", strcmp(f->type.cls->display, "Set") == 0 ? "true" : "false");
+    }
+    sb_append(g->out, "    }\n");
+}
+
+/* An entity's table, and how its objects become rows and back: a
+ * ::coil::data::Mapping (runtime/include/coil/data/store.hpp). */
+static void emit_mapping(Gen *g, const ClassSym *c) {
+    StrBuf name = {0};
+    Gen ng = *g;
+    ng.out = &name;
+    emit_class_name(&ng, c);
+    const char *n = name.data;
+    sb_printf(g->out, "namespace coil::data {\ntemplate <>\nstruct Mapping<%s> {\n"
+                      "    static constexpr bool entity = true;\n    static const TableDef &table() {\n"
+                      "        static const TableDef t{\"%s\", ", n, c->qualified);
+    emit_c_string(g, c->table);
+    sb_append(g->out, ", {");
+    for (size_t k = 0; k < c->field_count; k++) {
+        const FieldSym *f = c->fields[k];
+        if (!f->column) continue;
+        sb_append(g->out, "\n            {");
+        emit_c_string(g, f->column);
+        sb_printf(g->out, ", ColumnType::%s, %" PRId64 ", %s, %s, %s, %s, \"" SV_FMT "\"", f->column_type,
+                  f->column_length, f->column_nullable ? "true" : "false", f->column_unique ? "true" : "false",
+                  f->id_ann ? "true" : "false", f->generated_ann ? "true" : "false", SV_ARG(f->name));
+        if (f->relation == REL_TO_ONE) {
+            sb_append(g->out, ", &Mapping<");
+            emit_class_name(g, f->target);
+            sb_append(g->out, ">::table");
+        }
+        sb_append(g->out, "},");
+    }
+    sb_printf(g->out, "\n        }};\n        return t;\n    }\n"
+                      "    static Nullable<%s> create() { return %s::coil_new%u(); }\n", n, n, json_ctor(c)->overload);
+    sb_printf(g->out, "    static void write(const %s &e, Row &out) {\n        out = {", n);
+    const char *sep = "";
+    for (size_t k = 0; k < c->field_count; k++) {
+        if (!c->fields[k]->column) continue;
+        sb_printf(g->out, "%s%s(e.", sep, c->fields[k]->relation == REL_TO_ONE ? "id_of" : "to_sql");
+        emit_field_name(g, c->fields[k]);
+        sb_append(g->out, ")");
+        sep = ", ";
+    }
+    sb_printf(g->out, "};\n    }\n    static void read(%s &e, const Row &values) {\n", n);
+    size_t col = 0;
+    for (size_t k = 0; k < c->field_count; k++) {
+        if (!c->fields[k]->column) continue;
+        if (c->fields[k]->relation == REL_TO_ONE) { /* visit() tells how to load it */
+            col++;
+            continue;
+        }
+        sb_printf(g->out, "        from_sql(values[%zu], e.", col++);
+        emit_field_name(g, c->fields[k]);
+        sb_append(g->out, ");\n");
+    }
+    sb_printf(g->out, "    }\n    static void set_id(%s &e, const SqlValue &id) { from_sql(id, e.", n);
+    for (size_t k = 0; k < c->field_count; k++) {
+        if (c->fields[k]->id_ann) emit_field_name(g, c->fields[k]);
+    }
+    sb_printf(g->out, "); }\n    static SqlValue id(const %s &e) { return to_sql(e.", n);
+    for (size_t k = 0; k < c->field_count; k++) {
+        if (c->fields[k]->id_ann) emit_field_name(g, c->fields[k]);
+    }
+    sb_append(g->out, "); }\n");
+    emit_relations(g, c, n);
+    sb_append(g->out, "};\n}\n\n");
+    sb_free(&name);
+}
+
+/* Emits c's mapping after those of the entities it refers to. */
+static void emit_mappings(Gen *g, const ClassSym *c, const ClassSym **done, size_t *count) {
+    for (size_t i = 0; i < *count; i++) {
+        if (done[i] == c) return;
+    }
+    done[(*count)++] = c;
+    for (size_t i = 0; i < c->field_count; i++) {
+        if (c->fields[i]->relation == REL_TO_ONE) emit_mappings(g, c->fields[i]->target, done, count);
+    }
+    emit_mapping(g, c);
+}
+
+/* One query of a repository: the Store runs what sema found. */
+static void emit_repository_query(Gen *g, const RepositoryQuery *q) {
+    const MethodSym *m = q->method;
+    sb_append(g->out, "    ");
+    emit_storage_type(g, q->ret);
+    sb_append(g->out, " ");
+    emit_method_name(g, m);
+    sb_append(g->out, "(");
+    for (size_t k = 0; k < m->param_count; k++) {
+        if (k) sb_append(g->out, ", ");
+        emit_storage_type(g, q->params[k]);
+        sb_printf(g->out, " p%zu", k);
+    }
+    sb_append(g->out, ") override {\n        static const ::coil::data::");
+    if (q->is_native) {
+        sb_append(g->out, "Native query{{");
+        for (size_t i = 0; i <= q->sql.slot_count; i++) {
+            if (i) sb_append(g->out, ", ");
+            emit_c_string(g, q->sql.pieces[i]);
+        }
+        sb_append(g->out, "}, {");
+        for (size_t i = 0; i < q->sql.slot_count; i++) sb_printf(g->out, "%s%zu", i ? ", " : "", q->sql.slots[i]);
+        sb_append(g->out, "}};\n");
+    } else {
+        const DerivedQuery *d = &q->derived;
+        sb_append(g->out, "Derived query{{");
+        for (size_t i = 0; i < d->cond_count; i++) {
+            const QueryCond *qc = &d->conds[i];
+            sb_append(g->out, i ? ", {" : "{");
+            emit_c_string(g, q->props[qc->property].path);
+            sb_printf(g->out, ", ::coil::data::Op::%s, %s, %s}", qc->op, qc->ignore_case ? "true" : "false",
+                      qc->starts_or ? "true" : "false");
+        }
+        sb_append(g->out, "}, {");
+        for (size_t i = 0; i < d->order_count; i++) {
+            sb_append(g->out, i ? ", {" : "{");
+            emit_c_string(g, q->props[d->orders[i].property].path);
+            sb_printf(g->out, ", %s}", d->orders[i].descending ? "true" : "false");
+        }
+        sb_printf(g->out, "}, %" PRId64 "};\n", d->limit);
+    }
+    sb_printf(g->out, "        %sthis->coil_store.%s", q->ret.kind == TY_VOID ? "" : "return ",
+              q->result.kind == TY_VOID ? "" : "template ");
+    sb_append(g->out, q->call);
+    if (q->result.kind != TY_VOID) {
+        sb_append(g->out, "<");
+        emit_type(g, q->result);
+        sb_append(g->out, ">");
+    }
+    sb_append(g->out, "(query, {");
+    for (size_t k = 0; k < q->arg_count; k++) sb_printf(g->out, "%s::coil::data::arg(p%zu)", k ? ", " : "", k);
+    sb_append(g->out, "}");
+    if (q->arg_count < m->param_count) sb_printf(g->out, ", ::coil::data::Paging(p%zu)", q->arg_count);
+    sb_append(g->out, ");\n    }\n");
+}
+
+/* The class that implements a repository interface: X_coil_impl. */
+static void emit_repository(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    StrBuf name = {0}, base = {0};
+    Gen ng = *g;
+    ng.out = &name;
+    emit_ident(&ng, c->name);
+    sb_append(&name, "_coil_impl");
+    ng.out = &base;
+    emit_class_name(&ng, c);
+    sb_append(&base, ", ");
+    emit_type(&ng, c->entity_type);
+    sb_append(&base, ", ");
+    emit_type(&ng, c->id_type);
+    const char *kind = c->is_jpa ? "JpaRepositoryImpl" : "CrudRepositoryImpl";
+    sb_printf(g->out, "class %s final : public ::coil::data::%s<%s> {\npublic:\n"
+                      "    using ::coil::data::%s<%s>::%s;\n"
+                      "    %s *coil_clone() const override { return new %s(*this); }\n",
+              name.data, kind, base.data, kind, base.data, kind, name.data, name.data);
+    for (size_t i = 0; i < c->query_count; i++) emit_repository_query(g, &c->queries[i]);
+    sb_append(g->out, "};\n}\n\n");
+    sb_free(&name);
+    sb_free(&base);
+}
+
+/* Opens the application's database and prepares its entities' tables. */
+static void emit_entities(Gen *g, const ClassSym *app) {
+    sb_append(g->out, "    ::coil::boot::open_database(coil_ctx.state(), ::coil::data::tables_of<");
+    for (size_t i = 0; i < app->entity_count; i++) {
+        if (i) sb_append(g->out, ", ");
+        emit_class_name(g, app->entities[i]);
+    }
+    sb_append(g->out, ">());\n");
+}
+
 /* An @Application's context: its beans in registration order, then the
  * handler methods of its controllers. */
-static void emit_boot_context(Gen *g, const ClassSym *app) {
+static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
     open_namespace(g, app->package);
     sb_append(g->out, "void ");
     emit_ident(g, app->name);
     sb_append(g->out, "::coil_boot_context(::coil::boot::Context &coil_ctx) {\n");
+    if (data) emit_entities(g, app);
     for (size_t i = 0; i < app->bean_count; i++) {
-        sb_append(g->out, "    coil_ctx.define<");
+        bool repository = app->beans[i]->is_repository;
+        sb_append(g->out, repository ? "    ::coil::boot::define_repository<" : "    coil_ctx.define<");
         emit_class_name(g, app->beans[i]);
-        sb_append(g->out, ">(");
+        if (repository) {
+            sb_append(g->out, ", ");
+            emit_class_name(g, app->beans[i]);
+            sb_append(g->out, "_coil_impl");
+        }
+        sb_append(g->out, repository ? ">(coil_ctx, " : ">(");
         emit_c_string(g, app->beans[i]->bean_name);
         sb_append(g->out, ");\n");
     }
@@ -1788,104 +2055,75 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
     sb_free(&call);
 }
 
-/* Jackson's property name for a getter: getUserName -> userName, getURL -> url. */
-static const char *json_getter_property(const MethodSym *m, char *buf, size_t cap) {
-    if (m->kind != MK_USER && m->kind != MK_GETTER) return NULL;
-    if (m->param_count || m->ret.kind == TY_VOID || (m->modifiers & (MOD_STATIC | MOD_PRIVATE | MOD_PROTECTED)) ||
-        !(m->modifiers & MOD_PUBLIC)) {
-        return NULL;
+/* this-> for a member of c or of a supertype, whose name c may hide. */
+static void emit_member_of(Gen *g, const ClassSym *c, const ClassSym *owner) {
+    if (owner == c) {
+        sb_append(g->out, "this->");
+        return;
     }
-    size_t skip = 0;
-    if (m->name.len > 3 && memcmp(m->name.ptr, "get", 3) == 0) skip = 3;
-    else if (m->name.len > 2 && memcmp(m->name.ptr, "is", 2) == 0 && m->ret.kind == TY_BOOL) skip = 2;
-    if (!skip || !(m->name.ptr[skip] >= 'A' && m->name.ptr[skip] <= 'Z')) return NULL;
-    if (sv_eq_cstr(m->name, "getClass")) return NULL;
-    size_t n = m->name.len - skip;
-    if (n + 1 > cap) return NULL;
-    memcpy(buf, m->name.ptr + skip, n);
-    buf[n] = '\0';
-    for (size_t i = 0; i < n && buf[i] >= 'A' && buf[i] <= 'Z'; i++) buf[i] = (char)(buf[i] - 'A' + 'a');
-    return buf;
+    Type args[8] = {0}, self = {0};
+    for (unsigned i = 0; i < owner->tparam_count && i < 8; i++) {
+        args[i].kind = TY_PARAM;
+        args[i].cls = (ClassSym *)owner;
+        args[i].param = i;
+    }
+    self.kind = TY_OBJECT;
+    self.cls = (ClassSym *)owner;
+    self.nargs = owner->tparam_count;
+    self.args = args;
+    sb_append(g->out, "static_cast<");
+    emit_type(g, type_in_class(self, owner, c));
+    sb_append(g->out, " &>(*this).");
 }
 
 /* coil_json: the object as Jackson writes it, properties from public
- * getters and public fields, in field order, then getter-only ones. */
+ * getters and public fields. */
 static void emit_json(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     emit_class_template(g, c);
     sb_append(g->out, "void ");
     emit_self_type(g, c);
     sb_append(g->out, "::coil_json([[maybe_unused]] ::coil::web::JsonWriter &coil_w) {\n    coil_w.begin_object();\n");
-    bool used[512] = {0};
-    for (size_t i = 0; i < c->field_count; i++) {
-        const FieldSym *f = c->fields[i];
-        if (is_static(f->modifiers) || f->autowired || f->is_logger) continue;
-        const MethodSym *getter = NULL;
-        for (size_t k = 0; k < c->method_count && k < 512 && !getter; k++) {
-            char buf[256];
-            const char *p = json_getter_property(c->methods[k], buf, sizeof buf);
-            if (p && sv_eq_cstr(f->name, p)) {
-                getter = c->methods[k];
-                used[k] = true;
-            }
-        }
-        if (!getter && !(f->modifiers & MOD_PUBLIC)) continue;
+    size_t count;
+    JsonProp *props = json_properties(c, false, &count);
+    for (size_t i = 0; i < count; i++) {
         sb_append(g->out, "    coil_w.property(");
-        sb_printf(g->out, "\"" SV_FMT "\", ", SV_ARG(f->name));
-        if (getter) {
-            sb_append(g->out, "this->");
-            emit_method_name(g, getter);
+        emit_c_string(g, props[i].name);
+        sb_append(g->out, ", ");
+        if (props[i].method) {
+            emit_member_of(g, c, props[i].method->owner);
+            emit_method_name(g, props[i].method);
             sb_append(g->out, "()");
         } else {
-            sb_append(g->out, "this->");
-            emit_field_name(g, f);
+            emit_member_of(g, c, props[i].field->owner);
+            emit_field_name(g, props[i].field);
         }
         sb_append(g->out, ");\n");
     }
-    for (size_t k = 0; k < c->method_count && k < 512; k++) {
-        char buf[256];
-        const char *p = json_getter_property(c->methods[k], buf, sizeof buf);
-        if (!p || used[k]) continue;
-        bool dup = false;
-        for (size_t j = 0; j < k && !dup; j++) {
-            char b2[256];
-            const char *q = json_getter_property(c->methods[j], b2, sizeof b2);
-            dup = q && strcmp(p, q) == 0;
-        }
-        for (size_t i = 0; i < c->field_count && !dup; i++) {
-            const FieldSym *f = c->fields[i];
-            dup = !is_static(f->modifiers) && sv_eq_cstr(f->name, p) && (f->modifiers & MOD_PUBLIC);
-        }
-        if (dup) continue;
-        sb_printf(g->out, "    coil_w.property(\"%s\", this->", p);
-        emit_method_name(g, c->methods[k]);
-        sb_append(g->out, "());\n");
-    }
+    json_free(props, count);
     sb_append(g->out, "    coil_w.end_object();\n}\n}\n\n");
 }
 
-/* Jackson's property name for a setter: setUserName -> userName. */
-static const char *json_setter_property(const MethodSym *m, char *buf, size_t cap) {
-    if (m->kind != MK_USER && m->kind != MK_SETTER) return NULL;
-    if (m->param_count != 1 || (m->modifiers & MOD_STATIC) || !(m->modifiers & MOD_PUBLIC)) return NULL;
-    if (m->name.len <= 3 || memcmp(m->name.ptr, "set", 3) != 0) return NULL;
-    if (!(m->name.ptr[3] >= 'A' && m->name.ptr[3] <= 'Z')) return NULL;
-    size_t n = m->name.len - 3;
-    if (n + 1 > cap) return NULL;
-    memcpy(buf, m->name.ptr + 3, n);
-    buf[n] = '\0';
-    for (size_t i = 0; i < n && buf[i] >= 'A' && buf[i] <= 'Z'; i++) buf[i] = (char)(buf[i] - 'A' + 'a');
-    return buf;
+/* if (this member of the JSON object is the property) { */
+static void emit_json_branch(Gen *g, const JsonProp *p) {
+    sb_append(g->out, "        if (coil_p.first == ");
+    emit_c_string(g, p->name);
+    for (size_t i = 0; i < p->alias_count; i++) {
+        sb_append(g->out, " || coil_p.first == ");
+        emit_c_string(g, p->aliases[i]);
+    }
+    sb_append(g->out, ") {\n            ");
 }
 
-static void emit_json_setter_branch(Gen *g, const ClassSym *c, const MethodSym *m, const char *prop) {
-    sb_append(g->out, "        if (coil_p.first == ");
-    emit_c_string(g, prop);
-    sb_append(g->out, ") {\n            ");
-    emit_storage_type(g, m->params[0]);
+static void emit_json_setter_branch(Gen *g, const ClassSym *c, const JsonProp *p) {
+    const MethodSym *m = p->method;
+    const char *prop = p->name;
+    emit_json_branch(g, p);
+    emit_storage_type(g, type_in_class(m->params[0], m->owner, c));
     sb_printf(g->out, " coil_t;\n            ::coil::web::read_property(coil_p.second, coil_t, \"%s\", ", c->qualified);
     emit_c_string(g, prop);
-    sb_append(g->out, ");\n            this->");
+    sb_append(g->out, ");\n            ");
+    emit_member_of(g, c, m->owner);
     emit_method_name(g, m);
     sb_append(g->out, "(std::move(coil_t));\n            continue;\n        }\n");
 }
@@ -1909,49 +2147,22 @@ static void emit_json_read(Gen *g, const ClassSym *c) {
     emit_self_type(g, c);
     sb_append(g->out, "::coil_json_read([[maybe_unused]] const ::coil::web::JsonValue &coil_v) {\n"
                       "    for ([[maybe_unused]] const auto &coil_p : coil_v.members) {\n");
-    bool used[512] = {0};
-    for (size_t i = 0; i < c->field_count; i++) {
-        const FieldSym *f = c->fields[i];
-        if (is_static(f->modifiers) || f->autowired || f->is_logger) continue;
-        const MethodSym *setter = NULL;
-        for (size_t k = 0; k < c->method_count && k < 512 && !setter; k++) {
-            char buf[256];
-            const char *p = json_setter_property(c->methods[k], buf, sizeof buf);
-            if (p && sv_eq_cstr(f->name, p)) {
-                setter = c->methods[k];
-                used[k] = true;
-            }
-        }
-        if (setter) {
-            char name[256];
-            snprintf(name, sizeof name, SV_FMT, SV_ARG(f->name));
-            emit_json_setter_branch(g, c, setter, name);
+    size_t count;
+    JsonProp *props = json_properties(c, true, &count);
+    for (size_t i = 0; i < count; i++) {
+        if (props[i].method) {
+            emit_json_setter_branch(g, c, &props[i]);
             continue;
         }
-        if (!(f->modifiers & MOD_PUBLIC) || (f->modifiers & MOD_FINAL)) continue;
-        sb_printf(g->out, "        if (coil_p.first == \"" SV_FMT "\") {\n"
-                          "            ::coil::web::read_property(coil_p.second, this->", SV_ARG(f->name));
-        emit_field_name(g, f);
-        sb_printf(g->out, ", \"%s\", \"" SV_FMT "\");\n            continue;\n        }\n", c->qualified, SV_ARG(f->name));
+        emit_json_branch(g, &props[i]);
+        sb_append(g->out, "::coil::web::read_property(coil_p.second, ");
+        emit_member_of(g, c, props[i].field->owner);
+        emit_field_name(g, props[i].field);
+        sb_printf(g->out, ", \"%s\", ", c->qualified);
+        emit_c_string(g, props[i].name);
+        sb_append(g->out, ");\n            continue;\n        }\n");
     }
-    for (size_t k = 0; k < c->method_count && k < 512; k++) {
-        char buf[256];
-        const char *p = json_setter_property(c->methods[k], buf, sizeof buf);
-        if (!p || used[k]) continue;
-        bool dup = false;
-        for (size_t j = 0; j < k && !dup; j++) {
-            char b2[256];
-            const char *q = json_setter_property(c->methods[j], b2, sizeof b2);
-            dup = q && strcmp(p, q) == 0;
-        }
-        for (size_t i = 0; i < c->field_count && !dup; i++) {
-            const FieldSym *f = c->fields[i];
-            dup = !is_static(f->modifiers) && sv_eq_cstr(f->name, p) && (f->modifiers & MOD_PUBLIC) &&
-                  !(f->modifiers & MOD_FINAL);
-        }
-        if (dup) continue;
-        emit_json_setter_branch(g, c, c->methods[k], p);
-    }
+    json_free(props, count);
     sb_append(g->out, "    }\n}\n}\n\n");
 }
 
@@ -2077,8 +2288,35 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
                       "::coil::rt::set_make_throwable(&coil_make_throwable);\n}\n\n");
 }
 
-static void emit_method_def(Gen *g, const MethodSym *m) {
-    if (!has_cpp_method(m) || m->kind == MK_BRIDGE || !has_body(m)) return;
+/* A @Transactional method's body: returning commits, and so does throwing a
+ * checked exception, as in Spring; any other exception rolls back. */
+static void emit_transactional(Gen *g, const MethodSym *m, const Program *prog) {
+    sb_printf(g->out, "{\n    %s::coil::data::transactional(this->coil_db, ",
+              m->ret.kind == TY_VOID ? "" : "return ");
+    if (m->throws_count) {
+        sb_append(g->out, "[](const ::coil::ObjView &e) {\n        return e.as<");
+        emit_class_name(g, prog->throwable);
+        sb_append(g->out, ">()");
+        for (size_t i = 0; i < prog->exception_count; i++) {
+            const char *n = prog->exceptions[i]->display;
+            if (strcmp(n, "RuntimeException") != 0 && strcmp(n, "Error") != 0) continue;
+            sb_append(g->out, " && !e.as<");
+            emit_class_name(g, prog->exceptions[i]);
+            sb_append(g->out, ">()");
+        }
+        sb_append(g->out, ";\n    }, ");
+    } else {
+        sb_append(g->out, "nullptr, ");
+    }
+    sb_append(g->out, "[&]() -> ");
+    emit_storage_type(g, m->ret);
+    sb_append(g->out, " ");
+    emit_body(g, m->decl->body, 1);
+    sb_append(g->out, ");\n}");
+}
+
+static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
+    if (!has_cpp_method(m) || !has_body(m)) return;
     g->src = m->owner->src;
     g->cls = m->owner;
     open_namespace(g, m->owner->package);
@@ -2091,8 +2329,16 @@ static void emit_method_def(Gen *g, const MethodSym *m) {
     emit_method_name(g, m);
     emit_params(g, m);
     sb_append(g->out, " ");
-    if (emit_throwable_body(g, m)) {
+    if (m->kind == MK_BRIDGE) {
+        sb_append(g->out, "{\n    return this->");
+        emit_method_name(g, m->target);
+        sb_append(g->out, "(");
+        for (size_t k = 0; k < m->param_count; k++) sb_printf(g->out, "%scoil_b%zu", k ? ", " : "", k);
+        sb_append(g->out, ");\n}");
+    } else if (emit_throwable_body(g, m)) {
         /* done */
+    } else if (m->transactional_ann && uses_data) {
+        emit_transactional(g, m, prog);
     } else if (m->decl) {
         emit_body(g, m->decl->body, 0);
     } else {
@@ -2139,6 +2385,16 @@ static void emit_main(Gen *g, const Program *prog, bool logs) {
     sb_append(g->out, "    });\n}\n");
 }
 
+bool codegen_uses_data(const Program *prog, const CodegenApp *app) {
+    bool used = false;
+    for (size_t i = 0; i < app->prop_count; i++) used = used || strcmp(app->props[i].key, "database.url") == 0;
+    for (size_t i = 0; i < prog->class_count; i++) {
+        const ClassSym *c = prog->classes[i];
+        used = used || c->entity_count > 0 || c->is_repository || c->transactional;
+    }
+    return used && prog->uses_boot;
+}
+
 void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     Gen g = {out, NULL, prog->uses_web, NULL, NULL};
     foreach_count = 0;
@@ -2151,6 +2407,8 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     bool logs = prog->uses_boot;
     for (size_t i = 0; i < app->prop_count; i++) logs = logs || strncmp(app->props[i].key, "logs.", 5) == 0;
     if (logs) sb_append(out, "#include <coil/boot/logs.hpp>\n");
+    bool data = uses_data = codegen_uses_data(prog, app);
+    if (data) sb_append(out, "#include <coil/boot/database.hpp>\n");
     sb_append(out, "\n");
 
     for (size_t i = 0; i < prog->class_count; i++) {
@@ -2189,6 +2447,22 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
 
     if (prog->throwable) emit_throwable_support(&g, prog);
 
+    const ClassSym **done = xcalloc(prog->class_count + 1, sizeof *done);
+    size_t done_count = 0;
+    for (size_t i = 0; data && i < prog->class_count; i++) { /* they refer to each other */
+        if (!prog->classes[i]->table) continue;
+        sb_append(out, "namespace coil::data { template <> struct Mapping<");
+        emit_class_name(&g, prog->classes[i]);
+        sb_append(out, ">; }\n");
+    }
+    for (size_t i = 0; data && i < prog->class_count; i++) {
+        if (prog->classes[i]->table) emit_mappings(&g, prog->classes[i], done, &done_count);
+    }
+    free(done);
+    for (size_t i = 0; data && i < prog->class_count; i++) {
+        if (prog->classes[i]->is_repository) emit_repository(&g, prog->classes[i]);
+    }
+
     in_function = false;
     for (size_t i = 0; i < prog->static_field_count; i++) emit_static_field_def(&g, prog->static_fields[i]);
     in_function = true;
@@ -2197,9 +2471,9 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     for (size_t i = 0; i < prog->class_count; i++) {
         const ClassSym *c = prog->classes[i];
         emit_object_support(&g, c);
-        for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k]);
+        for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k], prog);
         if (is_bean(c)) emit_boot_support(&g, c);
-        if (c->is_application) emit_boot_context(&g, c);
+        if (c->is_application) emit_boot_context(&g, c, data);
         if (prog->uses_web) {
             emit_json(&g, c);
             emit_json_read(&g, c);

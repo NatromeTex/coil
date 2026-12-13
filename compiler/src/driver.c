@@ -1,6 +1,7 @@
 #include "coil/driver.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -235,6 +236,83 @@ static char *find_runtime(Ctx *ctx) {
     return NULL;
 }
 
+/* FNV-1a. */
+static void hash_bytes(uint64_t *h, const void *data, size_t len) {
+    const unsigned char *p = data;
+    for (size_t i = 0; i < len; i++) *h = (*h ^ p[i]) * 1099511628211u;
+}
+
+static void hash_str(uint64_t *h, const char *s) { hash_bytes(h, s ? s : "", s ? strlen(s) + 1 : 1); }
+
+/* SQLite as an object file. Compiling it takes a while, so the object is kept
+ * in the user's cache directory (or in build_dir, if that can't be written),
+ * under a name that changes with its source and the compiler. `self` is coil,
+ * when it is the compiler, and else `cxx` is. Caller frees; NULL on failure. */
+static char *sqlite_object(Ctx *ctx, const char *cxx, const char *self, const char *runtime, const char *build_dir,
+                           bool quiet) {
+    char *src = fs_join(runtime, "vendor/sqlite3/sqlite3.c");
+    uint64_t h = 14695981039346656037u;
+    FILE *f = fopen(src, "rb");
+    if (!f) {
+        diag_plain(&ctx->diag, DIAG_ERROR, "cannot read '%s': %s", src, strerror(errno));
+        free(src);
+        return NULL;
+    }
+    char buf[65536];
+    for (size_t n; (n = fread(buf, 1, sizeof buf, f)) > 0;) hash_bytes(&h, buf, n);
+    fclose(f);
+    hash_str(&h, COIL_VERSION);
+    hash_str(&h, self ? "bundled" : cxx);
+#ifdef _WIN32
+    hash_str(&h, "windows");
+#else
+    /* What the bundled Clang chooses between glibc and musl by. */
+    hash_str(&h, getenv("COIL_LIBC"));
+    hash_str(&h, fs_is_file("/usr/include/features.h") ? "headers" : "");
+#endif
+
+    char *dir = fs_cache_dir();
+    if (!dir || fs_mkdirs(dir) != 0) {
+        free(dir);
+        dir = xstrdup(build_dir);
+    }
+    StrBuf name = {0}, tmp = {0};
+    sb_printf(&name, "%s/sqlite3-%016" PRIx64 ".o", dir, h);
+    sb_printf(&tmp, "%s.%ld.tmp", name.data, proc_id()); /* two builds may run at once */
+    char *object = NULL;
+    if (fs_is_file(name.data)) {
+        object = xstrdup(name.data);
+    } else {
+        if (!quiet) printf("coil: compiling SQLite (the first time only)\n");
+        PathList args = {0};
+        vec_push(&args, (char *)(self ? self : cxx));
+        if (self) vec_push(&args, TOOLCHAIN_CC);
+        char *const flags[] = {"-x", "c", "-O2", "-c", "-DSQLITE_OMIT_LOAD_EXTENSION", "-DSQLITE_THREADSAFE=1"};
+        for (size_t i = 0; i < sizeof flags / sizeof flags[0]; i++) vec_push(&args, flags[i]);
+        vec_push(&args, src);
+        vec_push(&args, "-o");
+        vec_push(&args, tmp.data);
+        vec_push(&args, NULL);
+        int status = proc_run(args.items);
+        vec_free(&args);
+        if (status < 0 || (status == 127 && errno == ENOENT)) {
+            diag_plain(&ctx->diag, DIAG_ERROR, "cannot run C++ compiler '%s' (set CXX to choose one)", cxx);
+        } else if (status != 0) {
+            diag_plain(&ctx->diag, DIAG_ERROR, "compiling SQLite ('%s') failed", src);
+        } else if (fs_rename(tmp.data, name.data) == 0 || fs_is_file(name.data)) {
+            object = xstrdup(name.data);
+        } else {
+            diag_plain(&ctx->diag, DIAG_ERROR, "cannot write '%s'", name.data);
+        }
+        remove(tmp.data); /* gone already, unless something failed */
+    }
+    sb_free(&name);
+    sb_free(&tmp);
+    free(dir);
+    free(src);
+    return object;
+}
+
 typedef struct {
     bool emit_only; /* stop after writing the C++ file */
     bool quiet;     /* no progress output (coil run) */
@@ -261,6 +339,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     sb_free(&bin_name);
     char *runtime = NULL;
     char *self = NULL; /* the coil executable, when it is the compiler */
+    char *sqlite = NULL; /* SQLite's object file, if the program uses a database */
     int code = EXIT_OK;
 
     int err = fs_mkdirs(gen_dir);
@@ -301,9 +380,20 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
 #endif
     }
 
-    StrBuf std_flag = {0}, inc_flag = {0};
+    bool data = codegen_uses_data(&proj->program, &app);
+    if (data) {
+        sqlite = sqlite_object(ctx, cxx, self, runtime, build_dir, opt->quiet);
+        if (!sqlite) {
+            vec_free(&args);
+            code = EXIT_USAGE;
+            goto done;
+        }
+    }
+
+    StrBuf std_flag = {0}, inc_flag = {0}, sqlite_inc = {0};
     sb_printf(&std_flag, "-std=%s", proj->config.cxx_std);
     sb_printf(&inc_flag, "-I%s/include", runtime);
+    sb_printf(&sqlite_inc, "%s/vendor/sqlite3", runtime);
 
     /* Extra flags from $COIL_CXXFLAGS, split on spaces. */
     char *extra = xstrdup(getenv("COIL_CXXFLAGS") ? getenv("COIL_CXXFLAGS") : "");
@@ -311,8 +401,13 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     vec_push(&args, "-O2");
     vec_push(&args, "-pthread"); /* coil.boot's signal thread */
     vec_push(&args, inc_flag.data);
+    if (data) {
+        vec_push(&args, "-isystem");
+        vec_push(&args, sqlite_inc.data);
+    }
     for (char *tok = strtok(extra, " \t"); tok; tok = strtok(NULL, " \t")) vec_push(&args, tok);
     vec_push(&args, file.data);
+    if (data) vec_push(&args, sqlite);
     vec_push(&args, "-o");
     vec_push(&args, bin);
 #ifdef _WIN32
@@ -338,6 +433,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
     free(extra);
     sb_free(&std_flag);
     sb_free(&inc_flag);
+    sb_free(&sqlite_inc);
 
 done:
     sb_free(&cpp);
@@ -347,6 +443,7 @@ done:
     free(bin);
     free(runtime);
     free(self);
+    free(sqlite);
     return code;
 }
 

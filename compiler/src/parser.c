@@ -650,11 +650,24 @@ static Expr *parse_binary(Parser *p, int min_prec) {
     }
 }
 
+/* The operator of op=, or TOK_EOF. */
+static TokenKind compound_op(TokenKind k) {
+    switch (k) {
+    case TOK_PLUS_ASSIGN: return TOK_PLUS;
+    case TOK_MINUS_ASSIGN: return TOK_MINUS;
+    case TOK_STAR_ASSIGN: return TOK_STAR;
+    case TOK_SLASH_ASSIGN: return TOK_SLASH;
+    case TOK_PERCENT_ASSIGN: return TOK_PERCENT;
+    default: return TOK_EOF;
+    }
+}
+
 static Expr *parse_assign(Parser *p) {
     size_t start = p->pos;
     if (!enter(p)) return error_expr(p);
     Expr *lhs = parse_binary(p, 1);
-    if (at(p, TOK_ASSIGN)) {
+    TokenKind compound = compound_op(peek(p)->kind);
+    if (at(p, TOK_ASSIGN) || compound != TOK_EOF) {
         const Token *op = advance(p);
         if (lhs->kind != EXPR_NAME && lhs->kind != EXPR_MEMBER && lhs->kind != EXPR_INDEX &&
             lhs->kind != EXPR_ERROR) {
@@ -664,6 +677,15 @@ static Expr *parse_assign(Parser *p) {
         e->as.assign.target = lhs;
         e->as.assign.value = parse_assign(p); /* right-associative */
         e->span = span_from(p, start);
+        if (compound != TOK_EOF) {
+            Expr *v = new_expr(p, EXPR_BINARY);
+            v->as.binary.op = compound;
+            v->as.binary.lhs = lhs;
+            v->as.binary.rhs = e->as.assign.value;
+            v->span = e->span;
+            e->as.assign.value = v;
+            e->as.assign.compound = true;
+        }
         lhs = e;
     }
     leave(p);
@@ -883,6 +905,35 @@ static Stmt *parse_stmt(Parser *p) {
 
 /* ---- Declarations --------------------------------------------------------- */
 
+static Annotation parse_annotation(Parser *p);
+
+/* An annotation argument's value: an expression, an annotation, or a list
+ * of those in braces. */
+static void parse_annotation_value(Parser *p, AnnotationArg *arg, bool in_list) {
+    if (at(p, TOK_AT)) {
+        arg->value = new_expr(p, EXPR_ERROR);
+        arg->nested = NEW_NODE(p, Annotation);
+        *arg->nested = parse_annotation(p);
+    } else if (at(p, TOK_LBRACE) && !in_list) {
+        arg->value = new_expr(p, EXPR_ERROR);
+        arg->is_list = true;
+        advance(p);
+        AnnotationArgVec items = {0};
+        while (!at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
+            size_t start = p->pos;
+            AnnotationArg item = {0};
+            parse_annotation_value(p, &item, true);
+            item.span = span_from(p, start);
+            vec_push(&items, item);
+            if (!match(p, TOK_COMMA)) break;
+        }
+        expect(p, TOK_RBRACE, "to close the list");
+        FINISH_LIST(p, items, arg->list, arg->list_count);
+    } else {
+        arg->value = parse_expr(p);
+    }
+}
+
 static Annotation parse_annotation(Parser *p) {
     size_t start = p->pos;
     Annotation a = {0};
@@ -900,14 +951,14 @@ static Annotation parse_annotation(Parser *p) {
                 }
                 arg.name = tok_text(p, advance(p));
                 expect(p, TOK_ASSIGN, "after annotation parameter name");
-                arg.value = parse_expr(p);
+                parse_annotation_value(p, &arg, false);
                 arg.span = span_from(p, arg_start);
                 vec_push(&args, arg);
             } while (match(p, TOK_COMMA));
         } else if (!at(p, TOK_RPAREN)) {
             size_t arg_start = p->pos;
             AnnotationArg arg = {0};
-            arg.value = parse_expr(p);
+            parse_annotation_value(p, &arg, false);
             arg.span = span_from(p, arg_start);
             vec_push(&args, arg);
         }

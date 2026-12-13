@@ -1,0 +1,88 @@
+tests/sema/errors/entities/src/a/Main.cl:19:5: error: annotation '@Column' cannot be used on a method
+   19 |     @Column void method() {}
+      |     ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:91:13: error: duplicate annotation '@Column'
+   91 |     @Column @Column String f;
+      |             ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:106:1: error: duplicate annotation '@Entity'
+  106 | @Entity
+      | ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:107:1: error: annotation '@Id' cannot be used on a class
+  107 | @Id
+      | ^~~
+tests/sema/errors/entities/src/a/Main.cl:109:5: error: annotation '@Entity' cannot be used on a field
+  109 |     @Entity @Id Int id;
+      |     ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:15:5: error: @Id is only allowed in an @Entity class
+   15 |     @Id Int notAnEntity;
+      |     ^~~
+tests/sema/errors/entities/src/a/Main.cl:22:1: error: @Table needs @Entity on the class
+   22 | @Table(name = "x")
+      | ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:26:7: error: entity 'a.NoId' has no identifier: mark a field with @Id
+   26 | class NoId {
+      |       ^~~~
+tests/sema/errors/entities/src/a/Main.cl:33:5: error: entity 'a.TwoIds' has more than one @Id; composite keys are not supported yet
+   33 |     @Id Int b;
+      |     ^~~
+tests/sema/errors/entities/src/a/Main.cl:37:11: error: entity 'a.Iface' cannot be an interface
+   37 | interface Iface {}
+      |           ^~~~~
+tests/sema/errors/entities/src/a/Main.cl:40:7: error: entity 'a.Generic' cannot be a generic class
+   40 | class Generic<T> {
+      |       ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:46:7: error: entity 'a.Both' cannot be a component
+   46 | class Both {
+      |       ^~~~
+tests/sema/errors/entities/src/a/Main.cl:53:7: error: entity 'a.Derived' cannot be a subclass (inheritance is not supported yet)
+   53 | class Derived extends Base {
+      |       ^~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:58:7: error: entity 'a.NeedsArgs' needs a no-argument constructor
+   58 | class NeedsArgs {
+      |       ^~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:65:5: error: @Id takes no arguments
+   65 |     @Id(1) Int id;
+      |     ^~~~~~
+tests/sema/errors/entities/src/a/Main.cl:66:5: error: field 'tags' of entity 'a.Types' has type 'List<String>', which can't be stored in a column yet; use String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient
+   66 |     List<String> tags;
+      |     ^~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:67:5: error: field 'base' of entity 'a.Types' has type 'a.Base', which can't be stored in a column yet; use String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient
+   67 |     Base base;
+      |     ^~~~
+tests/sema/errors/entities/src/a/Main.cl:73:9: error: a generated @Id must be an Int, not 'String'
+   73 |     @Id @GeneratedValue String id;
+      |         ^~~~~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:74:5: error: @GeneratedValue is only allowed on the @Id field
+   74 |     @GeneratedValue Int other;
+      |     ^~~~~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:79:36: error: cannot find symbol 'GenerationType' (missing 'import coil.data.GenerationType;'?)
+   79 |     @Id @GeneratedValue(strategy = GenerationType.IDENTITY) Int id;
+      |                                    ^~~~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:84:5: error: the @Id field cannot be @Transient
+   84 |     @Id @Transient Int id;
+      |     ^~~
+tests/sema/errors/entities/src/a/Main.cl:85:22: error: @Column argument 'length' must be a positive whole number
+   85 |     @Column(length = 0) String a;
+      |                      ^
+tests/sema/errors/entities/src/a/Main.cl:86:22: error: @Column argument 'length' must be a positive whole number
+   86 |     @Column(length = "x") String b;
+      |                      ^~~
+tests/sema/errors/entities/src/a/Main.cl:87:24: error: @Column argument 'nullable' must be true or false
+   87 |     @Column(nullable = 1) String c;
+      |                        ^
+tests/sema/errors/entities/src/a/Main.cl:89:12: error: column 'first_name' of entity 'a.Columns' is already mapped by field 'd'
+   89 |     String firstName;
+      |            ^~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:90:13: error: @Column needs named arguments (it takes name, nullable, unique or length)
+   90 |     @Column("positional") String e;
+      |             ^~~~~~~~~~~~
+tests/sema/errors/entities/src/b/Outside.cl:11:32: error: @GeneratedValue supports only GenerationType.IDENTITY and GenerationType.AUTO, which both let the database number the rows
+   11 |     @GeneratedValue(strategy = GenerationType.SEQUENCE)
+      |                                ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entities/src/a/Main.cl:101:7: error: entity 'a.Shared' uses table 'shared', which entity 'a.FirstShared' already does; name one with @Table(name = "...")
+  101 | class Shared {
+      |       ^~~~~~
+tests/sema/errors/entities/src/b/Outside.cl:9:14: warning: entity 'b.Outside' gets no table: it isn't in the package of an @Application class, or below it
+    9 | public class Outside {
+      |              ^~~~~~~
+coil: 28 errors

@@ -1,0 +1,32 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO t.Main : validate, no table: Error creating bean with name 'entityManagerFactory': Schema validation: missing table [order]
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+DEBUG coil.data.Database : create table if not exists "legacy" ("code" varchar(255) not null, primary key ("code"))
+ INFO coil.data.Database : Created table 'legacy' for entity 'one.Legacy'
+DEBUG coil.data.Database : create table if not exists "user" ("id" integer, "name" varchar(255), primary key ("id"))
+ INFO coil.data.Database : Created table 'user' for entity 'one.User'
+ INFO one.OneApp : components come after the tables
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO t.Main : validate, old table: Error creating bean with name 'entityManagerFactory': Schema validation: missing table [order]
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ INFO t.Main : none: started
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+DEBUG coil.data.Database : create table if not exists "order" ("id" char(36) not null, "product_name" varchar(255) not null, "line1_number" bigint unique, "price" double, "weight" float, "paid" boolean, "size" char(1), "due_on" date, "created_at" timestamp, "sent_at" timestamp, "userid" varchar(255), primary key ("id"))
+ INFO coil.data.Database : Created table 'order' for entity 'two.OrderItem'
+DEBUG coil.data.Database : alter table "user" add column "email_address" varchar(100)
+DEBUG coil.data.Database : create unique index "uk_user_email_address" on "user" ("email_address")
+ INFO coil.data.Database : Added column 'email_address' to table 'user'
+ INFO t.Main : update: started
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ INFO t.Main : again: started
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_entities
+ INFO t.Main : validate: started
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO t.Main : create: Invalid value 'create' for 'database.ddl-auto' (expected none, validate or update)
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO t.Main : no driver: Error creating bean with name 'dataSource': Cannot connect to jdbc:h2:mem: No suitable driver found for jdbc:h2:mem
+--- stderr
+--- exit 0

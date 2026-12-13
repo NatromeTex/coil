@@ -167,18 +167,73 @@ An object has a property for each public getter (`getTitle()`, `isRead()`, inclu
 from `@Getter`) and each public field, in the order they are declared. A field with neither is
 left out, which is how you keep a password out of a response.
 
-Coil writes the type you **declared**, not the type of the object:
+- **Inherited properties are included,** and come first.
+- **What counts is the object, not the declared type.** A `Dog` in a `List<Animal>` or in an `Object`
+  is written with all its properties. So use `Map<String, Object>` or `ResponseEntity<Object>` for
+  answers without a class of their own:
 
-- **An `Object` is written as a string**, its `toString()`. So `Map<String, Object>` and
-  `ResponseEntity<Object>` don't give structured JSON. Write a class with the fields you need.
-- **Inherited properties are left out** when a subclass is written. Declare the fields in the
-  class itself.
+```java
+@Get("/books/{id}")
+public ResponseEntity<Object> get(@PathVariable Int id) {
+    Book book = books.get(id);
+    if (book == null) return new ResponseEntity<>(Map.of("error", "no such book"), 404);
+    return new ResponseEntity<>(book, 200);
+}
+```
+
+- An `Object` that holds a `String` is sent as plain text, like a handler that returns a `String`.
+- JSON has no `NaN` or infinity. They are written as strings.
+
+### Annotations
+
+They are in `coil.json`, and go on a field, its getter or its setter. Each counts for the whole
+property.
+
+```java
+// src/library/User.cl
+module library;
+
+import coil.Getter;
+import coil.Setter;
+import coil.json.JsonAlias;
+import coil.json.JsonIgnore;
+import coil.json.JsonProperty;
+
+@Getter
+@Setter
+public class User {
+    @JsonProperty("user_name")
+    private String name;
+
+    @JsonAlias({"mail", "e-mail"})
+    private String email;
+
+    @JsonProperty(access = JsonProperty.Access.WRITE_ONLY)
+    private String password;
+
+    @JsonIgnore
+    private Int failedLogins;
+}
+```
+
+| Annotation | Meaning |
+| --- | --- |
+| `@JsonIgnore` | The property is neither written nor read |
+| `@JsonProperty("name")` | Its name in JSON. A field or method that isn't `public` counts, too |
+| `@JsonProperty(access = ...)` | `JsonProperty.Access.READ_ONLY`: only in responses. `WRITE_ONLY`: only in requests, as for a password |
+| `@JsonAlias("name")`, `@JsonAlias({"a", "b"})` | More names by which it is read. It is written with its own |
+
+`{"user_name": "ann", "mail": "ann@example.com", "password": "x"}` is read into a `User`, which is then
+written as `{"user_name":"ann","email":"ann@example.com"}`.
+
+With [related entities](database.md#relations), `@JsonIgnore` on the field that leads back, such as
+`Order.customer`, leaves it out of a customer's JSON.
 
 ### Reading
 
-`@RequestBody` reads a builtin type, one of your classes, or a `List`, `Set` or `Map` of
-those. A class needs a no-argument constructor. Each property is set with its public setter
-(including `@Setter`'s), or its public field.
+`@RequestBody` reads a builtin type, one of your classes, a date or time, a `UUID`, an `Object`, or a
+`List`, `Set` or `Map` of those. A class needs a no-argument constructor. Each property, also an
+inherited one, is set with its public setter (including `@Setter`'s), or its public field.
 
 ```java
 // src/library/Book.cl
@@ -200,8 +255,12 @@ public class Book {
 - **Missing properties stay `null`** (or keep the field's initial value), and unknown ones are
   ignored. Check for `null` where you need a value.
 - Values convert as Jackson does: `"5"` is accepted for an `Int`, and `2.9` becomes `2`.
-- **Dates can't be read yet**, and answer `400`. Declare the property as a `String`, then use
-  `Date.parse`.
+- Dates and times have the form in which they are written: `"2026-12-05"`, `"2026-12-05T10:15:30"`
+  for a `DateTime`, `"2026-12-05T10:15:30Z"` for an `Instant`, and `"PT1H30M"` for a `Duration`. The
+  last two can also be a number of seconds. An empty string is `null`.
+- An `Object` becomes a `Map<String, Object>`, `List<Object>`, `String`, `Int`, `Double` or `Boolean`,
+  whichever the JSON is.
+- A property whose type is an abstract class or interface can't be read, and answers `400`.
 - Invalid JSON, or a value of the wrong type, answers `400`. The reason is logged but not
   sent.
 - The `Content-Type` of the request isn't checked.

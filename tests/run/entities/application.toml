@@ -1,0 +1,10 @@
+[database]
+# Shared by the program's applications for as long as one has it open.
+url = "jdbc:sqlite:file:coil_entities?mode=memory&cache=shared"
+
+[logging.level]
+"coil.data" = "DEBUG"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

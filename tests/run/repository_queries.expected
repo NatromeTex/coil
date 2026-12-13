@@ -1,0 +1,39 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+DEBUG coil.data.Database : create table if not exists "item" ("id" integer, "size" bigint, "check_in" varchar(255), "order" varchar(255), "organd" varchar(255), primary key ("id"))
+ INFO coil.data.Database : Created table 'item' for entity 'e.Item'
+DEBUG coil.data.Database : create table if not exists "only" ("id" integer, primary key ("id"))
+ INFO coil.data.Database : Created table 'only' for entity 'e.Only'
+DEBUG coil.data.Database : insert into "item" ("size", "check_in", "order", "organd") values (?, ?, ?, ?) returning "id"
+DEBUG coil.data.Database : insert into "item" ("size", "check_in", "order", "organd") values (?, ?, ?, ?) returning "id"
+DEBUG coil.data.Database : insert into "item" ("size", "check_in", "order", "organd") values (?, ?, ?, ?) returning "id"
+DEBUG coil.data.Database : delete from "item" where "size" in (?, ?)
+ INFO e.Main : x 6
+DEBUG coil.data.Database : insert into "item" ("size", "check_in", "order", "organd") values (?, ?, ?, ?) returning "id"
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where "check_in" = ? and "order" = ? or "organd" is null
+ INFO e.Main : 2
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where "check_in" in (?)
+ INFO e.Main : 1
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where lower("order") in (lower(?)) order by "order" desc, "size" asc
+ INFO e.Main : 1
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where "size" is not null
+ INFO e.Main : 2
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where "size" > ? limit 1
+DEBUG coil.data.Database : select count(*) from "item" where "size" > ?
+ INFO e.Main : 2
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where "size" > ? limit 1 offset 2
+DEBUG coil.data.Database : select count(*) from "item" where "size" > ?
+ INFO e.Main : Page 2 of 1 containing UNKNOWN instances
+DEBUG coil.data.Database : select "id", "size", "check_in", "order", "organd" from "item" where lower("check_in") not like lower(?)
+ INFO e.Main : 0
+DEBUG coil.data.Database : insert into "only" default values returning "id"
+ INFO e.Main : 1
+DEBUG coil.data.Database : select "id" from "only" where "id" = ?
+DEBUG coil.data.Database : select 1 from "only" where "id" = ? limit 1
+ INFO e.Main : 1
+DEBUG coil.data.Database : select i.*, size::text from item i where /* :no ? */ size in (?) and '?' <> ':x' -- :y
+ and id > ?
+ INFO e.Main : could not execute statement [[SQLITE_ERROR] unrecognized token: ":"] [select i.*, size::text from item i where /* :no ? */ size in (?) and '?' <> ':x' -- :y
+ and id > ?]
+ INFO e.Main : no container
+--- stderr
+--- exit 0

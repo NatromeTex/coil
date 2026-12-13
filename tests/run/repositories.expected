@@ -1,0 +1,70 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'country' for entity 'shop.data.Country'
+ INFO coil.data.Database : Created table 'customer' for entity 'shop.data.Customer'
+ INFO shop.Main : -- crud
+ INFO shop.Main : passed null, returned 1
+ INFO shop.Main : #1 Ann (30) 12.5 true ä 1994-02-28
+ INFO shop.Main : 2026-12-13T10:11:12 2020-01-02T03:04:05.678Z 123e4567-e89b-12d3-a456-426614174000 1.5
+ INFO shop.Main : saved [#2 Bob (25), #3 Cy_100% (41), #4 dan (41)]
+ INFO shop.Main : nulls null null null
+ INFO shop.Main : updated Optional[#1 Ann (31)], count 4
+ INFO shop.Main : exists true false
+ INFO shop.Main : by ids [#2 Bob (25), #4 dan (41)]
+ INFO shop.Main : sorted [#3 Cy_100% (41), #4 dan (41), #1 Ann (31), #2 Bob (25)]
+ INFO shop.Main : missing false
+ INFO shop.Main : require: no customer 99
+ INFO shop.Main : -- derived
+ INFO shop.Main : Bob
+ INFO shop.Main : nobody
+ INFO shop.Main : #1 Ann (31) null
+ INFO shop.Main : [#4 dan (41), #3 Cy_100% (41), #1 Ann (31)]
+ INFO shop.Main : [#1 Ann (31)]
+ INFO shop.Main : [#3 Cy_100% (41)] [#3 Cy_100% (41)]
+ INFO shop.Main : [#4 dan (41)]
+ INFO shop.Main : [#1 Ann (31), #3 Cy_100% (41), #4 dan (41)]
+ INFO shop.Main : [#1 Ann (31), #4 dan (41)]
+ INFO shop.Main : [#1 Ann (31), #2 Bob (25)] []
+ INFO shop.Main : [#3 Cy_100% (41), #4 dan (41)]
+ INFO shop.Main : [#1 Ann (31)]
+ INFO shop.Main : 3
+ INFO shop.Main : [#1 Ann (31)]
+ INFO shop.Main : [#1 Ann (31)]
+ INFO shop.Main : [#1 Ann (31), #2 Bob (25), #3 Cy_100% (41), #4 dan (41)]
+ INFO shop.Main : 2 #2 Bob (25)
+ INFO shop.Main : 2 true
+ INFO shop.Main : -- pages
+ INFO shop.Main : Page 1 of 2 containing shop.data.Customer instances: 3 of 4, next true
+ INFO shop.Main : Page 2 of 2 containing shop.data.Customer instances: [#4 dan (41)] last true
+ INFO shop.Main : [3, 4]
+ INFO shop.Main : 2
+ INFO shop.Main : 4
+ INFO shop.Main : -- queries
+ INFO shop.Main : [#1 Ann (31), #3 Cy_100% (41), #4 dan (41)] 34.5
+ INFO shop.Main : [Ann, Cy_100%] []
+ INFO shop.Main : Optional[2026-12-13T10:11:12] Optional.empty
+ INFO shop.Main : changed 2, active [#3 Cy_100% (41), #4 dan (41)]
+ INFO shop.Main : deleted 2
+ INFO shop.Main : left [#1 Ann (31)]
+ INFO shop.Main : left 0
+ INFO shop.Main : -- assigned ids
+ INFO shop.Main : [DE=Deutschland, FR=France, IT=Italy] [IT=Italy]
+ INFO shop.Main : [DE=Deutschland]
+ INFO shop.Main : -- transactions
+ INFO shop.Main : after A: kept false
+ INFO shop.Main : after B: kept true
+ INFO shop.Main : count 2
+ INFO shop.Bank :   caught after N2
+ INFO shop.Main : Transaction silently rolled back because it has been marked as rollback-only: kept false false
+ INFO shop.Main : Identifier of entity 'shop.data.Country' must be manually assigned before calling 'save()': kept false
+ INFO shop.Main : -- failures
+ INFO shop.Main : could not execute statement [[SQLITE_CONSTRAINT_UNIQUE] UNIQUE constraint failed: customer.email] [insert into "customer" ("email", "full_name", "age", "balance", "active", "grade", "birthday", "last_seen", "joined", "token", "score") values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) returning "id"]
+ INFO shop.Main : IncorrectResultSizeDataAccessException: Query did not return a unique result: 2 results were returned
+ INFO shop.Main : No property 'nope' found for type 'shop.data.Customer'
+ INFO shop.Main : The given id must not be null
+ INFO shop.Main : The value to compare 'age' with must not be null
+ INFO shop.Main : Row was updated or deleted by another transaction (or unsaved-value mapping was incorrect): [shop.data.Customer#1]
+ INFO shop.Main : -- a class of our own
+ INFO shop.Main : 1 Optional[FR=France] false
+ INFO shop.Main : []
+--- stderr
+--- exit 0

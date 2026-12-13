@@ -1,0 +1,207 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot construct instance of `t.Animal` (no Creators, like default constructor, exist) (through reference chain: t.Dog["friend"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Date` from String "2026-02-30": DateTimeParseException: Text '2026-02-30' could not be parsed: Invalid date 'FEBRUARY 30' (through reference chain: t.Times["day"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Date` from String "14.12.2026": DateTimeParseException: Text '14.12.2026' could not be parsed at index 0 (through reference chain: t.Times["day"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Date` from Number value (through reference chain: t.Times["day"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `UUID` from String "x": IllegalArgumentException: Invalid UUID string: x (through reference chain: t.Times["id"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `Duration` from String "PT": DateTimeParseException: Text cannot be parsed to a Duration (through reference chain: t.Times["length"])]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /animals
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 234
+Connection: close
+
+[{"id":1,"name":"Rex","legs":4,"good":true,"friend":{"id":null,"name":"Tom","legs":4,"kind":"animal","lives":9,"label":"<Tom>"},"kind":"dog","label":"<Rex>"},{"id":null,"name":null,"legs":4,"kind":"animal","lives":9,"label":"<null>"}]
+
+### GET /named
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 156
+Connection: close
+
+{"id":1,"name":"Rex","legs":4,"good":true,"friend":{"id":null,"name":"Tom","legs":4,"kind":"animal","lives":9,"label":"<Tom>"},"kind":"dog","label":"<Rex>"}
+
+### GET /map
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 308
+Connection: close
+
+{"text":"a \"b\"","number":1,"half":0.5,"yes":true,"none":null,"letter":"c","day":"2026-12-14","list":[1,2],"dogs":[{"id":1,"name":"Rex","legs":4,"good":true,"friend":{"id":null,"name":"Tom","legs":4,"kind":"animal","lives":9,"label":"<Tom>"},"kind":"dog","label":"<Rex>"}],"box":{"value":null,"other":null}}
+
+### GET /object
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 156
+Connection: close
+
+{"id":1,"name":"Rex","legs":4,"good":true,"friend":{"id":null,"name":"Tom","legs":4,"kind":"animal","lives":9,"label":"<Tom>"},"kind":"dog","label":"<Rex>"}
+
+### GET /text
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+plain
+
+### GET /entity
+HTTP/1.1 410 Gone
+Content-Type: application/json
+Content-Length: 16
+Connection: close
+
+{"error":"gone"}
+
+### GET /problem
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 39
+Connection: close
+
+{"message":"bad","cause":null,"code":7}
+
+### GET /ratio
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 40
+Connection: close
+
+{"value":null,"more":null,"ratio":"NaN"}
+
+### POST /dog
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 88
+Connection: close
+
+{"id":5,"name":"Fido","legs":3,"good":false,"friend":null,"kind":"dog","label":"<Fido>"}
+
+### POST /dog
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 94
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/dog"}
+
+### POST /box
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 202
+Connection: close
+
+{"value":{"id":null,"name":"a","legs":4,"good":true,"friend":null,"kind":"dog","label":"<a>"},"other":{"id":null,"name":"b","legs":4,"good":true,"friend":null,"kind":"dog","label":"<b>"},"colour":"red"}
+
+### POST /times
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 219
+Connection: close
+
+{"day":"2026-12-14","local":"2026-12-14T10:11:12.500","instant":"2026-12-14T10:11:12Z","length":"PT1H30M0.25S","id":"123e4567-e89b-12d3-a456-426614174000","days":["2024-02-29",null],"named":{"a":"1970-01-01T00:00:00Z"}}
+
+### POST /times
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 118
+Connection: close
+
+{"day":null,"local":null,"instant":"1970-01-01T00:00:01.500Z","length":"PT-1M-30S","id":null,"days":null,"named":null}
+
+### POST /times
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 93
+Connection: close
+
+{"day":null,"local":null,"instant":null,"length":"PT-22H","id":null,"days":null,"named":null}
+
+### POST /times
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/times"}
+
+### POST /times
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/times"}
+
+### POST /times
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/times"}
+
+### POST /times
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/times"}
+
+### POST /times
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/times"}
+
+### POST /anything
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"value":{"a":[1,2.5,"x",null,{"b":true}]},"more":{"n":1.2345678901234567E19,"e":1000.0},"ratio":1.0}
+
+### POST /raw
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 14
+Connection: close
+
+[1,{"a":null}]
+
+### POST /raw
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+text
+
+### POST /days
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 14
+Connection: close
+
+["2026-12-14"]
+
+### POST /kinds
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 26
+Connection: close
+
+Int Double String Boolean 
+
+--- stderr
+--- exit 143

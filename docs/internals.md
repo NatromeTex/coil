@@ -89,7 +89,7 @@ COIL=bin/coil.exe bash tests/run.sh
 | `tests/codegen` | Generated C++ |
 | `tests/run/<case>/` | Programs, with their output and exit code in `<case>.expected` |
 | `tests/examples` | The output of programs in `examples/` |
-| `tests/data` | The database drivers |
+| `tests/data` | The database drivers and the schema tool. `run.sh` also runs `tests/run/repositories` on each server |
 
 Next to `<case>.expected`, a run test can have `.args` (arguments), `.env` (environment
 variables), `.http` (requests to send) and `.signal` (a signal to send).
@@ -161,21 +161,43 @@ the environment variable `COIL_AS_LINKER` tells that process what it is.
 - **LLVM and musl are pinned in files, not git submodules.** This repository uses SHA-256
   object ids, and git can't record a submodule from a SHA-1 repository in one.
 
+## JSON
+
+In programs with web handlers, codegen gives each class a `coil_json` that writes its properties and a
+`coil_json_read` that sets them. `json.c` finds them, in superclasses too, and applies the annotations. Classes in a hierarchy
+also override `Poly::coil_json_any`, and `AnyOps` has a `json` entry, so that `write` in
+`web/web.hpp` follows the object's own class.
+
 ## Database drivers
 
 `runtime/include/coil/data/` holds drivers for SQLite, PostgreSQL and MySQL behind one C++
-interface. The compiler doesn't expose them yet, so only `tests/data/` uses them.
+interface. `schema.hpp` there creates the tables of entities, `relations.hpp` loads, saves and
+deletes entities with what they refer to, `store.hpp` runs the queries of repositories, and
+`boot/database.hpp` connects an application.
 
 - `DriverManager::getConnection(url, user, password)` takes JDBC URLs such as
   `jdbc:postgresql://localhost/shop` or `jdbc:sqlite::memory:`. Parameters are `?` on every
   database.
 - The PostgreSQL and MySQL drivers speak the wire protocols themselves, so programs need no
   client library. They don't support TLS.
-- SQLite is compiled from source, and also serves as the in-memory database.
+- SQLite is compiled from source, and also serves as the in-memory database. `coil build` keeps
+  the object file in the user's cache directory, under a hash of the source and the compiler.
+- Sema finds the entities (`fold_entity`, `scan_entities`). An `@Application`'s generated
+  `coil_boot_context` passes their tables to `open_database`, before any component is created.
+- `query.c` parses the names of repository methods and the parameters of `@Query`. Sema checks them
+  against the entity (`fold_repository`). Codegen emits a `Mapping` for each entity and a class
+  `X_coil_impl` for each repository, whose methods call a `Store`.
+- Relations are checked after all entities (`fold_relations`). `Mapping::visit` tells a visitor
+  each one. A load remembers the entities it came through (`Path`), which ends it.
+- A `@Transactional` method's body is wrapped in `data::transactional`. Its component has a hidden
+  field with the application's `data::Database`.
+- Only programs that have entities, repositories or `@Transactional`, or set `database.url` in
+  `application.toml`, include the drivers.
+- An application has one connection, as it handles one request at a time. `data::Database` in
+  `session.hpp` holds it, with the open transaction.
 - Messages and SQLStates follow the JDBC driver of each database.
 
-The plan is to build on them in this order: a configured `DataSource`, `JdbcTemplate` and
-`@Transactional`, then entities and repositories, then JSON columns.
+The plan is to add `JdbcTemplate` next, then JSON columns.
 
 ## Design rules
 

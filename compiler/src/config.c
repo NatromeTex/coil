@@ -245,6 +245,15 @@ static void check_logs(Loader *l, const char *full, size_t key_off, size_t key_l
     }
 }
 
+/* [database] ddl-auto, which the runtime (boot/database.hpp) checks too. */
+static void check_ddl_auto(Loader *l, ValueKind kind, const char *value, size_t off, size_t len) {
+    static const char *const modes[] = {"none", "validate", "update", NULL};
+    if (kind == VAL_STRING && (strstr(value, "${") || one_of(value, modes))) return;
+    diag_at(l->diag, DIAG_ERROR, l->src, off, len,
+            "'database.ddl-auto' must be \"none\", \"validate\" or \"update\"");
+    l->ok = false;
+}
+
 /* What depends on more than one key, once all are read. */
 static void finish_logs(Loader *l) {
     const char *name = l->logs.name, *rotation = l->logs.rotation;
@@ -295,6 +304,7 @@ static void store(Loader *l, const char *full, size_t key_off, size_t key_len, V
     if (!compiler_owned) {
         /* Application settings ([server], [database], ...) become properties. */
         if (strncmp(full, "logs.", 5) == 0) check_logs(l, full, key_off, key_len, kind, value, value_off, value_len);
+        if (strcmp(full, "database.ddl-auto") == 0) check_ddl_auto(l, kind, value, value_off, value_len);
         if (kind != VAL_ARRAY) {
             add_prop(l, full, value);
             return;

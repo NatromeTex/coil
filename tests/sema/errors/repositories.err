@@ -1,0 +1,136 @@
+tests/sema/errors/repositories/src/a/Plain.cl:5:1: error: @Transactional is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (the container gives it the database)
+    5 | @Transactional
+      | ^~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:17:5: error: @Transactional method 'fixed' must not be static
+   17 |     @Transactional
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:21:17: error: @Param is only allowed on a parameter of a repository method
+   21 |     void newOne(@Param("x") Int x) {}
+      |                 ^~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:43:17: error: 'findAll()' must return 'List<a.Person>', as it does in 'JpaRepository'
+   43 |     Set<Person> findAll();
+      |                 ^~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:44:17: error: 'count()' is a method of 'JpaRepository', which cannot be replaced; use another name
+   44 |     default Int count() { return 0; }
+      |                 ^~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:28:40: error: orElseThrow() needs an exception class (a subclass of Throwable), not 'String'
+   28 |         people.findById(1).orElseThrow(() -> "text");
+      |                                        ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:29:16: error: method 'findByNme(String)' expects 1 argument, found 2
+   29 |         people.findByNme("x", 1);
+      |                ^~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:27:28: error: unhandled exception 'a.Gone'; catch it, or declare it with 'throws' on the method
+   27 |         people.findById(1).orElseThrow(() -> new Gone());
+      |                            ^~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:47:5: error: JPQL is not supported yet: write SQL, with the names of tables and columns, and add nativeQuery = true
+   47 |     @Query("select p from Person p")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:66:5: error: @Modifying needs @Query on the method
+   66 |     @Modifying
+      |     ^~~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:20:20: error: @Transactional has no argument 'propagation' (it takes readOnly)
+   20 |     @Transactional(propagation = 1)
+      |                    ^~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:23:5: error: @Query is only allowed on a method without a body in a repository interface (one that extends CrudRepository or JpaRepository)
+   23 |     @Query(value = "select 1", nativeQuery = true)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/NoEntity.cl:5:18: error: repository 'a.NoEntity' is for 'String', which is not an @Entity class
+    5 | public interface NoEntity extends CrudRepository<String, Int> {
+      |                  ^~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:16:18: error: no query for repository method 'people': its name must be like findBy..., countBy..., existsBy... or deleteBy..., or it needs a @Query
+   16 |     List<Person> people();
+      |                  ^~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:17:18: error: no query for repository method 'findByNme': there is no property 'nme' in entity 'a.Person' (it has id, name, age, active, birthday)
+   17 |     List<Person> findByNme(String name);
+      |                  ^~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:18:18: error: no query for repository method 'findByNote': there is no property 'note' in entity 'a.Person' (it has id, name, age, active, birthday)
+   18 |     List<Person> findByNote(String note);
+      |                  ^~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:19:18: error: no query for repository method 'findByNameOrderByHeight': there is no property 'height' in entity 'a.Person' (it has id, name, age, active, birthday)
+   19 |     List<Person> findByNameOrderByHeight(String name);
+      |                  ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:20:18: error: no query for repository method 'findByNameAnd': there is no property 'nameAnd' in entity 'a.Person' (it has id, name, age, active, birthday)
+   20 |     List<Person> findByNameAnd(String name);
+      |                  ^~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:21:18: error: no query for repository method 'findTop0ByName': the number of rows must be greater than 0
+   21 |     List<Person> findTop0ByName(String name);
+      |                  ^~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:22:9: error: no query for repository method 'countFirst3ByName': 'First3' is only supported in find queries
+   22 |     Int countFirst3ByName(String name);
+      |         ^~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:23:18: error: 'Containing' in 'findByAgeContaining' needs a String property, and 'age' is 'Int'
+   23 |     List<Person> findByAgeContaining(String age);
+      |                  ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:24:18: error: 'True' in 'findByNameTrue' needs a Boolean property, and 'name' is 'String'
+   24 |     List<Person> findByNameTrue();
+      |                  ^~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:25:18: error: IgnoreCase cannot be used here in 'findByAgeIgnoreCase': it compares String properties, and 'age' is 'Int'
+   25 |     List<Person> findByAgeIgnoreCase(Int age);
+      |                  ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:28:28: error: parameter 'age' of 'findByAge' must be 'Int' for property 'age', not 'String'
+   28 |     List<Person> findByAge(String age);
+      |                            ^~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:29:18: error: 'findByAgeBetween(Int)' has no parameter for the second value of the condition on 'age'
+   29 |     List<Person> findByAgeBetween(Int from);
+      |                  ^~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:30:42: error: parameter 'age' of 'findByName' belongs to no condition
+   30 |     List<Person> findByName(String name, Int age);
+      |                                          ^~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:31:31: error: parameter 'name' of 'findByNameIn' must be a collection of 'String' for property 'name', not 'String'
+   31 |     List<Person> findByNameIn(String name);
+      |                               ^~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:32:34: error: parameter 'sort' of 'countByName' belongs to no condition
+   32 |     Int countByName(String name, Sort sort);
+      |                                  ^~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:35:17: error: 'findByActive' must return 'a.Person', 'Optional<a.Person>', 'List<a.Person>' or 'Page<a.Person>', not 'Set<a.Person>'
+   35 |     Set<Person> findByActive(Boolean active);
+      |                 ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:36:18: error: 'findByActiveTrue' returns a Page, so its last parameter must be a Pageable
+   36 |     Page<Person> findByActiveTrue();
+      |                  ^~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:37:13: error: 'countByActive' must return 'Int', not 'Boolean'
+   37 |     Boolean countByActive(Boolean active);
+      |             ^~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:38:9: error: 'existsByName' must return 'Boolean', not 'Int'
+   38 |     Int existsByName(String name);
+      |         ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:39:18: error: 'deleteByName' must return 'void' or 'Int', not 'List<a.Person>'
+   39 |     List<Person> deleteByName(String name);
+      |                  ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:49:5: error: the query of 'wrongName' is wrong: the method has no parameter for ':nme'
+   49 |     @Query(value = "select * from person where name = :nme", nativeQuery = true)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:51:5: error: the query of 'wrongNumber' is wrong: the method has no parameter for '?2'
+   51 |     @Query(value = "select * from person where name = ?2", nativeQuery = true)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:53:5: error: the query of 'noNumber' is wrong: a parameter is written :name or ?1, not ?
+   53 |     @Query(value = "select * from person where name = ?", nativeQuery = true)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:56:19: error: the query of 'unused' doesn't use parameter ':n'
+   56 |     Person unused(@Param("n") String name);
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:58:25: error: parameter 'sort' of a @Query method cannot be 'Sort'; write 'order by' and 'limit' in the query
+   58 |     List<Person> sorted(Sort sort);
+      |                         ^~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:60:10: error: 'notModifying' changes rows, so it needs @Modifying
+   60 |     void notModifying();
+      |          ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:63:13: error: @Modifying method 'badModifying' must return 'void' or 'Int', the number of rows, not 'Boolean'
+   63 |     Boolean badModifying();
+      |             ^~~~~~~~~~~~
+tests/sema/errors/repositories/src/a/PersonRepository.cl:65:24: error: @Query method 'badResult' cannot return 'List<List<String>>'; use an entity, a type that a column can have, or an Optional or List of those
+   65 |     List<List<String>> badResult();
+      |                        ^~~~~~~~~
+tests/sema/errors/repositories/src/a/Wrong.cl:5:18: error: repository 'a.Wrong' has ids of type 'String', but the @Id of entity 'a.Person' is 'Int'
+    5 | public interface Wrong extends JpaRepository<Person, String> {
+      |                  ^~~~~
+tests/sema/errors/repositories/src/a/Service1.cl:13:13: error: 'a.Plain' is not a component; inject the class that implements it, or let it extend JpaRepository<Entity, Id>
+   13 |     private Plain plain;
+      |             ^~~~~
+tests/sema/errors/repositories/src/a/Far.cl:6:18: error: repository 'a.Far' is for entity 'b.Elsewhere', which is not in package 'a' of application 'a.Main', or below it
+    6 | public interface Far extends CrudRepository<Elsewhere, Int> {
+      |                  ^~~
+tests/sema/errors/repositories/src/b/Elsewhere.cl:7:14: warning: entity 'b.Elsewhere' gets no table: it isn't in the package of an @Application class, or below it
+    7 | public class Elsewhere {
+      |              ^~~~~~~~~
+coil: 44 errors

@@ -4,12 +4,35 @@
 #include "coil/ast.h"
 #include "coil/common.h"
 #include "coil/diag.h"
+#include "coil/query.h"
 
 /* Semantic analysis over a whole project: packages and file layout, imports,
  * annotations, name resolution and type checking. It annotates the syntax
  * trees in place (Expr.type / ref / sym / value) for codegen. */
 
 typedef struct FileScope FileScope;
+
+/* @JsonIgnore, @JsonProperty and @JsonAlias of a field or method. */
+typedef struct {
+    const Annotation *ignore_ann, *property_ann, *alias_ann;
+    bool given;    /* any of them */
+    bool ignore;
+    bool property; /* @JsonProperty: it counts even if it isn't public */
+    const char *name; /* @JsonProperty's, or NULL */
+    bool read_only, write_only; /* its access */
+    const char **aliases;
+    size_t alias_count;
+} JsonInfo;
+
+/* A relation of an entity's field to other entities. */
+typedef enum {
+    REL_NONE,
+    REL_TO_ONE, /* @ManyToOne, @OneToOne: `column` holds the other's id */
+    REL_ONE_TO_MANY,
+    REL_MANY_TO_MANY,
+} RelationKind;
+
+enum { CASCADE_PERSIST = 1, CASCADE_MERGE = 2, CASCADE_REMOVE = 4 }; /* as ::coil::data::Cascade */
 
 struct FieldSym {
     StrView name;
@@ -29,6 +52,21 @@ struct FieldSym {
     const char *value_text;      /* its folded constant string */
     bool autowired;              /* @Autowired: shares the container's bean */
     const char *const_text;      /* library String constants (MediaType): the value */
+    /* Entities (coil.data): the annotations, and the column they describe. */
+    const Annotation *id_ann, *generated_ann, *column_ann, *transient_ann;
+    const char *column;          /* its name; NULL: not stored */
+    const char *column_type;     /* a ::coil::data::ColumnType: "String", "Int", ... */
+    int64_t column_length;
+    bool column_nullable;
+    bool column_unique;
+    const Annotation *relation_ann, *join_column_ann, *join_table_ann;
+    RelationKind relation;
+    ClassSym *target;            /* the other entity */
+    const FieldSym *mapped_by;   /* the other entity's field that has the column or table */
+    unsigned cascade;            /* CASCADE_* */
+    bool orphan_removal;
+    JsonInfo json;
+    const char *join_table, *join_owner, *join_target; /* @ManyToMany without mappedBy: table and columns */
 };
 
 typedef enum {
@@ -49,6 +87,23 @@ typedef enum {
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
     LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
     LIB_OVERRIDE,     /* coil.lang.Override (@Override) */
+    LIB_ENTITY,       /* coil.data.Entity */
+    LIB_TABLE,        /* coil.data.Table */
+    LIB_ID,           /* coil.data.Id */
+    LIB_GENERATED,    /* coil.data.GeneratedValue */
+    LIB_GENERATION_TYPE, /* coil.data.GenerationType: argument of @GeneratedValue */
+    LIB_COLUMN,       /* coil.data.Column */
+    LIB_TRANSIENT,    /* coil.data.Transient */
+    LIB_QUERY,        /* coil.data.Query */
+    LIB_MODIFYING,    /* coil.data.Modifying */
+    LIB_PARAM,        /* coil.data.Param */
+    LIB_TRANSACTIONAL, /* coil.data.Transactional */
+    LIB_RELATION,     /* coil.data.ManyToOne / OneToOne / OneToMany / ManyToMany */
+    LIB_JOIN_COLUMN,  /* coil.data.JoinColumn */
+    LIB_JOIN_TABLE,   /* coil.data.JoinTable */
+    LIB_JSON_IGNORE,  /* coil.json.JsonIgnore */
+    LIB_JSON_PROPERTY, /* coil.json.JsonProperty */
+    LIB_JSON_ALIAS,   /* coil.json.JsonAlias */
 } LibraryKind;
 
 /* How a handler method's parameter gets its value. */
@@ -141,7 +196,38 @@ struct MethodSym {
     const char *produces;          /* NULL unless given */
     HandlerParam *hparams;         /* param_count entries */
     unsigned route_index;          /* 1, 2, ... within its class */
+    /* Methods of a repository interface (coil.data). */
+    const Annotation *query_ann, *modifying_ann;
+    const char *sql;                /* @Query's, folded */
+    const Annotation **query_params; /* per parameter: its @Param, or NULL */
+    const char **param_names;       /* per parameter: the name :name refers to */
+    const Annotation *transactional_ann; /* @Transactional, its own or its class's */
+    JsonInfo json;
 };
+
+/* What a method's name can refer to: a property of the entity, or of one that
+ * it refers to. */
+typedef struct {
+    StrView name;     /* "customerName" */
+    const char *path; /* "customer.name" */
+    Type type;
+    bool is_entity;
+} EntityProp;
+
+/* A method that the compiler implements for a repository: its query, and how
+ * a ::coil::data::Store runs it. */
+typedef struct {
+    MethodSym *method;
+    Type ret;          /* as seen from the repository */
+    Type *params;
+    const char *call;  /* the Store's method: "find_list", "native_one", ... */
+    Type result;       /* native_*: what a row becomes (TY_VOID: not needed) */
+    size_t arg_count;  /* the parameters that are values: a Sort or Pageable may follow */
+    bool is_native;
+    DerivedQuery derived; /* its properties are indices into props */
+    const EntityProp *props;
+    SqlPieces sql;
+} RepositoryQuery;
 
 struct ClassSym {
     StrView name;
@@ -204,6 +290,20 @@ struct ClassSym {
     ClassSym **beans;               /* @Application: its context's beans, in registration order */
     size_t bean_count;
     int wire_visit;                 /* dependency-cycle state */
+    const Annotation *entity_ann;   /* @Entity */
+    const Annotation *table_ann;    /* @Table */
+    const char *table;              /* entities: the table's name */
+    ClassSym **entities;            /* @Application: the entities in its packages */
+    size_t entity_count;
+    bool entity_visit;              /* ordering state */
+    /* Interfaces that extend coil.data.CrudRepository<entity, id>. */
+    bool is_repository;
+    bool is_jpa;                    /* also JpaRepository */
+    Type entity_type, id_type;
+    RepositoryQuery *queries;
+    size_t query_count;
+    const Annotation *transactional_ann; /* @Transactional */
+    bool transactional;             /* has such methods: holds the application's database */
 };
 
 typedef struct {

@@ -1,0 +1,40 @@
+tests/sema/errors/compound/src/c/Main.cl:11:14: error: cannot assign to final field 'once'
+   11 |     Main() { once += 1; }
+      |              ^~~~
+tests/sema/errors/compound/src/c/Main.cl:11:5: error: final field 'once' is not initialized by constructor 'Main()'
+   11 |     Main() { once += 1; }
+      |     ^~~~
+tests/sema/errors/compound/src/c/Main.cl:15:9: error: cannot convert 'String' to 'Int'
+   15 |         i += "x";
+      |         ^~~~~~~~
+tests/sema/errors/compound/src/c/Main.cl:16:9: error: operator '-' cannot be applied to 'Int' and 'Boolean'
+   16 |         i -= true;
+      |         ^~~~~~~~~
+tests/sema/errors/compound/src/c/Main.cl:18:9: error: operator '%' cannot be applied to 'Double' and 'Int'
+   18 |         d %= 2;
+      |         ^~~~~~
+tests/sema/errors/compound/src/c/Main.cl:20:9: error: operator '+' cannot be applied to 'Boolean' and 'Int'
+   20 |         b += 1;
+      |         ^~~~~~
+tests/sema/errors/compound/src/c/Main.cl:22:9: error: operator '-' cannot be applied to 'String' and 'String'
+   22 |         s -= "x";
+      |         ^~~~~~~~
+tests/sema/errors/compound/src/c/Main.cl:24:9: error: operator '+' cannot be applied to 'List<Int>' and 'Int'
+   24 |         l += 1;
+      |         ^~~~~~
+tests/sema/errors/compound/src/c/Main.cl:25:9: error: cannot assign to final field 'MAX'
+   25 |         MAX += 1;
+      |         ^~~
+tests/sema/errors/compound/src/c/Main.cl:27:9: error: cannot assign to final variable 'k'
+   27 |         k *= 2;
+      |         ^
+tests/sema/errors/compound/src/c/Main.cl:28:28: error: local variable 'i' is assigned after its declaration, so a lambda cannot use it (variables a lambda uses must be final or effectively final)
+   28 |         Runnable r = () -> i += 1;
+      |                            ^
+tests/sema/errors/compound/src/c/Main.cl:29:9: error: cannot find symbol 'missing'
+   29 |         missing += 1;
+      |         ^~~~~~~
+tests/sema/errors/compound/src/c/Main.cl:30:14: error: cannot find symbol 'missing'
+   30 |         i += missing;
+      |              ^~~~~~~
+coil: 13 errors

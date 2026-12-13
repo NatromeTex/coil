@@ -1,0 +1,9 @@
+[database]
+url = "jdbc:sqlite::memory:"
+
+[logging.level]
+"coil.data" = "DEBUG"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

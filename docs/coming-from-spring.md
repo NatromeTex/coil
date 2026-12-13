@@ -124,7 +124,7 @@ local without an initializer starts as `null`, not `0`.
 
 | Java | Write in Coil |
 | --- | --- |
-| `i++`, `i += 2` | `i = i + 1`, `i = i + 2` |
+| `i++` | `i += 1` |
 | `break outer;` | Move the loops to a method and `return` |
 | `finally` | The code after the `try` statement |
 | `a ? b : c` | `if` / `else` |
@@ -149,7 +149,7 @@ local without an initializer starts as `null`, not `0`.
 | `@SpringBootApplication` | `@Application` | |
 | `SpringApplication.run` | `CoilApplication.run` | Also returns immediately. One program can run several applications |
 | `@Component`, `@Service`, `@Repository`, `@Value`, `@PostConstruct`, `@PreDestroy` | The same names in `coil.boot` | |
-| `@Autowired` | `@Autowired` | Fields only, and the field's type must be the component class, not an interface |
+| `@Autowired` | `@Autowired` | Fields only, and the field's type must be the component class or a repository, not another interface |
 | `application.properties` | `application.toml` | Compiled into the executable |
 | `spring.application.name`, `spring.main.*` | `coil.application.name`, `coil.main.*` | |
 | `logging.file.name`, `logging.logback.rollingpolicy.*` | [`[logs]`](applications.md#log-files) | `%d` works as in Logback. Rotation is by time, not by size |
@@ -157,6 +157,10 @@ local without an initializer starts as `null`, not `0`.
 | `@GetMapping`, `@PostMapping`, ... | `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch` | |
 | `HttpServletRequest` | `coil.http.Request` | |
 | `ResponseEntity`, `@RequestParam`, `@PathVariable`, `@RequestHeader`, `@RequestBody` | The same names | Builders differ: `ResponseEntity.notFound()` needs no `.build()` |
+| `@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@Column`, `@Transient` | The same names in `coil.data` | See [Databases](database.md) |
+| `JpaRepository`, `CrudRepository`, `Page`, `Pageable`, `PageRequest`, `Sort` | The same names in `coil.data` | Queries from method names are checked when you compile |
+| `@Query`, `@Modifying`, `@Param`, `@Transactional` | The same names in `coil.data` | SQL only, with `nativeQuery = true`. `@Transactional` has only `readOnly` |
+| `spring.datasource.*`, `spring.jpa.hibernate.ddl-auto` | `database.*` | `ddl-auto` is `update` by default, and never drops anything |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
 ### Behaves differently
@@ -165,14 +169,18 @@ local without an initializer starts as `null`, not `0`.
   duplicate bean name or a duplicate route fails `coil check`, not startup.
 - **One request at a time.** Each application handles its requests one after another, so
   fields of a component need no locking, and a slow handler delays every other request.
-- **JSON follows the declared type.** A value typed `Object` is written as a string, and a
-  subclass is written without its inherited properties. See [JSON](web.md#json).
 - **A `void` handler answers an empty `200`.**
+- **Entities are copies.** `save` returns the entity with its new id, and doesn't change the one
+  you passed. There is no dirty checking: changes are stored only when you call `save`. See
+  [Use what `save` returns](database.md#use-what-save-returns).
+- **Relations are always loaded with the entity,** but a collection that leads back to where you
+  came from is `null`. See [Relations](database.md#relations).
 
 ### Not available yet
 
 - Constructor injection, `@Bean`, `@Qualifier`, `@Primary`, injection by interface, `ctx.getBean`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
 - `@ExceptionHandler`, `@ResponseStatus`, validation, filters, security, HTTPS, context paths
-- `@Transactional`, `JdbcTemplate`, JPA, repositories, or any other database access
+- Inheritance between entities, `@Embedded`, and lazy loading
+- JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers
 - `@Scheduled`, `@Async`, AOP, testing support

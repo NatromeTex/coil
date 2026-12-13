@@ -1,0 +1,18 @@
+ INFO c.Main : 7
+ INFO c.Main : 3
+ INFO c.Main : 5
+ INFO c.Main : 0.5 1.5
+ INFO c.Main : a1cnull3
+ INFO c.Main : xy
+ INFO c.Main : 7 3
+ INFO c.Main : 15 1
+ INFO c.Main : 5 2;3; 4 4
+ INFO c.Main : 1 0 0
+ INFO c.Main : make 2
+ INFO c.Main : 3
+ INFO c.Main : 18
+ INFO c.Main : 103
+ INFO c.Main : 'nothing' is null
+ INFO c.Main : / by zero 15
+--- stderr
+--- exit 0

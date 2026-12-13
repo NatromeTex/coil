@@ -389,6 +389,55 @@ public:
     }
     static Nullable<Duration> ofNanos(const Nullable<Int> &n) { return make(0, rt::need(n, "ofNanos() argument is null")); }
 
+    // PnDTnHnMn.nS, where each part may have a sign, and any may be left out.
+    static Nullable<Duration> parse(const Nullable<String> &text) {
+        const String &s = rt::need(text, "Duration.parse() text is null");
+        auto bad = [] { return Panic("DateTimeParseException: Text cannot be parsed to a Duration"); };
+        auto is = [&s](std::size_t at, char upper) { return at < s.size() && (s[at] == upper || s[at] == upper + 32); };
+        std::size_t i = 0;
+        bool minus = false;
+        if (i < s.size() && (s[i] == '-' || s[i] == '+')) minus = s[i++] == '-';
+        if (!is(i++, 'P')) throw bad();
+        Int secs = 0, nanos = 0;
+        bool time = false, any = false;
+        static const char units[] = "DHMS";
+        static const Int sizes[] = {86400, 3600, 60, 1};
+        for (std::size_t next = 0; i < s.size();) {
+            if (!time && is(i, 'T')) {
+                time = true;
+                any = false; // a part must follow
+                next = 1;
+                i++;
+                continue;
+            }
+            bool negative = false;
+            if (s[i] == '-' || s[i] == '+') negative = s[i++] == '-';
+            Int n = 0, fraction = 0;
+            std::size_t digits = 0;
+            for (; i < s.size() && s[i] >= '0' && s[i] <= '9'; i++, digits++) {
+                n = rt::tm::add_exact(rt::tm::mul_exact(n, 10), s[i] - '0');
+            }
+            bool point = digits && i < s.size() && (s[i] == '.' || s[i] == ',');
+            if (point) {
+                std::size_t places = 0;
+                for (i++; i < s.size() && s[i] >= '0' && s[i] <= '9'; i++, places++) fraction = fraction * 10 + (s[i] - '0');
+                if (places > 9) throw bad();
+                for (; places < 9; places++) fraction *= 10;
+            }
+            std::size_t end = time ? 4 : 1;
+            while (next < end && !is(i, units[next])) next++;
+            if (!digits || next == end || (point && next != 3)) throw bad();
+            secs = rt::tm::add_exact(secs, rt::tm::mul_exact(negative ? -n : n, sizes[next]));
+            nanos = negative ? -fraction : fraction;
+            any = true;
+            next++;
+            i++;
+        }
+        if (!any) throw bad();
+        Duration d = make(secs, nanos);
+        return minus ? d.negated() : Nullable<Duration>(d);
+    }
+
     static Nullable<Duration> between(const Nullable<Instant> &a, const Nullable<Instant> &b);
     static Nullable<Duration> between(const Nullable<DateTime> &a, const Nullable<DateTime> &b);
 

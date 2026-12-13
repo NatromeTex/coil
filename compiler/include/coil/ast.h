@@ -184,6 +184,7 @@ struct Expr {
         struct {
             Expr *target;
             Expr *value;
+            bool compound; /* target op= x: value is the binary target op x, sharing target */
         } assign;
         struct {
             Expr *object;
@@ -290,13 +291,17 @@ struct Stmt {
 };
 
 /* @Name or @Name(expr) or @Name(key = expr, ...) */
-typedef struct {
+typedef struct AnnotationArg {
     StrView name; /* empty for a positional argument */
-    Expr *value;
+    Expr *value;  /* EXPR_ERROR for the two other forms: */
+    struct Annotation *nested;  /* joinColumns = @JoinColumn(...) */
+    struct AnnotationArg *list; /* cascade = {A, B}; its items have no name */
+    size_t list_count;
+    bool is_list;
     Span span;
 } AnnotationArg;
 
-typedef struct {
+typedef struct Annotation {
     QualName name;
     AnnotationArg *args;
     size_t arg_count;

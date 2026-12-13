@@ -1,0 +1,9 @@
+[database]
+url = "jdbc:sqlite::memory:"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

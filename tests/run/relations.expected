@@ -1,0 +1,52 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'country' for entity 'shop.data.Country'
+ INFO coil.data.Database : Created table 'customer' for entity 'shop.data.Customer'
+ INFO coil.data.Database : Created table 'receipt' for entity 'shop.data.Receipt'
+ INFO coil.data.Database : Created table 'shop_order' for entity 'shop.data.Order'
+ INFO coil.data.Database : Created table 'line' for entity 'shop.data.Line'
+ INFO coil.data.Database : Created table 'tag' for entity 'shop.data.Tag'
+ INFO coil.data.Database : Created table 'order_tag' for entity 'shop.data.Order.tags'
+ INFO shop.Main : -- saving
+ INFO shop.Main : Ann/Germany [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]
+ INFO shop.Main : true
+ INFO shop.Main : true
+ INFO shop.Main : wine[][#gift]false
+ INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
+ INFO shop.Main : -- loading
+ INFO shop.Main : Ann/Germany [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]
+ INFO shop.Main : Bob/France [wine[][#gift]false]
+ INFO shop.Main : Cid/null []
+ INFO shop.Main : Bob France true
+ INFO shop.Main : [books[2xnovel, 1xatlas]nulltrue, wine[]nullfalse]
+ INFO shop.Main : Ann true
+ INFO shop.Main : [Ann/Germany [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]]
+ INFO shop.Main : -- queries
+ INFO shop.Main : Ann
+ INFO shop.Main : [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]
+ INFO shop.Main : [books[2xnovel, 1xatlas][#gift, #rush]true]
+ INFO shop.Main : 1
+ INFO shop.Main : true
+ INFO shop.Main : [2xnovel, 1xatlas]
+ INFO shop.Main : Bob wine
+ INFO shop.Main : Ann books
+ INFO shop.Main : Ann tea
+ INFO shop.Main : -- updating
+ INFO shop.Main : Ann/Germany [more books[2xnovel, 1xatlas][#rush]true, cake[][]false]
+ INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
+ INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
+ INFO shop.Main : [more books[2xnovel, 1xatlas]nulltrue]
+ INFO shop.Main : -- failures
+ INFO shop.Main : object references an unsaved transient instance - save the transient instance before flushing : shop.data.Customer.country
+ INFO shop.Main : An entity 'shop.data.Customer' given to a query must be saved first
+ INFO shop.Main : No property 'customer.nope' found for type 'shop.data.Order'
+ INFO shop.Main : still used
+ INFO shop.Main : needs a customer
+ INFO shop.Main : object references an unsaved transient instance - save the transient instance before flushing : shop.data.Order.tags
+ INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
+ INFO shop.Main : -- deleting
+ INFO shop.Main : 2 customers, 1 orders, 0 lines, 2 tags, 0 receipts
+ INFO shop.Main : 1
+ INFO shop.Main : 2 customers, 0 orders, 0 lines, 2 tags, 0 receipts
+ INFO shop.Main : 0 customers, 0 orders, 0 lines, 0 tags, 0 receipts
+--- stderr
+--- exit 0

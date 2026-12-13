@@ -19,4 +19,7 @@ typedef struct {
  * ::coil_user::<package>, and every reference is fully qualified. */
 void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out);
 
+/* Does the program use a database? It then needs SQLite's header and object. */
+bool codegen_uses_data(const Program *prog, const CodegenApp *app);
+
 #endif

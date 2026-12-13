@@ -73,7 +73,8 @@ The application finds components in **its own package and the packages below it*
 `shop.ShopApp` as the application, `shop.orders.OrderService` is found and
 `billing.InvoiceService` is not.
 
-A component must be a concrete class with a no-argument constructor.
+A component must be a concrete class with a no-argument constructor. The exception is an interface
+that extends `JpaRepository`, which Coil [implements for you](database.md#repositories).
 
 ### Injection with `@Autowired`
 
@@ -123,7 +124,8 @@ public class OrderService {
 - Call methods on the field directly. `OrderRepository r = repository;` makes a separate
   copy, and orders saved to `r` are lost.
 - The field can't be assigned, can't be static and can't have an initializer.
-- Its type must be the component's class. Injecting an interface isn't supported yet.
+- Its type must be the component's class, or a [repository](database.md#repositories) interface.
+  Other interfaces can't be injected yet.
 - Injected fields are still `null` in the constructor. Use `@PostConstruct` for work that
   needs them.
 
@@ -260,6 +262,7 @@ An element of an array is `shop.regions[0]`.
 | `server.address` | every interface | Address to listen on, such as `127.0.0.1` |
 | `logging.level.root` | `INFO` | Lowest level to log |
 | `logging.level.<package or class>` | root's | The same, for part of the program. See [Logging](#logging) |
+| `database.*` | no database | See [Databases](database.md#connecting) |
 | `logs.*` | console only | Where the log goes. See [Log files](#log-files) |
 | `coil.main.banner-mode` | `console` | `console`, `log` or `off` |
 | `coil.main.log-startup-info` | `true` | Log the `Starting` and `Started` lines |

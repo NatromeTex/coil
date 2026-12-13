@@ -2,13 +2,14 @@
 
 The library follows `java.lang`, `java.util` and `java.time`, with the same method names and
 behaviour. This page lists what exists. `coil.boot` is described in
-[Applications](applications.md), and `coil.web` and `coil.http` in [Web](web.md).
+[Applications](applications.md), `coil.web`, `coil.http` and `coil.json` in [Web](web.md), and `coil.data` in
+[Databases](database.md).
 
 | Package | Contents |
 | --- | --- |
 | no import needed | `String`, `Int`, `Double`, `Float`, `Boolean`, `Char`, `Object`, `Class`, `Runnable`, `Comparable` |
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
-| `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
+| `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -129,7 +130,7 @@ Duration took = Duration.between(start, start.plusMinutes(90));
 log.info("{} = {} minutes, due {}", took, took.toMinutes(), due);
 ```
 
-Every type has `compareTo`, and all but `Duration` have `now()`, `parse(text)`, `isBefore`
+Every type has `compareTo` and `parse(text)`, and all but `Duration` have `now()`, `isBefore`
 and `isAfter`.
 
 | Type | Create | Read | Change (returns a new value) |
@@ -137,7 +138,7 @@ and `isAfter`.
 | `Date` | `of(y, m, d)`, `ofEpochDay(n)` | `getYear`, `getMonthValue`, `getDayOfMonth`, `getDayOfYear`, `getDayOfWeek`, `lengthOfMonth`, `lengthOfYear`, `isLeapYear`, `toEpochDay`, `format(pattern)` | `plus…`/`minus…` with `Days`, `Weeks`, `Months`, `Years`; `atStartOfDay()`, `atTime(h, m[, s])` |
 | `DateTime` | `of(y, m, d, h, min[, s[, nanos]])` | `getYear`, `getMonthValue`, `getDayOfMonth`, `getDayOfYear`, `getDayOfWeek`, `getHour`, `getMinute`, `getSecond`, `getNano`, `toDate`, `format(pattern)` | `plus…`/`minus…` with `Years`, `Months`, `Weeks`, `Days`, `Hours`, `Minutes`, `Seconds`, `Nanos`; `plus(duration)`, `minus(duration)` |
 | `Instant` | `ofEpochMilli(n)`, `ofEpochSecond(n[, nanos])`, `EPOCH` | `toEpochMilli`, `getEpochSecond`, `getNano` | `plus…`/`minus…` with `Seconds`, `Millis`, `Nanos`; `plus(duration)`, `minus(duration)` |
-| `Duration` | `ofDays`, `ofHours`, `ofMinutes`, `ofSeconds`, `ofMillis`, `ofNanos`, `between(a, b)`, `ZERO` | `toDays`, `toHours`, `toMinutes`, `toSeconds`, `toMillis`, `toNanos`, `getSeconds`, `getNano`, `isZero`, `isNegative` | `plus`, `minus`, `multipliedBy(n)`, `negated()`, `abs()` |
+| `Duration` | `ofDays`, `ofHours`, `ofMinutes`, `ofSeconds`, `ofMillis`, `ofNanos`, `parse("PT1H30M")`, `between(a, b)`, `ZERO` | `toDays`, `toHours`, `toMinutes`, `toSeconds`, `toMillis`, `toNanos`, `getSeconds`, `getNano`, `isZero`, `isNegative` | `plus`, `minus`, `multipliedBy(n)`, `negated()`, `abs()` |
 
 - `now()` for `Date` and `DateTime` uses the system's time zone. There are no types with a
   time zone yet.
@@ -146,6 +147,24 @@ and `isAfter`.
 - `getDayOfWeek()` returns a `String`, such as `"SATURDAY"`.
 - `format` patterns accept the letters `y u M L d D E a H h k K m s S`, and text in single
   quotes. Names are in English.
+
+## `Optional`
+
+`Optional<T>` is a value that may be missing, as [repositories](database.md#repositories) return.
+
+```java
+Optional<Customer> found = customers.findByEmail("ann@example.org");
+String name = found.map(c -> c.getFullName()).orElse("nobody");
+Customer c = found.orElseThrow(() -> new IllegalArgumentException("no such customer"));
+```
+
+| | Members |
+| --- | --- |
+| Create | `of(x)`, `ofNullable(x)`, `empty()` |
+| Read | `isPresent()`, `isEmpty()`, `get()`, `orElse(x)`, `orElseGet(supplier)`, `orElseThrow([supplier])` |
+| Use | `ifPresent(consumer)`, `ifPresentOrElse(consumer, runnable)`, `filter(predicate)`, `map(function)`, `flatMap(function)` |
+
+A web handler that returns an empty `Optional` answers `null`.
 
 ## Helpers
 

@@ -110,6 +110,8 @@ struct State {
     std::vector<web::Route> routes;
     std::unique_ptr<web::Server> server;
     std::vector<std::pair<String, String>> server_props; // local.server.port
+    std::shared_ptr<void> database; // a data::Database, see boot/database.hpp
+    std::function<void()> close_database;
 
     // A raw value from the property sources.
     bool source(const String &key, String &out) const {
@@ -254,6 +256,7 @@ inline void close(State &s) {
     if (s.holds_process) r.keep_alive_open--;
     if (s.server) s.server->stop();
     destroy_beans(s);
+    if (s.close_database) s.close_database();
     wake();
 }
 
@@ -494,6 +497,8 @@ public:
             throw error(name, "Failed to convert value \"" + text + "\"; " + e.what());
         }
     }
+
+    const detail::State &state() const { return ctx_.state(); }
 
     // The shared bean (Spring's AutowiredFieldElement), created first if need be.
     template <class D>

@@ -1,0 +1,33 @@
+wait started on port
+GET /notes
+###
+POST /notes
+Content-Type: application/json
+
+{"text": "Write tests"}
+###
+POST /notes/all
+Content-Type: application/json
+
+[{"text": "buy milk"}, {"text": "call Ann"}]
+###
+POST /notes/all
+Content-Type: application/json
+
+[{"text": "lost"}, {"done": true}]
+###
+GET /notes
+###
+GET /notes?page=1
+###
+GET /notes/2
+###
+GET /notes/9
+###
+GET /notes/search?text=ANN
+###
+GET /notes/search?text=lost
+###
+DELETE /notes/1
+###
+GET /notes?size=5

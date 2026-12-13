@@ -1,0 +1,13 @@
+
+   ______      _ __
+  / ____/___  (_) /
+ / /   / __ \/ / /
+/ /___/ /_/ / / /
+\____/\____/_/_/
+ :: Coil ::                (v0.1.0)
+
+ INFO t.Main : Starting Main with PID <pid>
+ERROR coil.boot.CoilApplication : Application run failed
+--- stderr
+Exception in main: BeanCreationException: Error creating bean with name 'dataSource': Failed to configure a DataSource: 'database.url' is not set, and entity 't.Note' needs a database
+--- exit 1

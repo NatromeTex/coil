@@ -4,3 +4,4 @@ CoilExampleService.class
 @Logger @RouteMapping(value = RouteConstants.BASE)
 a<=b>=c==d!=e&&f||!g
 x -> y String::length a & b - > : :
+a += b -= c *= d /= e %= f + = /= ->= +==

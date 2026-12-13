@@ -95,6 +95,9 @@ int main() {
         u = parse_url("postgresql://localhost");
         CHECK_EQ(u.port, 5432);
         CHECK_EQ(u.database, std::string(""));
+        u = parse_url("postgres://bob:p%40+s@db.example/app");
+        CHECK_EQ(u.scheme + " " + u.host + " " + u.database, std::string("postgresql db.example app"));
+        CHECK_EQ(u.prop("user") + " " + u.prop("password"), std::string("bob p@+s"));
         u = parse_url("jdbc:sqlite::memory:");
         CHECK_EQ(u.database, std::string(":memory:"));
         u = parse_url("jdbc:sqlite:data/app.db");
