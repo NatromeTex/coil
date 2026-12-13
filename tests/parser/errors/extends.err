@@ -1,4 +1,4 @@
-tests/parser/errors/extends.cl:1:18: error: a class can extend only one class; use 'implements' for interfaces
-    1 | class A extends B, C {
-      |                  ^
+tests/parser/errors/extends.cl:1:20: error: expected type name, found '{'
+    1 | class A extends B, {
+      |                    ^
 coil: 1 error

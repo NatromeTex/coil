@@ -209,6 +209,10 @@ struct Expr {
             Span name_span;
             Expr *lowered; /* set by sema: the equivalent lambda */
         } mref;
+        struct {
+            Expr *qual;     /* Name in Name.super(...) / Name.super.m(), or NULL */
+            unsigned index; /* set by sema: which superclass (supers[index]) */
+        } super_;
     } as;
 };
 
@@ -221,7 +225,24 @@ typedef enum {
     STMT_FOR,
     STMT_RETURN,
     STMT_FOREACH, /* for (Type name : iterable) */
+    STMT_BREAK,
+    STMT_CONTINUE,
+    STMT_THROW, /* throw expr */
+    STMT_TRY,   /* try { } catch (A | B e) { } ... */
 } StmtKind;
+
+/* catch (A | B name) { body } */
+typedef struct {
+    bool is_final;
+    TypeRef **types; /* one, or the alternatives of a multi-catch */
+    size_t type_count;
+    StrView name;
+    Span name_span;
+    Span span;
+    Stmt *body;
+    Type *resolved; /* set by sema: per alternative */
+    Type var_type;  /* set by sema: the variable's type */
+} CatchClause;
 
 struct Stmt {
     StmtKind kind;
@@ -259,6 +280,12 @@ struct Stmt {
             Stmt *body;
             Type elem; /* set by sema: the iterable's element type */
         } foreach;
+        Expr *thrown;
+        struct {
+            Stmt *body;
+            CatchClause *catches;
+            size_t catch_count;
+        } try_;
     } as;
 };
 
@@ -326,6 +353,8 @@ typedef struct {
     size_t tparam_count;
     Param *params;
     size_t param_count;
+    TypeRef **throws; /* throws A, B */
+    size_t throws_count;
     Stmt *body; /* STMT_BLOCK; NULL for an abstract method (declared with ';') */
 } Member;
 
@@ -344,7 +373,8 @@ typedef struct {
     Span span;
     TypeParam *tparams;
     size_t tparam_count;
-    TypeRef *extends;     /* class: its superclass, or NULL */
+    TypeRef **extends;    /* class: its superclass; exception classes: one or more */
+    size_t extend_count;
     TypeRef **implements; /* class: implements ...; interface: extends ... */
     size_t implement_count;
     Member *members;

@@ -79,6 +79,10 @@ static void emit_namespace(Gen *g, const char *package) {
     }
 }
 
+/* A class's name at run time (toString(), messages): coil.lang's exception
+ * classes go by their simple name, as the runtime's own messages do. */
+static const char *shown_name(const ClassSym *c) { return c->prelude ? c->display : c->qualified; }
+
 static void emit_class_name(Gen *g, const ClassSym *c) {
     if (c->cpp_name) {
         sb_append(g->out, c->cpp_name);
@@ -294,7 +298,8 @@ static void emit_field_name(Gen *g, const FieldSym *f) {
 /* A field, read through `object` (NULL: this object). Reading an instance
  * field through a null object throws NullPointerException. */
 static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
-    if (f->modifiers & MOD_STATIC) {
+    bool is_member = !(f->modifiers & MOD_STATIC);
+    if (!is_member) {
         emit_class_name(g, f->owner);
         sb_append(g->out, "::");
     } else if (object && object->kind == EXPR_THIS) {
@@ -304,6 +309,11 @@ static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
         sb_append(g->out, ".");
     } else {
         sb_printf(g->out, "%s->", self_of(g));
+    }
+    if (is_member && f->owner->is_throwable) {
+        /* Another superclass may have a (private) field of that name. */
+        emit_class_name(g, f->owner);
+        sb_append(g->out, "::");
     }
     emit_field_name(g, f);
     if (f->autowired) sb_append(g->out, ".ref()"); /* the container's shared bean */
@@ -402,7 +412,7 @@ static void emit_call_plain(Gen *g, const Expr *e) {
     if (callee->kind == EXPR_SUPER) {
         /* super(...): the superclass's constructor, on this object */
         sb_append(g->out, "this->");
-        emit_type(g, *g->cls->superclass);
+        emit_type(g, g->cls->supers[callee->as.super_.index]);
         sb_printf(g->out, "::coil_init%u", m->overload);
         emit_args(g, e, &e->as.call.args);
         return;
@@ -895,6 +905,49 @@ static void emit_foreach(Gen *g, const Stmt *s, int depth) {
     sb_append(g->out, "}");
 }
 
+/* try / catch. C++ catches everything and finds out what it is: an object or
+ * builtin value that Coil code threw, or a runtime error, which becomes an
+ * object of its exception class (coil/lang/throwable.hpp). Clauses are tried
+ * in order; when none matches, the original exception goes on. */
+static void emit_try(Gen *g, const Stmt *s, int depth) {
+    static unsigned try_count; /* for unique names */
+    unsigned n = ++try_count;
+    sb_append(g->out, "try ");
+    emit_body(g, s->as.try_.body, depth);
+    sb_append(g->out, " catch (...) {\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "const ::coil::rt::Caught coil_caught%u;\n", n);
+    indent(g, depth + 1);
+    for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+        const CatchClause *c = &s->as.try_.catches[i];
+        sb_append(g->out, i ? " else if (" : "if (");
+        for (size_t k = 0; k < c->type_count; k++) {
+            sb_printf(g->out, "%scoil_caught%u.is<", k ? " || " : "", n);
+            emit_type(g, c->resolved[k]);
+            sb_append(g->out, ">()");
+        }
+        sb_append(g->out, ") {\n");
+        indent(g, depth + 2);
+        sb_append(g->out, "[[maybe_unused]] ");
+        emit_storage_type(g, c->var_type);
+        sb_append(g->out, " ");
+        emit_ident(g, c->name);
+        sb_printf(g->out, " = coil_caught%u.get<", n);
+        emit_type(g, c->var_type);
+        sb_append(g->out, ">();\n");
+        for (size_t k = 0; k < c->body->as.block.count; k++) emit_stmt(g, c->body->as.block.items[k], depth + 2);
+        indent(g, depth + 1);
+        sb_append(g->out, "}");
+    }
+    sb_append(g->out, " else {\n");
+    indent(g, depth + 2);
+    sb_append(g->out, "throw;\n");
+    indent(g, depth + 1);
+    sb_append(g->out, "}\n");
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
 /* Pattern variables (x instanceof T t) are declared before the statement
  * that tests them, so they stay in scope where Coil's flow rules allow. */
 static void hoist_expr(Gen *g, const Expr *e, int depth) {
@@ -948,6 +1001,10 @@ static void hoist_stmt(Gen *g, const Stmt *s, int depth) {
         break;
     case STMT_FOREACH: hoist_expr(g, s->as.foreach.iterable, depth); break;
     case STMT_RETURN: hoist_expr(g, s->as.ret, depth); break;
+    case STMT_THROW: hoist_expr(g, s->as.thrown, depth); break;
+    case STMT_BREAK:
+    case STMT_CONTINUE:
+    case STMT_TRY:
     case STMT_BLOCK: break;
     }
 }
@@ -991,6 +1048,16 @@ static void emit_stmt(Gen *g, const Stmt *s, int depth) {
         emit_body(g, s->as.for_.body, depth);
         break;
     case STMT_FOREACH: emit_foreach(g, s, depth); break;
+    case STMT_BREAK: sb_append(g->out, "break;"); break;
+    case STMT_CONTINUE: sb_append(g->out, "continue;"); break;
+    case STMT_THROW:
+        sb_append(g->out, "throw ::coil::rt::thrown(");
+        emit_any(g, s->as.thrown);
+        sb_append(g->out, ", ");
+        emit_source_text(g, s->as.thrown->span);
+        sb_append(g->out, ");");
+        break;
+    case STMT_TRY: emit_try(g, s, depth); break;
     case STMT_RETURN:
         sb_append(g->out, "return");
         if (s->as.ret) {
@@ -1188,6 +1255,13 @@ static void emit_lambda_adapter(Gen *g, const ClassSym *c) {
     sb_free(&targs);
 }
 
+/* Set by codegen_cpp: some class has several superclasses, which may share
+ * one (a C++ virtual base). A shared one is constructed once, by the first
+ * super(...) that reaches it: coil_ready tells. */
+static bool multi_super;
+
+static bool has_ready(const ClassSym *c) { return multi_super && c->is_throwable; }
+
 static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     emit_class_template(g, c);
@@ -1196,7 +1270,14 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     /* Hierarchy classes derive Poly virtually (interfaces share it), and are
      * held on the heap when a variable may hold a subclass. */
     size_t first_iface = 0;
-    if (c->is_interface) {
+    if (c->is_throwable && c->superclass_count) {
+        /* Virtual bases: classes with several superclasses share Throwable. */
+        for (size_t i = 0; i < c->superclass_count; i++) {
+            sb_append(g->out, i ? ", public virtual " : " : public virtual ");
+            emit_type(g, c->supers[i]);
+        }
+        first_iface = c->superclass_count;
+    } else if (c->is_interface) {
         sb_append(g->out, " : public virtual ::coil::Poly");
     } else if (c->superclass) {
         sb_append(g->out, " : public ");
@@ -1216,7 +1297,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_printf(g->out, "    static inline const ::coil::Logger log{\"%s\"};\n", c->qualified);
     }
     /* For Class<X>, coil.boot and ClassCastException messages. */
-    sb_printf(g->out, "    static constexpr const char *coil_qualified = \"%s\";\n", c->qualified);
+    sb_printf(g->out, "    static constexpr const char *coil_qualified = \"%s\";\n", shown_name(c));
     sb_printf(g->out, "    static constexpr const char *coil_simple = \"" SV_FMT "\";\n", SV_ARG(c->name));
     if (c->in_hierarchy) {
         sb_append(g->out, "    ");
@@ -1228,10 +1309,18 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
             emit_ident(g, c->name);
             sb_append(g->out, "(*this); }\n");
         }
-        if (!c->is_interface) {
-            sb_printf(g->out, "    const char *coil_class_name() const override { return \"%s\"; }\n", c->qualified);
+        if (c->prelude) {
+            sb_printf(g->out, "    const char *coil_class_name() const override { return this->coil_alias ? "
+                              "this->coil_alias : \"%s\"; }\n", c->display);
+        } else if (!c->is_interface) {
+            sb_printf(g->out, "    const char *coil_class_name() const override { return \"%s\"; }\n", shown_name(c));
         }
         if (is_root(c)) sb_append(g->out, "    const ::coil::Object &coil_obj() const override { return *this; }\n");
+    }
+    if (has_ready(c)) sb_append(g->out, "    bool coil_ready = false;\n");
+    if (c->prelude && !c->superclass) {
+        sb_append(g->out, "    ::coil::String coil_trace() override;\n"
+                          "    const char *coil_alias = nullptr; // a runtime error's class, if it is not emitted\n");
     }
     if (is_bean(c)) {
         sb_append(g->out, "    static ");
@@ -1396,6 +1485,26 @@ static const MethodSym *find_equals(const ClassSym *c) {
     return NULL;
 }
 
+/* Runs a superclass's constructor: a super(...) statement, or `ctor`. */
+static void emit_super_init(Gen *g, const ClassSym *c, const Type *sup, const Stmt *call, const MethodSym *ctor) {
+    int depth = 1;
+    if (has_ready(c)) {
+        sb_append(g->out, "    if (!this->");
+        emit_type(g, *sup);
+        sb_append(g->out, "::coil_ready) {\n");
+        depth = 2;
+    }
+    if (call) {
+        emit_stmt(g, call, depth);
+    } else {
+        indent(g, depth);
+        sb_append(g->out, "this->");
+        emit_type(g, *sup);
+        sb_printf(g->out, "::coil_init%u();\n", ctor->overload);
+    }
+    if (has_ready(c)) sb_append(g->out, "    }\n");
+}
+
 /* Instance field initializers (declaration order), toString support and
  * the constructors of one class. */
 static void emit_object_support(Gen *g, const ClassSym *c) {
@@ -1485,14 +1594,21 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
         sb_append(g->out, "{\n");
         /* As in Java: the superclass's constructor, then the field
          * initializers (unless this(...) runs them), then the body. */
-        size_t skip = 0;
-        if (m->super_call) {
-            emit_stmt(g, m->decl->body->as.block.items[0], 1);
-            skip = 1;
-        } else if (m->super_ctor) {
+        if (has_ready(c)) {
             sb_append(g->out, "    this->");
-            emit_type(g, *c->superclass);
-            sb_printf(g->out, "::coil_init%u();\n", m->super_ctor->overload);
+            emit_class_name(g, c);
+            sb_append(g->out, "::coil_ready = true;\n");
+        }
+        size_t skip = m->this_call ? 0 : m->lead;
+        /* Several superclasses: the calls as written, then the implicit ones,
+         * so a written one decides about what the superclasses share. */
+        for (size_t k = 0; k < skip; k++) {
+            const Stmt *call = m->decl->body->as.block.items[k];
+            const Type *sup = &c->supers[call->as.expr->as.call.callee->as.super_.index];
+            emit_super_init(g, c, sup, call, NULL);
+        }
+        for (size_t s = 0; s < c->superclass_count && !m->this_call; s++) {
+            if (!m->super_calls[s]) emit_super_init(g, c, &c->supers[s], NULL, m->super_ctors[s]);
         }
         if (!m->this_call) sb_append(g->out, "    this->coil_fields();\n");
         if (m->decl) {
@@ -1896,6 +2012,71 @@ static void emit_synthetic_body(Gen *g, const MethodSym *m) {
     sb_append(g->out, ";\n}");
 }
 
+static const MethodSym *own_method(const ClassSym *c, const char *name) {
+    for (size_t i = 0; i < c->method_count; i++) {
+        if (c->methods[i]->kind == MK_USER && sv_eq_cstr(c->methods[i]->name, name)) return c->methods[i];
+    }
+    return NULL;
+}
+
+/* Throwable's toString() and printStackTrace(): prelude.c declares them with
+ * placeholder bodies, as they need the object's class name and stderr. */
+static bool emit_throwable_body(Gen *g, const MethodSym *m) {
+    if (!m->owner->prelude || m->owner->superclass) return false;
+    if (sv_eq_cstr(m->name, "toString")) {
+        /* Java's: the class name, ": " and getLocalizedMessage() */
+        sb_append(g->out, "{\n    ::coil::Nullable<::coil::String> msg = this->");
+        emit_method_name(g, own_method(m->owner, "getMessage"));
+        sb_append(g->out, "();\n    ::coil::String name = this->coil_class_name();\n"
+                          "    return msg.is_null() ? name : name + \": \" + msg.unchecked();\n}");
+        return true;
+    }
+    if (sv_eq_cstr(m->name, "printStackTrace")) {
+        sb_append(g->out, "{\n    ::coil::rt::print_trace(this->coil_trace());\n}");
+        return true;
+    }
+    return false;
+}
+
+/* What ties coil.lang's exception classes to the runtime: describing an
+ * exception with its causes, and the object for a runtime error. */
+static void emit_throwable_support(Gen *g, const Program *prog) {
+    open_namespace(g, prog->throwable->package);
+    sb_append(g->out, "::coil::String Throwable::coil_trace() {\n    auto cause = this->");
+    emit_method_name(g, own_method(prog->throwable, "getCause"));
+    sb_append(g->out, "();\n    ::coil::String s = this->coil_str();\n"
+                      "    return cause.is_null() ? s : s + \"\\nCaused by: \" + cause.get(\"cause\").coil_trace();\n}\n\n"
+                      "static ::coil::Any coil_make_throwable(const ::coil::String &name, "
+                      "const ::coil::Nullable<::coil::String> &msg) {\n");
+    for (size_t i = 0; i < prog->class_count; i++) {
+        const ClassSym *c = prog->classes[i];
+        if (!c->prelude) continue;
+        const MethodSym *ctor = NULL;
+        for (size_t k = 0; k < c->ctor_count; k++) {
+            if (c->ctors[k]->param_count == 1 && c->ctors[k]->params[0].kind == TY_STRING) ctor = c->ctors[k];
+        }
+        /* Also for the classes below it that are left out: the program never
+         * names those, so only the name they print as can tell. */
+        sb_append(g->out, "    for (const char *n : {");
+        const char *sep = "";
+        for (size_t k = 0; k < prog->exception_count; k++) {
+            const ClassSym *x = prog->exceptions[k];
+            while (!x->used) x = x->supers[0].cls;
+            if (x != c) continue;
+            sb_printf(g->out, "%s\"%s\"", sep, prog->exceptions[k]->display);
+            sep = ", ";
+        }
+        sb_printf(g->out, "}) {\n        if (name != n) continue;\n        %s e = %s::coil_new%u(msg);\n"
+                          "        e.coil_alias = n;\n        return ::coil::Any(e);\n    }\n",
+                  c->display, c->display, ctor->overload);
+    }
+    sb_append(g->out, "    return coil_make_throwable(\"RuntimeException\", msg.is_null() ? name : name + \": \" + "
+                      "msg.unchecked());\n}\n\n"
+                      /* Before the static fields, whose initializers may catch. */
+                      "[[maybe_unused]] static const bool coil_throwables = "
+                      "::coil::rt::set_make_throwable(&coil_make_throwable);\n}\n\n");
+}
+
 static void emit_method_def(Gen *g, const MethodSym *m) {
     if (!has_cpp_method(m) || m->kind == MK_BRIDGE || !has_body(m)) return;
     g->src = m->owner->src;
@@ -1910,7 +2091,9 @@ static void emit_method_def(Gen *g, const MethodSym *m) {
     emit_method_name(g, m);
     emit_params(g, m);
     sb_append(g->out, " ");
-    if (m->decl) {
+    if (emit_throwable_body(g, m)) {
+        /* done */
+    } else if (m->decl) {
         emit_body(g, m->decl->body, 0);
     } else {
         emit_synthetic_body(g, m);
@@ -1918,7 +2101,7 @@ static void emit_method_def(Gen *g, const MethodSym *m) {
     sb_append(g->out, "\n}\n\n");
 }
 
-static void emit_main(Gen *g, const Program *prog) {
+static void emit_main(Gen *g, const Program *prog, bool logs) {
     const MethodSym *m = prog->entry_main;
     bool returns_int = m->ret.kind == TY_INT;
     if (m->param_count) {
@@ -1928,6 +2111,9 @@ static void emit_main(Gen *g, const Program *prog) {
                           "        auto coil_args = ::coil::rt::program_args(argc, argv);\n");
     } else {
         sb_append(g->out, "int main() {\n    return ::coil::rt::run_main([]() -> int {\n");
+    }
+    if (logs) {
+        sb_printf(g->out, "        ::coil::boot::logs::install(%s);\n", prog->uses_boot ? "true" : "false");
     }
     StrBuf call = {0};
     Gen cg = {&call, NULL, false, NULL, NULL};
@@ -1956,10 +2142,16 @@ static void emit_main(Gen *g, const Program *prog) {
 void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     Gen g = {out, NULL, prog->uses_web, NULL, NULL};
     foreach_count = 0;
+    multi_super = prog->multi_super;
     temp_count = 0;
     bound_len = 0;
     sb_append(out, "// Generated by coil " COIL_VERSION ". Do not edit.\n"
-                   "#include <coil/runtime.hpp>\n\n");
+                   "#include <coil/runtime.hpp>\n");
+    /* Applications can also get their [logs] settings when they start. */
+    bool logs = prog->uses_boot;
+    for (size_t i = 0; i < app->prop_count; i++) logs = logs || strncmp(app->props[i].key, "logs.", 5) == 0;
+    if (logs) sb_append(out, "#include <coil/boot/logs.hpp>\n");
+    sb_append(out, "\n");
 
     for (size_t i = 0; i < prog->class_count; i++) {
         open_namespace(&g, prog->classes[i]->package);
@@ -1995,6 +2187,8 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     /* A class holding another by value needs that one defined first. */
     for (size_t i = 0; i < prog->class_count; i++) emit_class_def(&g, prog->def_order[i]);
 
+    if (prog->throwable) emit_throwable_support(&g, prog);
+
     in_function = false;
     for (size_t i = 0; i < prog->static_field_count; i++) emit_static_field_def(&g, prog->static_fields[i]);
     in_function = true;
@@ -2020,6 +2214,6 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
             sb_append(out, "}\n\n");
         }
     }
-    if (prog->uses_boot) emit_app_info(&g, app);
-    emit_main(&g, prog);
+    if (logs) emit_app_info(&g, app);
+    emit_main(&g, prog, logs);
 }

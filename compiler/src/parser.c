@@ -35,6 +35,7 @@ typedef Vec(ClassDecl) ClassVec;
 typedef Vec(Import) ImportVec;
 typedef Vec(TypeParam) TypeParamVec;
 typedef Vec(LambdaParam) LambdaParamVec;
+typedef Vec(CatchClause) CatchVec;
 
 /* Moves a heap Vec into the arena. */
 #define FINISH_LIST(p, vec, items_out, count_out)                                          \
@@ -174,7 +175,8 @@ static bool is_modifier(TokenKind k) {
 static bool starts_construct(TokenKind k, SyncLevel level) {
     switch (level) {
     case SYNC_STMT:
-        return k == TOK_KW_IF || k == TOK_KW_WHILE || k == TOK_KW_FOR || k == TOK_KW_RETURN;
+        return k == TOK_KW_IF || k == TOK_KW_WHILE || k == TOK_KW_FOR || k == TOK_KW_RETURN || k == TOK_KW_TRY ||
+               k == TOK_KW_THROW || k == TOK_KW_BREAK || k == TOK_KW_CONTINUE;
     case SYNC_MEMBER:
         return k == TOK_AT || is_modifier(k) || k == TOK_KW_VOID || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE;
     case SYNC_TOP:
@@ -526,6 +528,13 @@ static Expr *parse_postfix(Parser *p) {
                 }
                 next = new_expr(p, EXPR_CLASS_LIT);
                 next->as.class_lit.type = e;
+            } else if (at(p, TOK_KW_SUPER)) {
+                /* Name.super(...), Name.super.m(): one of several superclasses. */
+                const Token *t = advance(p);
+                if (!is_type_path(e)) error_at(p, t->offset, t->length, "'.super' must follow a class name");
+                next = new_expr(p, EXPR_SUPER);
+                next->as.super_.qual = e;
+                if (!at(p, TOK_DOT) && !at(p, TOK_LPAREN)) error_expected(p, "'.' or '(' after 'super'");
             } else if (at(p, TOK_IDENT)) {
                 const Token *name = advance(p);
                 next = new_expr(p, EXPR_MEMBER);
@@ -724,6 +733,50 @@ static Stmt *parse_expr_stmt(Parser *p) {
     return s;
 }
 
+/* Coil has no `finally` (an ordinary identifier): say so where one starts. */
+static bool at_finally(const Parser *p) {
+    return at(p, TOK_IDENT) && sv_eq_cstr(tok_text(p, peek(p)), "finally") && kind_at(p, 1) == TOK_LBRACE;
+}
+
+/* try { } catch (A | B e) { } ...: at 'try'. */
+static Stmt *parse_try(Parser *p) {
+    advance(p);
+    Stmt *s = new_stmt(p, STMT_TRY);
+    s->as.try_.body = parse_block(p, "after 'try'");
+    CatchVec list = {0};
+    while (at(p, TOK_KW_CATCH)) {
+        size_t start = p->pos;
+        CatchClause c = {0};
+        advance(p);
+        expect(p, TOK_LPAREN, "after 'catch'");
+        c.is_final = match(p, TOK_KW_FINAL);
+        TypeVec types = {0};
+        do {
+            vec_push(&types, parse_type(p));
+        } while (match(p, TOK_PIPE));
+        FINISH_LIST(p, types, c.types, c.type_count);
+        if (at(p, TOK_IDENT)) {
+            const Token *name = advance(p);
+            c.name = tok_text(p, name);
+            c.name_span = tok_span(name);
+        } else {
+            error_expected(p, "exception variable name");
+        }
+        expect(p, TOK_RPAREN, "after 'catch' parameter");
+        c.body = parse_block(p, "to begin 'catch' body");
+        c.span = span_from(p, start);
+        vec_push(&list, c);
+    }
+    if (at_finally(p)) {
+        const Token *t = advance(p);
+        error_at(p, t->offset, t->length, "Coil has no 'finally'; put the code after the try statement");
+    } else if (!list.len) {
+        error_expected(p, "'catch' after 'try' block");
+    }
+    FINISH_LIST(p, list, s->as.try_.catches, s->as.try_.catch_count);
+    return s;
+}
+
 static Stmt *parse_stmt(Parser *p) {
     size_t start = p->pos;
     if (!enter(p)) {
@@ -781,6 +834,32 @@ static Stmt *parse_stmt(Parser *p) {
         s = new_stmt(p, STMT_RETURN);
         if (!at(p, TOK_SEMI)) s->as.ret = parse_expr(p);
         expect(p, TOK_SEMI, "after return statement");
+        break;
+    case TOK_KW_BREAK:
+    case TOK_KW_CONTINUE: {
+        bool brk = advance(p)->kind == TOK_KW_BREAK;
+        s = new_stmt(p, brk ? STMT_BREAK : STMT_CONTINUE);
+        if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_SEMI) {
+            error_at(p, peek(p)->offset, peek(p)->length, "labels are not supported; '%s' acts on the innermost loop",
+                     brk ? "break" : "continue");
+        }
+        expect(p, TOK_SEMI, brk ? "after 'break'" : "after 'continue'");
+        break;
+    }
+    case TOK_KW_THROW:
+        advance(p);
+        s = new_stmt(p, STMT_THROW);
+        if (at(p, TOK_SEMI)) {
+            error_at(p, peek(p)->offset, peek(p)->length, "'throw' needs a value; rethrow a caught one by name");
+        }
+        s->as.thrown = parse_expr(p);
+        expect(p, TOK_SEMI, "after throw statement");
+        break;
+    case TOK_KW_TRY: s = parse_try(p); break;
+    case TOK_KW_CATCH:
+        error_at(p, peek(p)->offset, peek(p)->length, "'catch' without a matching 'try'");
+        advance(p);
+        s = new_stmt(p, STMT_BLOCK);
         break;
     case TOK_KW_ELSE:
         error_at(p, peek(p)->offset, peek(p)->length, "'else' without a matching 'if'");
@@ -896,6 +975,14 @@ static Param parse_param(Parser *p) {
     return prm;
 }
 
+static void parse_type_list(Parser *p, TypeRef ***out, size_t *count) {
+    TypeVec list = {0};
+    do {
+        vec_push(&list, parse_type(p));
+    } while (match(p, TOK_COMMA));
+    FINISH_LIST(p, list, *out, *count);
+}
+
 /* Returns false if no member could be built. */
 static bool parse_member(Parser *p, Member *m, StrView class_name) {
     size_t start = p->pos;
@@ -948,6 +1035,7 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
                          "only the last parameter can be varargs ('...')");
             }
         }
+        if (match(p, TOK_KW_THROWS)) parse_type_list(p, &m->throws, &m->throws_count);
         if (!is_ctor && match(p, TOK_SEMI)) {
             m->body = NULL; /* abstract: sema checks where that is allowed */
         } else if (!is_ctor && peek(p)->kind != TOK_LBRACE) {
@@ -977,14 +1065,6 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
     return true;
 }
 
-static void parse_type_list(Parser *p, TypeRef ***out, size_t *count) {
-    TypeVec list = {0};
-    do {
-        vec_push(&list, parse_type(p));
-    } while (match(p, TOK_COMMA));
-    FINISH_LIST(p, list, *out, *count);
-}
-
 /* After the annotations/modifiers prefix, at 'class' or 'interface'. */
 static void parse_class(Parser *p, ClassDecl *c, size_t start) {
     bool iface = advance(p)->kind == TOK_KW_INTERFACE;
@@ -1001,11 +1081,7 @@ static void parse_class(Parser *p, ClassDecl *c, size_t start) {
         if (iface) {
             parse_type_list(p, &c->implements, &c->implement_count); /* interface I extends A, B */
         } else {
-            c->extends = parse_type(p);
-            if (at(p, TOK_COMMA)) {
-                error_at(p, peek(p)->offset, peek(p)->length,
-                         "a class can extend only one class; use 'implements' for interfaces");
-            }
+            parse_type_list(p, &c->extends, &c->extend_count); /* several: sema allows exception classes */
         }
     }
     if (at(p, TOK_KW_IMPLEMENTS)) {

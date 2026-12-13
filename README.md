@@ -54,7 +54,7 @@ The compiler is written in C17. `make` builds it without Clang, in seconds; that
 
 ```sh
 wsl make              # release build -> bin/coil
-wsl make LLVM=1       # the same with Clang, LLD and the target libraries: see docs/toolchain.md
+wsl make LLVM=1       # the same with Clang, LLD and the target libraries: see docs/internals.md
 wsl make DEBUG=1      # debug build with ASan/UBSan
 wsl make test         # lexer/parser/sema goldens, codegen golden, run tests (needs g++)
 wsl -u root bash tests/data/setup-servers.sh   # once: local PostgreSQL/MySQL for the coil.data tests
@@ -65,13 +65,15 @@ wsl ./bin/coil lex examples/00_hello/src/hello/Hello.cl
 wsl ./bin/coil parse examples/00_hello/src/hello/Hello.cl
 ```
 
-Roadmap: see `docs/phase-0.md` (lexer), `docs/phase-1.md` (parser), `docs/phase-2.md` (sema, C++ codegen, runtime), `docs/phase-3.md` (objects, generics, `coil.util`) `docs/phase-4.md` (`coil.boot`: applications, lifecycle, configuration), `docs/phase-5.md` (components, DI, `coil.web`), `docs/phase-6.md` (interfaces, inheritance, `Object`, generics, lambdas) and `docs/phase-7.md` (`coil.data`: database drivers, JDBC, repositories). `examples/` is a ladder of apps (`00_hello` → `example_coil_app`),
-and each phase targets the next rung.
-
-The bundled toolchain is described in `docs/toolchain.md`.
+The examples go from `examples/00_hello` to `examples/example_coil_app`. The compiler, the bundled
+toolchain and the tests are described in [docs/internals.md](docs/internals.md).
 
 ## Documentation
-There is no user guide yet. The documents in `docs/` describe each phase: its features, behaviour and what is still missing.
+Start at [docs/Docs.md](docs/Docs.md). It links to:
+
+- [Getting started](docs/getting-started.md): a first program and a small REST service
+- [Coming from Java and Spring](docs/coming-from-spring.md): what differs and what is missing
+- Reference: [language](docs/language.md), [standard library](docs/standard-library.md), [applications](docs/applications.md), [web](docs/web.md), [projects and the `coil` command](docs/cli.md)
 
 ## License
 

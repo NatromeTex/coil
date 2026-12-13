@@ -1,5 +1,4 @@
-class A extends B, C {
+class A extends B, {
     void f() {}
 }
 class B {}
-class C {}

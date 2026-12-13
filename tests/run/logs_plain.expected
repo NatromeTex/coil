@@ -1,0 +1,7 @@
+ INFO t.Main : console and file
+ERROR t.Main : again
+--- stderr
+--- exit 0
+--- file build/logs-test/plain/app.log
+ INFO t.Main : console and file
+ERROR t.Main : again

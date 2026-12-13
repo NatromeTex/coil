@@ -1,0 +1,185 @@
+# Compiler internals
+
+For people working on Coil itself. To use Coil, start at [Docs.md](Docs.md).
+
+- [How a build works](#how-a-build-works)
+- [Generated code](#generated-code)
+- [Working on the compiler](#working-on-the-compiler)
+- [The bundled toolchain](#the-bundled-toolchain)
+- [Database drivers](#database-drivers)
+- [Design rules](#design-rules)
+
+## How a build works
+
+```
+src/**/*.cl ─── lexer.c ── parser.c ── sema.c ──┐
+application.toml ── config.c ───────────────────┴─ codegen.c ── build/gen/<name>.cpp ──┐
+runtime/include/coil/*.hpp ────────────────────────────────────────────────────────────┴─ C++ compiler ── build/<name>
+```
+
+| Path | Contents |
+| --- | --- |
+| `compiler/src/` | The compiler, in C17. Only `toolchain.cpp`, which links Clang and LLD, is C++ |
+| `runtime/include/coil/` | The runtime and standard library, as C++17 headers |
+| `runtime/vendor/sqlite3/` | SQLite's source |
+| `vendor/` | Scripts and pinned commits for the bundled toolchain |
+| `tests/` | The test suite |
+| `examples/` | Small programs, which the tests also use |
+
+- **`sema.c`** does all checking: names, types, overloads, components, routes. It also
+  declares the library's classes, as lists of signatures such as `"T set(Int, T)"`.
+- **`codegen.c`** assumes a valid program and writes one C++ file. If the C++ compiler reports
+  an error in it, that is a bug in `coil`.
+- **The runtime** implements the library classes that `sema.c` declares.
+
+To add a library method, add its signature to the table in `sema.c`, implement it in the
+runtime header, and cover it in `tests/run/`.
+
+## Generated code
+
+Look at it with `coil build --emit-cpp`. The main ideas:
+
+- Your classes live in `::coil_user::<package>`, and every name is fully qualified, so they
+  can't clash with `std` or the runtime. Generated helpers start with `coil_`.
+- Every variable is a `::coil::Nullable<T>`. Reading one as a value calls
+  `.get("<source text>")`, which raises `NullPointerException` with that text.
+- A variable whose type can hold a subclass keeps its object on the heap and clones it when
+  copied. Other objects are stored inline.
+- Overloads get distinct names (`show_ovl1`), so that C++ never picks a different one.
+- Generic classes and methods become templates. Calls state their type arguments.
+- `Int` arithmetic goes through functions such as `coil::rt::iadd`, which wrap on overflow.
+- Runtime errors are C++ exceptions of type `coil::Panic`, with the text `Type: message`. What
+  Coil code throws is a `coil::rt::Thrown`, a `Panic` that holds the object or builtin value. A
+  `try` becomes a `catch (...)` that tests each clause in turn. `coil::rt::Caught` turns a
+  runtime error into an object of its exception class.
+- The exception classes are Coil source, in `prelude.c`, and are compiled like your own. Only
+  those a program names are generated, with their superclasses. An exception class that the
+  runtime throws must be in the table there.
+- Exception classes use virtual inheritance, so one with several superclasses has a single
+  `Throwable`.
+
+## Working on the compiler
+
+Plain `make` takes seconds. It builds a `coil` without Clang, which calls `g++` (or `$CXX`).
+
+```sh
+make              # bin/coil, using g++
+make LLVM=1       # with Clang and LLD built in, as setup.sh does
+make DEBUG=1      # with ASan and UBSan
+make test         # build and run the tests
+```
+
+On Windows, run these in WSL, or natively in Git Bash after loading the tools that `setup.bat`
+downloaded:
+
+```sh
+. vendor/common.sh
+make LLVM=1
+COIL=bin/coil.exe bash tests/run.sh
+```
+
+### Tests
+
+`tests/run.sh` compares output with files in the repository.
+
+| Directory | Checks |
+| --- | --- |
+| `tests/lexer`, `tests/parser` | Tokens, syntax trees and syntax errors |
+| `tests/sema/errors/<case>/` | Small projects that must fail with the errors in `<case>.err` |
+| `tests/codegen` | Generated C++ |
+| `tests/run/<case>/` | Programs, with their output and exit code in `<case>.expected` |
+| `tests/examples` | The output of programs in `examples/` |
+| `tests/data` | The database drivers |
+
+Next to `<case>.expected`, a run test can have `.args` (arguments), `.env` (environment
+variables), `.http` (requests to send) and `.signal` (a signal to send).
+
+```sh
+ONLY=web bash tests/run.sh      # only run tests with "web" in their name
+UPDATE=1 bash tests/run.sh      # accept the new output: review the diff
+```
+
+Generated code must compile without warnings in both g++ and Clang, so check changes to
+`codegen.c` and the runtime with `make test`, `make test LLVM=1` and
+`COIL_LIBC=musl make test LLVM=1`. Shutdown isn't tested on Windows, which has no `SIGTERM`.
+
+The driver tests always run on SQLite. They use PostgreSQL and MySQL if those listen on
+`127.0.0.1`, and print `SKIP` otherwise. `sudo bash tests/data/setup-servers.sh` sets both up
+on Ubuntu. `COIL_TEST_PG_URL` and `COIL_TEST_MYSQL_URL` select other servers.
+
+## The bundled toolchain
+
+`make LLVM=1` links Clang and LLD into `coil`, so that users need no C++ compiler. An
+installation is `bin/coil`, `lib/` (headers and libraries for programs) and `runtime/`. It can
+be moved as long as the three stay together.
+
+### Building it
+
+`setup.sh` runs these steps, and each does nothing if its inputs haven't changed. `setup.bat`
+runs `setup.sh` with Git for Windows' Bash.
+
+| Step | Does |
+| --- | --- |
+| `vendor/windows-tools.sh` | Windows only: downloads llvm-mingw, ninja and, if missing, cmake |
+| `vendor/fetch.sh` | Fetches LLVM and musl at the commits in `vendor/*.pin`. `vendor/llvm.sparse` lists the parts of LLVM to check out |
+| `vendor/build-llvm.sh` | Builds LLVM, Clang and LLD |
+| `vendor/build-targets.sh` | Puts together `lib/` |
+| `make LLVM=1` | Builds `bin/coil` and copies `lib/` |
+
+Everything is built in `~/.cache/coil/llvm`, or `COIL_LLVM_DIR`. Local changes to LLVM or musl
+go in `vendor/patches/<name>/*.patch`. Some of Clang's files need over 1.1 GB of memory to
+compile, so the script limits parallel jobs by the memory available.
+
+### How `coil` runs Clang
+
+`coil` starts itself again to compile and link, so that a crash in Clang can't take it down:
+
+```
+coil build ── coil c++ <args> ─┬─ coil clang -cc1 <args>    compile
+                               └─ coil <linker args>        link
+```
+
+`coil c++` and `coil cc` are Clang with the options for `lib/`, and `coil clang` is Clang
+without them. You can use all three directly. Clang passes the linker only its arguments, so
+the environment variable `COIL_AS_LINKER` tells that process what it is.
+
+### C libraries
+
+- **Linux** programs use glibc if its headers are installed and it isn't older than the one
+  `lib/` was built with. Otherwise they use the bundled musl and are fully static.
+- **Windows** programs use UCRT, which is part of Windows 10 and 11.
+- musl's allocator is slow. In one test that returned 200 objects per request, the musl
+  program handled 435 requests a second and the glibc one 1,017.
+- musl gives threads a 128 KB stack by default, so Coil asks for 8 MB.
+
+### Why it is built this way
+
+- **Coil generates C++ rather than LLVM IR** because the runtime is made of C++ templates.
+- **glibc isn't bundled.** It is LGPL, and linking it statically would put conditions on
+  everyone who distributes a Coil program.
+- **macOS programs can only be built on a Mac**, because Apple's SDK can't be redistributed.
+- **LLVM and musl are pinned in files, not git submodules.** This repository uses SHA-256
+  object ids, and git can't record a submodule from a SHA-1 repository in one.
+
+## Database drivers
+
+`runtime/include/coil/data/` holds drivers for SQLite, PostgreSQL and MySQL behind one C++
+interface. The compiler doesn't expose them yet, so only `tests/data/` uses them.
+
+- `DriverManager::getConnection(url, user, password)` takes JDBC URLs such as
+  `jdbc:postgresql://localhost/shop` or `jdbc:sqlite::memory:`. Parameters are `?` on every
+  database.
+- The PostgreSQL and MySQL drivers speak the wire protocols themselves, so programs need no
+  client library. They don't support TLS.
+- SQLite is compiled from source, and also serves as the in-memory database.
+- Messages and SQLStates follow the JDBC driver of each database.
+
+The plan is to build on them in this order: a configured `DataSource`, `JdbcTemplate` and
+`@Transactional`, then entities and repositories, then JSON columns.
+
+## Design rules
+
+1. A decision recorded in these docs wins, such as value objects or `run` not blocking.
+2. Otherwise do what Java does for the language, and Spring Boot for the framework, including
+   the wording of messages.
+3. Report mistakes at compile time where Spring would report them at startup.

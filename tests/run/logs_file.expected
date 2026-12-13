@@ -1,0 +1,14 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ WARN t.Main : to both
+--- stderr
+--- exit 0
+--- file build/logs-test/logs_file-<date>.log
+ INFO t.Main : before run
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Main : to the file
+--- file build/logs-test/second.log
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ WARN t.Main : to both

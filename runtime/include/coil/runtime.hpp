@@ -39,6 +39,8 @@ class Panic : public std::exception {
 public:
     explicit Panic(String message) : message_(std::move(message)) {}
     const char *what() const noexcept override { return message_.c_str(); }
+    // what(), with the causes of a Coil exception object.
+    virtual String trace() const { return message_; }
 
 private:
     String message_;
@@ -99,6 +101,7 @@ public:
     virtual String coil_str() = 0;                 // toString()
     virtual Int coil_hash() = 0;                   // hashCode()
     virtual bool coil_equals(const ObjView &o) = 0; // equals(Object)
+    virtual String coil_trace() { return coil_str(); } // exceptions: with their causes
 };
 
 template <class T>
@@ -577,6 +580,13 @@ inline int log_threshold(const char *name) {
     return level;
 }
 
+// Where Logger's lines go: set by <coil/boot/logs.hpp>, else standard output.
+using LogWriter = void (*)(const String &line, std::time_t now);
+inline std::atomic<LogWriter> &log_writer() {
+    static std::atomic<LogWriter> writer{nullptr};
+    return writer;
+}
+
 } // namespace rt
 
 // ---- Logger (@Logger) -----------------------------------------------------
@@ -632,6 +642,10 @@ private:
         line += " : ";
         line += msg;
         line += '\n';
+        if (rt::LogWriter writer = rt::log_writer()) {
+            writer(line, secs);
+            return;
+        }
         // One write per line keeps lines whole when threads log concurrently.
         std::fwrite(line.data(), 1, line.size(), stdout);
         std::fflush(stdout);
@@ -671,6 +685,8 @@ int run_main(F &&body) {
     int code = 1;
     try {
         code = body();
+    } catch (const Panic &e) {
+        report_uncaught(e.trace().c_str());
     } catch (const std::exception &e) {
         report_uncaught(e.what());
     } catch (...) {
@@ -694,6 +710,7 @@ int run_main(F &&body) {
 #include <coil/util/function.hpp>
 #include <coil/util/collections.hpp>
 #include <coil/lang/any.hpp>
+#include <coil/lang/throwable.hpp>
 #include <coil/lang/builtins.hpp>
 #include <coil/util/helpers.hpp>
 #include <coil/util/time.hpp>

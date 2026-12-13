@@ -1,0 +1,41 @@
+ INFO x.Main : static -1
+ INFO x.Main : loaded ok
+ INFO x.Main : x.ConfigException: bad config 'missing' | key missing | cause FileNotFoundException: no file | is FNF true
+ INFO x.Main : x.ConfigException: bad config 'io' | key io | cause IOException | is FNF false
+ INFO x.Main : IllegalArgumentException: empty key
+ INFO x.Main : kind 0: Int 8
+ INFO x.Main : kind 1: String 4
+ INFO x.Main : kind 2: value 2.5
+ INFO x.Main : kind 3: value c
+ INFO x.Main : kind 4: object true
+ INFO x.Main : kind 5: busy wait 3
+ INFO x.Main : kind 6: index: StringIndexOutOfBoundsException: s
+ INFO x.Main : kind 7: throwable: AssertionError: impossible
+ INFO x.Main : kind 8: nothing
+ INFO x.Main : always 2
+ INFO x.Main : UnsupportedOperationException / null
+ INFO x.Main : relay FileNotFoundException: no file
+ INFO x.Main : not found: no file
+ INFO x.Main : 404 domain+http user 5 [404] x.UserNotFound: user 5 not found 2
+ INFO x.Main : domain shop/1 / user 5 not found
+ INFO x.Main : domain+http user 5
+ INFO x.Main : domain shop/1 kitchen of shop [418] x.Teapot: HTTP 418
+ INFO x.Main : x.Silent: overridden
+ INFO x.Main : 0: 'm.get("b")' is null (runtime: true)
+ INFO x.Main : 1: IndexOutOfBoundsException: Index 5 out of bounds for length 2
+ INFO x.Main : 2: / by zero (runtime: true)
+ INFO x.Main : 3: ClassCastException: class String cannot be cast to class Int
+ INFO x.Main : 4: Cannot throw "none" because it is null (runtime: true)
+ INFO x.Main : 5: ConcurrentModificationException
+ INFO x.Main : 6: NumberFormatException: For input string: "zz"
+ INFO x.Main : inner page not found
+ INFO x.Main : outer IllegalStateException: wrapped <- [404] x.NotFound: page not found
+ INFO x.Main : n is 1
+ INFO x.Main : IOException: n = 2
+ INFO x.Main : quiet 2
+ INFO x.Main : anything: 42
+ INFO x.Main : still an Int: 42
+--- stderr
+x.ConfigException: bad config 'k'
+Caused by: [404] x.NotFound: file not found
+--- exit 0

@@ -194,9 +194,7 @@ static void lex_stray(Lexer *lx, size_t start) {
     size_t n = utf8_len(lx);
     unsigned char c = (unsigned char)lx->s[start];
     lx->pos += n;
-    if (c == '&' || c == '|') {
-        LEX_ERROR(lx, start, 1, "unexpected character '%c' (did you mean '%c%c'?)", c, c, c);
-    } else if (c >= 0x21 && c <= 0x7E) {
+    if (c >= 0x21 && c <= 0x7E) {
         LEX_ERROR(lx, start, 1, "unexpected character '%c'", c);
     } else if (n > 1) {
         LEX_ERROR(lx, start, n, "unexpected non-ASCII character '%.*s'", (int)n, lx->s + start);
@@ -270,10 +268,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         case '=': kind = next == '=' ? TOK_EQ : TOK_ASSIGN; break;
         case '!': kind = next == '=' ? TOK_NE : TOK_BANG; break;
         case '&': kind = next == '&' ? TOK_AND_AND : TOK_AMP; break;
-        case '|':
-            if (next != '|') { lex_stray(&lx, start); continue; }
-            kind = TOK_OR_OR;
-            break;
+        case '|': kind = next == '|' ? TOK_OR_OR : TOK_PIPE; break;
         default:
             lex_stray(&lx, start);
             continue;

@@ -58,7 +58,8 @@ struct AppInfo {
     std::vector<Property> props;
 };
 
-// Defined by the generated code of a program with an @Application class.
+// Defined by the generated code of a program with an @Application class or a
+// [logs] section.
 const AppInfo &app_info();
 
 class Context;
@@ -395,6 +396,13 @@ inline void apply_logging(const State &s) {
     rt::set_log_levels(std::move(levels));
 }
 
+// Applies the [logs] settings; set by <coil/boot/logs.hpp>.
+using ApplyLogs = void (*)(const State &);
+inline ApplyLogs &apply_logs() {
+    static ApplyLogs hook = nullptr;
+    return hook;
+}
+
 inline Boolean flag(const State &s, const String &key, Boolean def) {
     Nullable<String> v = s.property(key);
     if (v.is_null()) return def;
@@ -718,6 +726,7 @@ inline ApplicationContext start(const std::vector<String> &argv) {
         s->args = parse_args(argv);
         s->id = s->property_or("coil.application.name", "application");
         apply_logging(*s);
+        if (apply_logs()) apply_logs()(*s);
         print_banner(*s, log);
         bool startup_info = flag(*s, "coil.main.log-startup-info", true);
         if (startup_info) {

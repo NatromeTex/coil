@@ -1,0 +1,145 @@
+tests/sema/errors/exceptions/src/a/Main.cl:26:26: error: repeated superclass 'a.Bad'
+   26 | class Twice extends Bad, Bad {}
+      |                          ^~~
+tests/sema/errors/exceptions/src/a/Main.cl:24:31: error: only exception classes can extend several classes; use 'implements' for interfaces
+   24 | class TwoPlain extends Plain, Other {}
+      |                               ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:25:26: error: only exception classes can extend several classes; use 'implements' for interfaces
+   25 | class Mixed extends Bad, Plain {}
+      |                          ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:27:7: error: exception class 'a.Generic' cannot be generic
+   27 | class Generic<T> extends Exception {}
+      |       ^~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:63:32: error: 'throws' needs an exception class (a subclass of Throwable), not 'Int'
+   63 |     static void wrong() throws Int, Plain, String {}
+      |                                ^~~
+tests/sema/errors/exceptions/src/a/Main.cl:63:37: error: 'throws' needs an exception class (a subclass of Throwable), not 'a.Plain'
+   63 |     static void wrong() throws Int, Plain, String {}
+      |                                     ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:63:44: error: 'throws' needs an exception class (a subclass of Throwable), not 'String'
+   63 |     static void wrong() throws Int, Plain, String {}
+      |                                            ^~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:22:7: error: 'a.Both' inherits 'level()' from both 'a.Oops' and 'a.Bad'; override it
+   22 | class Both extends Oops, Bad {}
+      |       ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:22:7: error: 'a.Both' inherits a field 'code' from both 'a.Oops' and 'a.Bad'
+   22 | class Both extends Oops, Bad {}
+      |       ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:44:19: error: 'read()' cannot throw 'a.Oops': the method it overrides in 'a.Reader' does not declare it
+   44 |     public String read() throws FileNotFoundException, Oops { return ""; }
+      |                   ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:45:16: error: 'size()' cannot throw 'a.Oops': the method it overrides in 'a.Reader' does not declare it
+   45 |     public Int size() throws Oops { return 1; }
+      |                ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:46:19: error: 'toString()' cannot throw 'a.Oops': the method it overrides in 'Object' does not declare it
+   46 |     public String toString() throws Oops { return ""; }
+      |                   ^~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:22:7: error: 'a.Oops' has no no-argument constructor; declare a constructor that must call super(...) first
+   22 | class Both extends Oops, Bad {}
+      |       ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:32:9: error: the constructor of 'a.Bad' was already called
+   32 |         Bad.super();
+      |         ^~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:33:9: error: call to 'super(...)' must be the first statement in a constructor
+   33 |         Plain.super();
+      |         ^~~~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:33:9: error: 'a.Plain' is not a direct superclass of 'a.WrongSuper'
+   33 |         Plain.super();
+      |         ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:35:22: error: 'a.Plain' is not a direct superclass of 'a.WrongSuper'
+   35 |     Int f() { return Plain.super.hashCode(); }
+      |                      ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:50:21: error: unhandled exception 'IOException', thrown by 'load()'; a field initializer cannot throw it; assign the field in a constructor or method
+   50 |     private Int n = load();
+      |                     ^~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:55:7: error: unhandled exception 'IOException', thrown by 'Risky()'; declare a constructor with 'throws', which calls super() first
+   55 | class Child extends Risky {}
+      |       ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:58:12: error: unhandled exception 'IOException', thrown by 'Risky()'; declare it with 'throws' on this constructor, which calls super() first
+   58 |     public Child2() {}
+      |            ^~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:66:9: error: unhandled exception 'IOException', thrown by 'io()'; catch it, or declare it with 'throws' on the method
+   66 |         io();
+      |         ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:67:9: error: unhandled exception 'a.Oops'; catch it, or declare it with 'throws' on the method
+   67 |         throw new Oops("a");
+      |         ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:76:13: error: unhandled exception 'a.Oops'; catch it, or declare it with 'throws' on the method
+   76 |             throw e;
+      |             ^~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:72:13: error: unhandled exception 'IOException', thrown by 'io()'; catch it, or declare it with 'throws' on the method
+   72 |             io();
+      |             ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:73:13: error: unhandled exception 'IOException', thrown by 'Risky()'; catch it, or declare it with 'throws' on the method
+   73 |             new Risky();
+      |             ^~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:84:18: error: 'IOException' is already caught by the clause for 'Exception'
+   84 |         } catch (IOException e) {
+      |                  ^~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:85:24: error: 'IllegalStateException' is already caught by the clause for 'Exception'
+   85 |         } catch (Int | IllegalStateException | RuntimeException e) {
+      |                        ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:85:48: error: alternatives 'IllegalStateException' and 'RuntimeException' of a catch clause overlap
+   85 |         } catch (Int | IllegalStateException | RuntimeException e) {
+      |                                                ^~~~~~~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:85:48: error: 'RuntimeException' is already caught by the clause for 'Exception'
+   85 |         } catch (Int | IllegalStateException | RuntimeException e) {
+      |                                                ^~~~~~~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:86:18: error: cannot catch 'a.Plain'; catch an exception class (Throwable or a subclass), a builtin type, or Object for everything
+   86 |         } catch (Plain e) {
+      |                  ^~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:87:18: error: cannot catch 'List<Int>'; catch an exception class (Throwable or a subclass), a builtin type, or Object for everything
+   87 |         } catch (List<Int> e) {
+      |                  ^~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:88:18: error: cannot find type 'Missing'
+   88 |         } catch (Missing e) {
+      |                  ^~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:92:18: error: exception 'a.Oops' is never thrown in the try block
+   92 |         } catch (Oops | IOException e) {
+      |                  ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:93:13: error: cannot assign to final variable 'e'
+   93 |             e = null;
+      |             ^
+tests/sema/errors/exceptions/src/a/Main.cl:97:18: error: exception 'a.Oops' is never thrown in the try block
+   97 |         } catch (Oops e) {
+      |                  ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:100:18: error: 'Throwable' is already caught by the clause for 'Object'
+  100 |         } catch (Throwable e) {
+      |                  ^~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:101:18: error: 'Int' is already caught by the clause for 'Object'
+  101 |         } catch (Int e) {
+      |                  ^~~
+tests/sema/errors/exceptions/src/a/Main.cl:106:15: error: cannot throw 'a.Plain'; throw an object of an exception class (a subclass of Throwable) or a value of a builtin type
+  106 |         throw new Plain();
+      |               ^~~~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:110:15: error: cannot throw 'Object'; throw an object of an exception class (a subclass of Throwable) or a value of a builtin type
+  110 |         throw o;
+      |               ^
+tests/sema/errors/exceptions/src/a/Main.cl:114:9: error: 'break' outside of a loop
+  114 |         break;
+      |         ^~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:117:17: error: 'continue' outside of a loop (a lambda cannot leave a loop around it)
+  117 |                 continue;
+      |                 ^~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:121:19: error: 'continue' outside of a loop
+  121 |         if (true) continue;
+      |                   ^~~~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:124:9: error: missing return statement in method 'missing'
+  124 |     Int missing(Int n) {
+      |         ^~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:130:9: error: missing return statement in method 'partial'
+  130 |     Int partial(Int n) {
+      |         ^~~~~~~
+tests/sema/errors/exceptions/src/a/Main.cl:138:28: error: unhandled exception 'IOException', thrown by 'io()'; 'run()' does not declare it, so the lambda must catch it
+  138 |         Runnable r = () -> io();
+      |                            ^~~~
+tests/sema/errors/exceptions/src/a/Main.cl:140:28: error: unhandled exception 'IOException', thrown by 'io()'; 'run()' does not declare it, so the method must catch it
+  140 |         Runnable m = Main::io;
+      |                            ^~
+tests/sema/errors/exceptions/src/a/Main.cl:147:35: error: variable 'e' is already defined in this method
+  147 |         } catch (RuntimeException e) {
+      |                                   ^
+tests/sema/errors/exceptions/src/a/Main.cl:149:9: error: cannot find symbol 'inner'
+  149 |         inner = 3;
+      |         ^~~~~
+coil: 48 errors

@@ -1,0 +1,31 @@
+tests/parser/errors/exceptions.cl:7:11: error: Coil has no 'finally'; put the code after the try statement
+    7 |         } finally {
+      |           ^~~~~~~
+tests/parser/errors/exceptions.cl:14:11: error: Coil has no 'finally'; put the code after the try statement
+   14 |         } finally {
+      |           ^~~~~~~
+tests/parser/errors/exceptions.cl:21:25: error: expected exception variable name, found ')'
+   21 |         catch (Exception) {}
+      |                         ^
+tests/parser/errors/exceptions.cl:23:9: error: 'catch' without a matching 'try'
+   23 |         catch (Exception e) {}
+      |         ^~~~~
+tests/parser/errors/exceptions.cl:24:14: error: 'throw' needs a value; rethrow a caught one by name
+   24 |         throw;
+      |              ^
+tests/parser/errors/exceptions.cl:25:15: error: labels are not supported; 'break' acts on the innermost loop
+   25 |         break outer;
+      |               ^~~~~
+tests/parser/errors/exceptions.cl:26:17: error: expected ';' after 'continue', found identifier 'g'
+   26 |         continue
+      |                 ^
+tests/parser/errors/exceptions.cl:29:21: error: expected type name, found '{'
+   29 |     void h() throws {}
+      |                     ^
+tests/parser/errors/exceptions.cl:30:20: error: expected '.' or '(' after 'super', found ';'
+   30 |     Int i = A.super;
+      |                    ^
+tests/parser/errors/exceptions.cl:33:17: error: expected type name, found '{'
+   33 | class B extends {}
+      |                 ^
+coil: 10 errors

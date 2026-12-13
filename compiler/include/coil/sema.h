@@ -111,6 +111,8 @@ struct MethodSym {
     unsigned tparam_count;
     Type **tbounds;         /* per type parameter: its bounds */
     unsigned *tbound_counts;
+    Type *throws;           /* declared exceptions: `throws A, B` */
+    size_t throws_count;
     bool is_abstract;       /* no body: abstract class or interface method */
     bool is_virtual;        /* C++ virtual: an instance method of a hierarchy class */
     bool is_default;        /* interface default method */
@@ -119,10 +121,12 @@ struct MethodSym {
     const Annotation *override_ann; /* @Override */
     MethodSym *target;      /* MK_BRIDGE: the method it forwards to */
     LambdaInfo *lambda;     /* MK_LAMBDA */
-    /* Constructors: the super(...) call that starts the body, and its target
-     * (or the implicit superclass constructor). */
-    const Expr *super_call;
-    MethodSym *super_ctor;
+    /* Constructors, per superclass: its super(...) call, if any, and that
+     * call's target (or the implicit superclass constructor). `lead` counts
+     * the this(...) / super(...) statements that start the body. */
+    const Expr **super_calls;
+    MethodSym **super_ctors;
+    size_t lead;
     FieldSym *field;    /* MK_GETTER / MK_SETTER */
     /* Constructors: the this(...) call that starts the body, and its target. */
     const Expr *this_call;
@@ -156,6 +160,10 @@ struct ClassSym {
     Type **tbounds;        /* project classes: per type parameter, its bounds */
     unsigned *tbound_counts;
     const Type *superclass; /* project classes: supers[0] when it is the superclass */
+    size_t superclass_count; /* 0 or 1; exception classes may have more (supers[0..n)) */
+    bool is_throwable;     /* coil.lang.Throwable or a subclass */
+    bool prelude;          /* a coil.lang exception class (prelude.c) */
+    bool used;             /* prelude: the program names it, or a class below it */
     bool in_hierarchy;     /* has supertypes or subtypes: a C++ class derived from Poly */
     bool has_subclasses;
     bool is_poly;          /* variables of this type hold subclass objects (heap) */
@@ -213,6 +221,10 @@ typedef struct {
     FieldSym **static_fields; /* in initialization order */
     size_t static_field_count;
     bool uses_boot; /* has an @Application class */
+    bool multi_super; /* some exception class has several superclasses */
+    const ClassSym *throwable; /* coil.lang.Throwable, when the program uses exceptions */
+    ClassSym **exceptions;     /* all of coil.lang's; `classes` has only the used ones */
+    size_t exception_count;
     bool uses_web;  /* has a @RestController: classes get JSON writers */
 } Program;
 

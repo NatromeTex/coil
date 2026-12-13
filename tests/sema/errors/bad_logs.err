@@ -1,0 +1,22 @@
+tests/sema/errors/bad_logs/application.toml:2:11: error: 'logs.console' must be true or false
+    2 | console = "maybe"
+      |           ^~~~~~~
+tests/sema/errors/bad_logs/application.toml:3:8: error: 'logs.file' must be true or false; 'file-name' names the file
+    3 | file = "app.log"
+      |        ^~~~~~~~~
+tests/sema/errors/bad_logs/application.toml:4:13: error: 'logs.file-name' must be the name of a file
+    4 | file-name = 5
+      |             ^
+tests/sema/errors/bad_logs/application.toml:5:12: error: 'logs.rotation' must be "never", "hourly", "daily", "weekly" or "monthly"
+    5 | rotation = "yearly"
+      |            ^~~~~~~~
+tests/sema/errors/bad_logs/application.toml:6:13: error: 'logs.retention' must be a duration such as "12h", "30d" or "8w", or "forever"
+    6 | retention = "5 minutes"
+      |             ^~~~~~~~~~~
+tests/sema/errors/bad_logs/application.toml:7:1: warning: unknown key 'logs.levels' (ignored); log levels are set under [logging.level]
+    7 | levels = "INFO"
+      | ^~~~~~
+tests/sema/errors/bad_logs/application.toml:8:1: warning: unknown key 'logs.colour' (ignored)
+    8 | colour = true
+      | ^~~~~~
+coil: 5 errors

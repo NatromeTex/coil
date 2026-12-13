@@ -1,0 +1,7 @@
+tests/sema/errors/bad_logs_name/application.toml:2:1: warning: 'logs.file-name' has no effect without 'file = true'
+    2 | file-name = "app-%d{yyyy-MM}.log"
+      | ^~~~~~~~~
+tests/sema/errors/bad_logs_name/application.toml:2:13: error: daily rotation needs %d or %d{yyyy-MM-dd} in 'logs.file-name', so that each file gets its own name
+    2 | file-name = "app-%d{yyyy-MM}.log"
+      |             ^~~~~~~~~~~~~~~~~~~~~
+coil: 1 error

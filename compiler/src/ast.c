@@ -68,6 +68,11 @@ static void label(Dumper *d, const char *text, Span span, int depth) {
     end_line(d, span);
 }
 
+static void label_end(Dumper *d, const char *text, Span span) {
+    fputs(text, d->out);
+    end_line(d, span);
+}
+
 static void dump_exprs(Dumper *d, const ExprList *list, int depth) {
     for (size_t i = 0; i < list->count; i++) dump_expr(d, list->items[i], depth);
 }
@@ -157,6 +162,9 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         if (e->as.lambda.block) dump_stmt(d, e->as.lambda.block, depth + 1);
         break;
     case EXPR_METHOD_REF: dump_expr(d, e->as.mref.object, depth + 1); break;
+    case EXPR_SUPER:
+        if (e->as.super_.qual) dump_expr(d, e->as.super_.qual, depth + 1);
+        break;
     default: break;
     }
 }
@@ -227,6 +235,28 @@ static void dump_stmt(Dumper *d, const Stmt *s, int depth) {
         end_line(d, s->span);
         if (s->as.ret) dump_expr(d, s->as.ret, depth + 1);
         break;
+    case STMT_BREAK: label_end(d, "Break", s->span); break;
+    case STMT_CONTINUE: label_end(d, "Continue", s->span); break;
+    case STMT_THROW:
+        label_end(d, "Throw", s->span);
+        dump_expr(d, s->as.thrown, depth + 1);
+        break;
+    case STMT_TRY:
+        label_end(d, "Try", s->span);
+        dump_stmt(d, s->as.try_.body, depth + 1);
+        for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+            const CatchClause *c = &s->as.try_.catches[i];
+            indent(d, depth + 1);
+            fprintf(out, "Catch " SV_FMT " : ", SV_ARG(c->name));
+            for (size_t k = 0; k < c->type_count; k++) {
+                if (k) fputs(" | ", out);
+                print_type(d, c->types[k]);
+            }
+            if (c->is_final) fputs(" [final]", out);
+            end_line(d, c->span);
+            dump_stmt(d, c->body, depth + 2);
+        }
+        break;
     }
 }
 
@@ -271,6 +301,10 @@ static void dump_member(Dumper *d, const Member *m, int depth) {
     }
     dump_type_params(d, m->tparams, m->tparam_count);
     print_modifiers(d, m->modifiers);
+    for (size_t i = 0; i < m->throws_count; i++) {
+        fputs(i ? ", " : " throws ", d->out);
+        print_type(d, m->throws[i]);
+    }
     if (m->kind != MEMBER_FIELD && !m->body) fputs(" (no body)", d->out);
     end_line(d, m->span);
     dump_annotations(d, m->annotations, m->annotation_count, depth + 1);
@@ -311,9 +345,9 @@ void ast_dump(FILE *out, const CompilationUnit *unit) {
         indent(&d, 1);
         fprintf(out, "%s " SV_FMT, c->kind == CLASS_INTERFACE ? "Interface" : "Class", SV_ARG(c->name));
         dump_type_params(&d, c->tparams, c->tparam_count);
-        if (c->extends) {
-            fputs(" extends ", out);
-            print_type(&d, c->extends);
+        for (size_t k = 0; k < c->extend_count; k++) {
+            fputs(k ? ", " : " extends ", out);
+            print_type(&d, c->extends[k]);
         }
         for (size_t k = 0; k < c->implement_count; k++) {
             fputs(k ? ", " : c->kind == CLASS_INTERFACE ? " extends " : " implements ", out);

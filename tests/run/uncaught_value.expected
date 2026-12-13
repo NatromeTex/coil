@@ -1,0 +1,3 @@
+--- stderr
+Exception in main: String: plain text
+--- exit 1

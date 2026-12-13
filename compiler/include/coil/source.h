@@ -21,6 +21,9 @@ typedef struct {
 /* Loads `path`. Storage comes from `arena`. Returns 0 or an errno value. */
 int source_load(SourceFile *out, Arena *arena, const char *path);
 
+/* A copy of `text`, shown as `path` in messages. */
+void source_from_text(SourceFile *out, Arena *arena, const char *path, const char *text, size_t len);
+
 SrcLoc source_loc(const SourceFile *src, size_t offset);
 
 /* Text of a 1-based line, without its line terminator. */

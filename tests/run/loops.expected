@@ -1,0 +1,9 @@
+ INFO l.Main : for: 1357
+ INFO l.Main : foreach: 5
+ INFO l.Main : while: 4
+ INFO l.Main : nested: 00 10 11 20 21 22 
+ INFO l.Main : retry after not yet
+ INFO l.Main : tries: 3
+ INFO l.Main : n 3
+--- stderr
+--- exit 0

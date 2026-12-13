@@ -1,0 +1,7 @@
+name = "web_json"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"

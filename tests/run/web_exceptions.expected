@@ -1,0 +1,60 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ERROR coil.web.DispatcherServlet : Request processing failed: IOException: disk [GET /items/2]
+ERROR coil.web.DispatcherServlet : Request processing failed: Int: 3 [GET /items/3]
+ERROR coil.web.DispatcherServlet : Request processing failed: t.NotFound: no item 4 [GET /raw/4]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /items/1
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 3
+Connection: close
+
+one
+
+### GET /items/2
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 108
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/items/2"}
+
+### GET /items/3
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 108
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/items/3"}
+
+### GET /items/4
+HTTP/1.1 404 Not Found
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+no item 4
+
+### GET /raw/1
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+onetrue
+
+### GET /raw/4
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 106
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/raw/4"}
+
+--- stderr
+--- exit 143

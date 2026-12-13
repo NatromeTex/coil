@@ -1,0 +1,244 @@
+# Web
+
+A class with `@RestController` answers HTTP requests. If an [application](applications.md)
+has one, it starts a web server, which is part of the runtime.
+
+- [Routes](#routes)
+- [Parameters](#parameters)
+- [Responses](#responses)
+- [JSON](#json)
+- [Errors](#errors)
+- [The server](#the-server)
+
+```java
+// src/library/BookController.cl
+module library;
+
+import coil.boot.Autowired;
+import coil.http.HttpStatus;
+import coil.http.ResponseEntity;
+import coil.util.List;
+import coil.web.PathVariable;
+import coil.web.RequestBody;
+import coil.web.RequestParam;
+import coil.web.RestController;
+import coil.web.RouteMapping;
+import coil.web.httpMethod.Delete;
+import coil.web.httpMethod.Get;
+import coil.web.httpMethod.Post;
+
+@RestController
+@RouteMapping("/books")
+public class BookController {
+    @Autowired
+    BookService books;
+
+    @Get
+    List<Book> search(@RequestParam(defaultValue = "") String title) {
+        return books.search(title);
+    }
+
+    @Get("/{id}")
+    ResponseEntity<Book> get(@PathVariable Int id) {
+        Book book = books.find(id);
+        if (book == null) {
+            return ResponseEntity.notFound();
+        }
+        return ResponseEntity.ok(book);
+    }
+
+    @Post
+    ResponseEntity<Book> add(@RequestBody Book book) {
+        return new ResponseEntity<>(books.add(book), HttpStatus.CREATED);
+    }
+
+    @Delete("/{id}")
+    void delete(@PathVariable Int id) {
+        books.remove(id);
+    }
+}
+```
+
+[Getting started](getting-started.md#a-rest-service) builds a complete service like this one.
+
+## Routes
+
+| Annotation | Maps |
+| --- | --- |
+| `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch` (in `coil.web.httpMethod`) | One HTTP method |
+| `@RouteMapping` (in `coil.web`) on a method | Every HTTP method |
+| `@RouteMapping` on the class | A prefix for all of its routes |
+
+- The path is the annotation's argument, also spelled `value = "/x"` or `path = "/x"`. It must
+  be a constant: a literal or a `static final String`, possibly joined with `+`.
+- A path consists of fixed segments and `{name}` variables. There are no wildcards.
+- A fixed segment wins over a variable: `/books/count` is tried before `/books/{id}`.
+- A route for `/books` doesn't match `/books/`.
+- Two handlers for the same route are a compile error.
+- `GET` routes also answer `HEAD`, and every route answers `OPTIONS`.
+- `produces = MediaType.TEXT_HTML_VALUE` sets the response's `Content-Type`. The request's
+  `Accept` header is ignored.
+
+Handler methods can't be static.
+
+## Parameters
+
+| Parameter | Receives |
+| --- | --- |
+| `@PathVariable Int id` | `{id}` from the path |
+| `@RequestParam String q` | `q` from the query string or a submitted form |
+| `String q`, without an annotation | The same, but `null` if missing. Builtin types only |
+| `@RequestHeader("X-Trace") String trace` | A header |
+| `@RequestBody Book book` | The body, read as [JSON](#json) |
+| `@RequestBody String text` | The body as it is |
+| `Request request` | The whole request |
+
+The name defaults to the parameter's name. Give another one as the argument:
+`@PathVariable("id") Int bookId`.
+
+`@RequestParam`, `@RequestHeader` and `@RequestBody` are required unless you say otherwise:
+
+```java
+@RestController
+class SearchController {
+    @Get("/search")
+    String search(
+            @RequestParam String q,
+            @RequestParam(required = false) Int year,
+            @RequestParam(defaultValue = "20") Int limit,
+            @RequestParam(required = false) List<String> tag) {
+        return q + " " + year + " " + limit + " " + tag;
+    }
+}
+```
+
+A `List` collects a repeated parameter: `?tag=a&tag=b`. Values convert to the parameter's
+type, and a missing or unconvertible one answers `400` before your method runs.
+
+### `Request`
+
+`coil.http.Request` has `getMethod()`, `getRequestURI()`, `getQueryString()`,
+`getParameter(name)`, `getParameterValues(name)`, `getParameterNames()`, `getHeader(name)`,
+`getHeaderNames()`, `getContentType()`, `getContentLength()`, `getRemoteAddr()` and
+`getBody()`.
+
+## Responses
+
+| The method returns | The client gets |
+| --- | --- |
+| `void` or `null` | `200` with an empty body |
+| `String` | `200`, `text/plain;charset=UTF-8` |
+| Anything else | `200`, `application/json` |
+| `ResponseEntity<T>` | The status, headers and body you set |
+
+### `ResponseEntity`
+
+```java
+ResponseEntity<String> a = ResponseEntity.ok("saved");
+ResponseEntity<String> b = ResponseEntity.notFound();
+ResponseEntity<String> c = new ResponseEntity<>("queued", HttpStatus.ACCEPTED);
+ResponseEntity<String> d = new ResponseEntity<>("made", 201).header("Location", "/books/1");
+```
+
+- `ok(body)`, `ok()`, `noContent()`, `notFound()`, `badRequest()`, `internalServerError()` and
+  `status(code)` return a finished response. There is no `.build()`.
+- `.header(name, value)` and `.body(value)` return a changed copy, so use the result.
+- `HttpStatus` holds status codes as `Int` constants, such as `HttpStatus.CONFLICT`.
+
+A handler has one type of body. If failures need a body too, such as an error message, return
+a class with fields for both cases. `ResponseEntity<Object>` doesn't work for this, as the
+next section explains.
+
+## JSON
+
+### Writing
+
+| Type | JSON |
+| --- | --- |
+| `Int`, `Double`, `Float`, `Boolean` | Number, `true`, `false` |
+| `String`, `Char` | String |
+| `List`, `Set` | Array |
+| `Map` | Object |
+| Your classes | Object, see below |
+| `Date`, `DateTime`, `Instant`, `Duration`, `UUID` | String, such as `"2026-12-05"` |
+| `null` | `null` |
+
+An object has a property for each public getter (`getTitle()`, `isRead()`, including those
+from `@Getter`) and each public field, in the order they are declared. A field with neither is
+left out, which is how you keep a password out of a response.
+
+Coil writes the type you **declared**, not the type of the object:
+
+- **An `Object` is written as a string**, its `toString()`. So `Map<String, Object>` and
+  `ResponseEntity<Object>` don't give structured JSON. Write a class with the fields you need.
+- **Inherited properties are left out** when a subclass is written. Declare the fields in the
+  class itself.
+
+### Reading
+
+`@RequestBody` reads a builtin type, one of your classes, or a `List`, `Set` or `Map` of
+those. A class needs a no-argument constructor. Each property is set with its public setter
+(including `@Setter`'s), or its public field.
+
+```java
+// src/library/Book.cl
+module library;
+
+import coil.Getter;
+import coil.Setter;
+import coil.util.List;
+
+@Getter
+@Setter
+public class Book {
+    Int id;
+    String title;
+    List<String> authors;
+}
+```
+
+- **Missing properties stay `null`** (or keep the field's initial value), and unknown ones are
+  ignored. Check for `null` where you need a value.
+- Values convert as Jackson does: `"5"` is accepted for an `Int`, and `2.9` becomes `2`.
+- **Dates can't be read yet**, and answer `400`. Declare the property as a `String`, then use
+  `Date.parse`.
+- Invalid JSON, or a value of the wrong type, answers `400`. The reason is logged but not
+  sent.
+- The `Content-Type` of the request isn't checked.
+
+## Errors
+
+Errors have Spring Boot's body:
+
+```json
+{"timestamp":"2026-12-13T09:20:34.003+00:00","status":404,"error":"Not Found","path":"/nope"}
+```
+
+| Status | When |
+| --- | --- |
+| `400` | A parameter or body is missing or invalid |
+| `404` | No route has this path |
+| `405` | The path exists, for another method |
+| `413` | The body is larger than 2 MB |
+| `500` | An [exception](language.md#exceptions) left your handler. It is logged, and the server keeps running |
+
+A response you build yourself, such as `ResponseEntity.notFound()`, has only the body you give
+it. You can't register an exception handler yet, so catch exceptions in the handler method and
+return the status you want.
+
+## The server
+
+- It speaks HTTP/1.1 with keep-alive. There is no HTTPS, so put a reverse proxy such as nginx
+  in front of it.
+- Set the port and address with `server.port` and `server.address`. See
+  [all settings](applications.md#settings-that-coil-reads).
+- Ctrl+C or `SIGTERM` lets the current request finish, then closes the application.
+
+### Threads
+
+Each application handles **one request at a time**. That makes it safe to keep data in a
+component's fields without locks, and it means that a slow handler holds up all other
+requests.
+
+`main` continues on its own thread after `run` returns, and other applications in the same
+program have theirs. Coil has no locks yet, so don't share data between them in static fields.

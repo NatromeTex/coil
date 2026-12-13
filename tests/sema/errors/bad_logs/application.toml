@@ -1,0 +1,8 @@
+[logs]
+console = "maybe"
+file = "app.log"
+file-name = 5
+rotation = "yearly"
+retention = "5 minutes"
+levels = "INFO"
+colour = true

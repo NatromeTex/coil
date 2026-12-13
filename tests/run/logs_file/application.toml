@@ -1,0 +1,11 @@
+name = "logs_file"
+
+[coil.main]
+banner-mode = "off"
+
+[logs]
+console = false
+file = true
+file-name = "build/logs-test/${coil.application.name}-%d{yyyyMMdd}.log"
+rotation = "weekly"
+retention = "30 days"

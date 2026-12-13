@@ -3,7 +3,7 @@
 
 #include <stdbool.h>
 
-/* The bundled Clang and LLD (`make LLVM=1`; see docs/toolchain.md). Only
+/* The bundled Clang and LLD (`make LLVM=1`; see docs/internals.md). Only
  * builds with COIL_BUNDLED_LLVM have the functions below. */
 
 #ifdef __cplusplus

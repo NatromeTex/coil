@@ -41,6 +41,7 @@
     X(BANG, "'!'")                              \
     X(AND_AND, "'&&'")                          \
     X(AMP, "'&'")                               \
+    X(PIPE, "'|'")                              \
     X(OR_OR, "'||'")
 
 /* K(NAME, spelling) — NAME becomes TOK_KW_NAME. */
@@ -71,7 +72,13 @@
     K(IMPLEMENTS, "implements") \
     K(SUPER, "super")           \
     K(INSTANCEOF, "instanceof") \
-    K(DEFAULT, "default")
+    K(DEFAULT, "default")       \
+    K(BREAK, "break")           \
+    K(CONTINUE, "continue")     \
+    K(TRY, "try")               \
+    K(CATCH, "catch")           \
+    K(THROW, "throw")           \
+    K(THROWS, "throws")
 
 #define COIL_TOK_ENUM_(name, desc) TOK_##name,
 #define COIL_KW_ENUM_(name, spelling) TOK_KW_##name,

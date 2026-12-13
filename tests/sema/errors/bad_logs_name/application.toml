@@ -1,0 +1,3 @@
+[logs]
+file-name = "app-%d{yyyy-MM}.log"
+rotation = "daily"

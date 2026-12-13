@@ -33,9 +33,13 @@ int source_load(SourceFile *out, Arena *arena, const char *path) {
         len -= 3;
     }
 
-    char *text = arena_strndup(arena, start, len);
+    source_from_text(out, arena, path, start, len);
     free(buf);
+    return 0;
+}
 
+void source_from_text(SourceFile *out, Arena *arena, const char *path, const char *start, size_t len) {
+    char *text = arena_strndup(arena, start, len);
     size_t lines = 1;
     for (size_t i = 0; i < len; i++) {
         if (text[i] == '\n') lines++;
@@ -52,7 +56,6 @@ int source_load(SourceFile *out, Arena *arena, const char *path) {
     out->len = len;
     out->line_starts = starts;
     out->line_count = lines;
-    return 0;
 }
 
 SrcLoc source_loc(const SourceFile *src, size_t offset) {

@@ -1,0 +1,44 @@
+CompilationUnit tests/parser/exceptions.cl
+  Module p @1:1
+  Class Both extends A, b.B implements I @3:1
+    Constructor Both [public] throws Oops @4:5
+      Param n : Int @4:17
+      Block @4:36
+        ExprStmt @5:9
+          Call @5:9
+            Super @5:9
+            Name n @5:15
+        ExprStmt @6:9
+          Call @6:9
+            Super @6:9
+              Name B @6:9
+            Int 1 @6:17
+            Int 2 @6:20
+    Method f : void [abstract] throws Oops, c.Other (no body) @8:5
+    Method g : Int @9:5
+      Block @9:13
+        While @10:9
+          Bool true @10:16
+          Block @10:22
+            Try @11:13
+              Block @11:17
+                If @12:17
+                  Name a @12:21
+                  Break @12:24
+                Continue @13:17
+              Catch e : A | b.B @14:15
+                Block @14:33
+                  Throw @15:17
+                    Name e @15:23
+              Catch e : Int [final] @16:15
+                Block @16:35
+                  Throw @17:17
+                    New Oops @17:23
+                      String "x" @17:32
+        Return @20:9
+          Call @20:16
+            Member g @20:16
+              Super @20:16
+                Name B @20:16
+    Field finally : Int @22:5
+      Int 1 @22:19

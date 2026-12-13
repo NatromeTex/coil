@@ -1,0 +1,5 @@
+--- stderr
+Exception in main: t.StartError: cannot start
+Caused by: IllegalStateException: no database
+Caused by: FileNotFoundException: app.db
+--- exit 1

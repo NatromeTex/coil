@@ -90,6 +90,8 @@ export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
 # A test's side files sit next to its golden, <meta>.expected:
 #   <meta>.args    program arguments (one line)
 #   <meta>.env     environment variables (NAME=value, one line)
+#   <meta>.logs    a directory the program writes log files to: emptied first;
+#                  the files' names and contents become part of the golden
 #   <meta>.signal  start the program in the background and send it this
 #                  signal (e.g. TERM) once it has logged "waiting for a signal"
 #   <meta>.http    HTTP requests: start the program in the background, wait
@@ -175,6 +177,8 @@ run_case() { # run_case <project-dir> <meta> [program args...]
         return
     fi
     [ -f "$meta.env" ] && read -r -a envs <"$meta.env"
+    local logs="" f
+    [ -f "$meta.logs" ] && read -r logs <"$meta.logs" && rm -rf "$logs"
     [ -f "$meta.signal" ] && read -r sig <"$meta.signal"
     if [ -f "$meta.http" ]; then
         http=$(mktemp)
@@ -215,6 +219,12 @@ run_case() { # run_case <project-dir> <meta> [program args...]
         echo "--- stderr"
         if [ $windows = 1 ]; then tr -d '\r' <"$err"; else cat "$err"; fi
         echo "--- exit $code"
+        if [ -n "$logs" ]; then
+            while IFS= read -r f; do
+                echo "--- file $f" | sed -E 's/[0-9]{8}/<date>/'
+                mask "$f"
+            done < <(find "$logs" -type f | sort)
+        fi
     } >"$tmp"
     if [ $windows = 1 ] && [ -n "$http" ] && [ "$UPDATE" != 1 ]; then
         # Compare the responses only.
@@ -291,6 +301,25 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
     }
     data_server postgresql "${COIL_TEST_PG_URL:-jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil}" 5432
     data_server mysql "${COIL_TEST_MYSQL_URL:-jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true}" 3306
+fi
+
+# [logs]: rotation and retention, with made-up times.
+if [ -z "${ONLY:-}" ] || [[ logs == *"$ONLY"* ]]; then
+    logs_cxx=${CXX:-g++}
+    [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1 && logs_cxx="$COIL c++"
+    logs_libs=()
+    [ $windows = 1 ] && logs_libs=(-lws2_32)
+    logs_dir=build/logs-unit
+    rm -rf "$logs_dir"
+    mkdir -p "$logs_dir"
+    if $logs_cxx -std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include tests/logs/logs_test.cpp \
+        -o "$logs_dir/logs_test" "${logs_libs[@]}" 2>"$tmp" && (cd "$logs_dir" && ./logs_test) >"$tmp" 2>&1; then
+        ok
+    else
+        bad "tests/logs/logs_test.cpp"
+        head -30 "$tmp"
+    fi
+    rm -rf "$logs_dir"
 fi
 
 # With the bundled toolchain on Linux, musl programs are static: they name no

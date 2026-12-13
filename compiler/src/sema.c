@@ -7,6 +7,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "coil/prelude.h"
+
 /* ---- Data ----------------------------------------------------------------- */
 
 typedef struct {
@@ -19,6 +21,7 @@ struct FileScope {
     const char *rel_path;
     const char *package; /* from the directory: "hello", "" for src/ itself */
     StrView stem;        /* file name without ".cl" */
+    bool prelude;        /* coil.lang's exception classes (prelude.c) */
     ImportBinding *imports;
     size_t import_count;
 };
@@ -31,7 +34,18 @@ typedef struct {
     unsigned lambda; /* depth of lambda nesting it was declared at */
     bool captured;   /* used by a lambda declared after it */
     bool reassigned; /* assigned after its declaration */
+    bool is_caught;  /* a catch parameter: `rethrow` are the checked exceptions
+                        that rethrowing it can throw */
+    const Type *rethrow;
+    size_t rethrow_count;
 } Local;
+
+/* A place that can throw a checked exception. */
+typedef struct {
+    Type type;
+    Span span;
+    const MethodSym *via; /* the method or constructor called; NULL: a throw */
+} ThrowSite;
 
 typedef Vec(ClassSym *) ClassVec;
 typedef Vec(FileScope *) FileVec;
@@ -63,7 +77,10 @@ typedef struct {
     MethodSym *method; /* NULL while checking a field initializer */
     FieldSym *field;   /* field whose initializer is being checked */
     bool is_static;
-    bool this_call_ok; /* checking the first statement of a constructor */
+    unsigned loop_depth;        /* > 0: break and continue are allowed */
+    Vec(ThrowSite) thrown;      /* checked exceptions not caught so far */
+    ClassSym *throwable_cls, *exception_cls, *runtime_exc_cls, *error_cls;
+    bool prelude_used;          /* the project names an exception class */
     LocalVec locals;
     MethodSym *tp_method;  /* generic method whose type parameters are in scope */
     unsigned next_local_id;
@@ -322,12 +339,24 @@ static bool is_printable(Type t) {
 
 static int numeric_rank(Type t) { return t.kind == TY_INT ? 1 : t.kind == TY_FLOAT ? 2 : 3; }
 
+/* A class found by name. Codegen emits only the exception classes that the
+ * project names. */
+static void mark_used(Sema *S, ClassSym *c) {
+    S->prelude_used = c->used = true;
+    for (size_t i = 0; i < c->super_count; i++) mark_used(S, c->supers[i].cls);
+}
+
+static ClassSym *note_class(Sema *S, ClassSym *c) {
+    if (c->prelude && !S->file->prelude) mark_used(S, c);
+    return c;
+}
+
 static ClassSym *find_class(Sema *S, const char *qualified) {
     for (size_t i = 0; i < S->libs.len; i++) {
         if (strcmp(qualified, S->libs.items[i]->qualified) == 0) return S->libs.items[i];
     }
     for (size_t i = 0; i < S->classes.len; i++) {
-        if (strcmp(S->classes.items[i]->qualified, qualified) == 0) return S->classes.items[i];
+        if (strcmp(S->classes.items[i]->qualified, qualified) == 0) return note_class(S, S->classes.items[i]);
     }
     return NULL;
 }
@@ -335,11 +364,15 @@ static ClassSym *find_class(Sema *S, const char *qualified) {
 /* A simple class name in file f: imports first, then the file's own package. */
 static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
     for (size_t i = 0; i < f->import_count; i++) {
-        if (sv_eq(f->imports[i].name, name)) return f->imports[i].cls;
+        if (sv_eq(f->imports[i].name, name)) return note_class(S, f->imports[i].cls);
     }
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
         if (strcmp(c->package, f->package) == 0 && sv_eq(c->name, name)) return c;
+    }
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (c->prelude && sv_eq(c->name, name)) return note_class(S, c);
     }
     /* java.lang's classes: visible everywhere, like the builtin types. */
     for (size_t i = 0; i < S->libs.len; i++) {
@@ -388,11 +421,13 @@ static FieldSym *find_field_depth(ClassSym *c, StrView name, int depth) {
         if (sv_eq(c->fields[i]->name, name)) return c->fields[i];
     }
     if (c->library != LIB_NONE) return NULL;
+    FieldSym *hidden = NULL; /* a private one: another superclass may have a usable one */
     for (size_t i = 0; i < c->super_count; i++) {
         FieldSym *f = find_field_depth(c->supers[i].cls, name, depth + 1);
-        if (f) return f;
+        if (f && !(f->modifiers & MOD_PRIVATE)) return f;
+        if (f && !hidden) hidden = f;
     }
-    return NULL;
+    return hidden;
 }
 
 static FieldSym *find_field(ClassSym *c, StrView name) { return find_field_depth(c, name, 0); }
@@ -1297,18 +1332,100 @@ static Type *check_args(Sema *S, const ExprList *args) {
     return types;
 }
 
+/* ---- Checked exceptions ----------------------------------------------------
+ * As in Java: an Exception that is neither a RuntimeException nor an Error
+ * must be caught, or declared with `throws`. Thrown values of builtin types
+ * are unchecked. S->thrown collects the sites in the code being checked; a
+ * try statement removes those its clauses catch. */
+
+static bool is_throwable(const Sema *S, Type t) {
+    Type up;
+    return S->throwable_cls && as_super(t, S->throwable_cls, &up);
+}
+
+static bool is_checked(const Sema *S, Type t) {
+    Type up;
+    return is_throwable(S, t) && !as_super(t, S->runtime_exc_cls, &up) && !as_super(t, S->error_cls, &up);
+}
+
+static bool covered_by(Type t, const Type *list, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (is_subtype(t, list[i])) return true;
+    }
+    return false;
+}
+
+static void note_throw(Sema *S, Type t, Span sp, const MethodSym *via) {
+    if (!is_checked(S, t)) return;
+    ThrowSite site = {t, sp, via};
+    vec_push(&S->thrown, site);
+}
+
+static void note_throws(Sema *S, const MethodSym *m, Span sp) {
+    for (size_t i = 0; i < m->throws_count; i++) note_throw(S, m->throws[i], sp, m);
+}
+
+/* Reports the sites since `mark` that `throws` does not declare, and drops
+ * them all. `fix` ends the message: what to do about it. */
+static void check_thrown(Sema *S, size_t mark, const Type *throws, size_t n, const char *fix) {
+    for (size_t i = mark; i < S->thrown.len; i++) {
+        ThrowSite t = S->thrown.items[i];
+        if (covered_by(t.type, throws, n)) continue;
+        if (t.via) {
+            error(S, t.span, "unhandled exception '%s', thrown by '%s'; %s", type_name(t.type), signature(S, t.via), fix);
+        } else {
+            error(S, t.span, "unhandled exception '%s'; %s", type_name(t.type), fix);
+        }
+    }
+    S->thrown.len = mark;
+}
+
+static const char *expr_path(Sema *S, const Expr *e);
+
+/* The superclass of S->cls that Name.super names: an index into its supers,
+ * or (size_t)-1 after an error. Interfaces count only for method calls. */
+static size_t qualified_super(Sema *S, Expr *sup, bool interfaces) {
+    const char *path = expr_path(S, sup->as.super_.qual);
+    ClassSym *q = NULL;
+    if (path) q = strchr(path, '.') ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path));
+    if (!q) {
+        error(S, sup->as.super_.qual->span, "cannot find class '%s'", path ? path : "?");
+        return (size_t)-1;
+    }
+    size_t n = interfaces ? S->cls->super_count : S->cls->superclass_count;
+    for (size_t i = 0; i < n; i++) {
+        if (S->cls->supers[i].cls == q) {
+            sup->as.super_.index = (unsigned)i;
+            return i;
+        }
+    }
+    error(S, sup->as.super_.qual->span, "'%s' is not a direct superclass of '%s'", class_label(q), S->cls->qualified);
+    return (size_t)-1;
+}
+
+/* Is e one of the this(...) / super(...) statements that start its constructor? */
+static bool is_lead_call(const Sema *S, const Expr *e) {
+    const MethodSym *m = S->method;
+    if (!m || m->kind != MK_CTOR) return false;
+    for (size_t i = 0; i < m->lead; i++) {
+        if (m->decl->body->as.block.items[i]->as.expr == e) return true;
+    }
+    return false;
+}
+
 /* this(...): delegation to another constructor of the same class;
- * super(...): the superclass constructor that starts this one. */
+ * super(...): the superclass constructor that starts this one. An exception
+ * class with several superclasses picks one with Name.super(...); plain
+ * super(...) is the first. */
 static Type check_this_call(Sema *S, Expr *e) {
     Expr *callee = e->as.call.callee;
     ExprList *args = &e->as.call.args;
     bool is_super = callee->kind == EXPR_SUPER;
     const char *kw = is_super ? "super" : "this";
-    bool ok = S->this_call_ok;
-    S->this_call_ok = false;
+    bool ok = is_lead_call(S, e);
     if (!ok) error(S, e->span, "call to '%s(...)' must be the first statement in a constructor", kw);
-    if (!ok && is_super && S->method && S->method->kind == MK_CTOR) S->method->super_call = e; /* reported */
     ClassSym *c = S->cls;
+    size_t index = 0;
     Type recv = self_type(c);
     if (is_super) {
         if (!c->superclass) {
@@ -1317,7 +1434,19 @@ static Type check_this_call(Sema *S, Expr *e) {
             error(S, e->span, "'%s' has no superclass to call with 'super(...)'", c->qualified);
             return set_type(e, ty(TY_ERROR));
         }
-        recv = *c->superclass;
+        if (callee->as.super_.qual) index = qualified_super(S, callee, false);
+        if (index == (size_t)-1) {
+            Type *types = check_args(S, args);
+            free(types);
+            return set_type(e, ty(TY_ERROR));
+        }
+        if (S->method && S->method->kind == MK_CTOR) {
+            if (ok && S->method->super_calls[index]) {
+                error(S, e->span, "the constructor of '%s' was already called", class_label(c->supers[index].cls));
+            }
+            S->method->super_calls[index] = e;
+        }
+        recv = c->supers[index];
         c = recv.cls;
     }
     Type *types = check_args(S, args);
@@ -1330,12 +1459,11 @@ static Type check_this_call(Sema *S, Expr *e) {
     note_packing(e, &r);
     callee->ref = REF_METHOD;
     callee->sym.method = r.m;
-    if (ok && is_super) S->method->super_ctor = r.m;
+    note_throws(S, r.m, e->span);
+    if (ok && is_super) S->method->super_ctors[index] = r.m;
     if (ok && !is_super) S->method->delegate = r.m;
     return set_type(e, ty(TY_VOID));
 }
-
-static const char *expr_path(Sema *S, const Expr *e);
 
 /* X.class: a Class<X> for a project class X. */
 static Type check_class_lit(Sema *S, Expr *e) {
@@ -1424,6 +1552,7 @@ static Type check_new(Sema *S, Expr *e) {
     free(types);
     if (!found) return set_type(e, ty(TY_ERROR));
     note_packing(e, &r);
+    note_throws(S, r.m, e->span);
     e->sym.method = r.m;
     return set_type(e, ct);
 }
@@ -1509,10 +1638,19 @@ static Type check_call(Sema *S, Expr *e) {
             if (S->is_static) {
                 error(S, object->span, "cannot use 'super' in a static context");
                 ot = ty(TY_ERROR);
+            } else if (object->as.super_.qual) {
+                size_t i = qualified_super(S, object, true);
+                ot = i == (size_t)-1 ? ty(TY_ERROR) : S->cls->supers[i];
             } else if (!S->cls->superclass) {
                 ot = ty_cls(TY_OBJECT, S->object_cls);
             } else {
                 ot = *S->cls->superclass;
+                for (size_t i = 0; i < S->cls->superclass_count; i++) {
+                    if (has_method(S->cls->supers[i].cls, name)) {
+                        ot = S->cls->supers[i];
+                        break;
+                    }
+                }
             }
             if (S->lambda) S->lambda->uses_this = true;
             set_type(object, ot);
@@ -1594,6 +1732,7 @@ static Type check_call(Sema *S, Expr *e) {
         }
     }
     note_packing(e, &r);
+    note_throws(S, m, callee->kind == EXPR_MEMBER ? nsp : e->span);
     if (is_static_method(m) && m->owner->tparam_count && !m->owner->static_only && r.targs) {
         e->inst = ty_generic(m->owner, r.targs, m->owner->tparam_count);
     }
@@ -1725,6 +1864,8 @@ static bool castable(Type from, Type to) {
     if (is_object_type(to) || to.kind == TY_PARAM) return from.kind != TY_VOID && from.kind != TY_CLASS && from.kind != TY_LAMBDA;
     if (!fref || !tref) return false;
     if (is_subtype(from, to) || is_subtype(to, from)) return true;
+    /* Exception classes: some class may extend both. */
+    if (from.cls->is_throwable && to.cls->is_throwable && !from.cls->is_final && !to.cls->is_final) return true;
     /* An interface and a class that is not final (some subclass may implement it). */
     if ((from.cls->is_interface && !to.cls->is_final && to.cls->library == LIB_NONE) ||
         (to.cls->is_interface && !from.cls->is_final && from.cls->library == LIB_NONE) ||
@@ -2012,13 +2153,14 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
     MethodSym *saved_m = S->method;
     LambdaInfo *saved_l = S->lambda;
     FieldSym *saved_f = S->field;
-    bool saved_this = S->this_call_ok;
+    unsigned saved_loop = S->loop_depth;
+    size_t thrown_mark = S->thrown.len;
     const Expr *saved_ee = S->expect_expr;
     Type saved_et = S->expect;
     S->method = ms;
     S->lambda = li;
     S->field = NULL;
-    S->this_call_ok = false;
+    S->loop_depth = 0;
     S->expect_expr = NULL;
     S->lambda_depth++;
     Type result = ty(TY_VOID);
@@ -2044,11 +2186,16 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
             error(S, e->span, "missing return statement in lambda");
         }
     }
+    StrBuf fix = {0};
+    sb_printf(&fix, "'%s' does not declare it, so the %s must catch it", signature(S, sam),
+              e->kind == EXPR_LAMBDA ? "lambda" : "method");
+    check_thrown(S, thrown_mark, sam->throws, sam->throws_count, fix.data);
+    sb_free(&fix);
     S->lambda_depth--;
     S->method = saved_m;
     S->lambda = saved_l;
     S->field = saved_f;
-    S->this_call_ok = saved_this;
+    S->loop_depth = saved_loop;
     S->expect_expr = saved_ee;
     S->expect = saved_et;
     S->locals.len = mark;
@@ -2182,7 +2329,130 @@ static void check_foreach(Sema *S, Stmt *s) {
         }
     }
     declare_local(S, var->as.var.name, var->as.var.name_span, t, var->as.var.is_final);
+    S->loop_depth++;
     check_stmt(S, s->as.foreach.body);
+    S->loop_depth--;
+}
+
+/* throw x: an exception object, or a value of a builtin type. */
+static void check_throw(Sema *S, Stmt *s) {
+    Expr *e = s->as.thrown;
+    Type t = check_value(S, e);
+    if (t.kind == TY_ERROR || t.kind == TY_NULL || is_builtin_kind(t)) return;
+    Local *l = e->kind == EXPR_NAME && e->ref == REF_LOCAL ? find_local(S, e->as.name) : NULL;
+    if (l && l->is_caught && !l->reassigned) {
+        /* Rethrowing: only what the try block can throw (Java's precise rethrow). */
+        for (size_t i = 0; i < l->rethrow_count; i++) note_throw(S, l->rethrow[i], s->span, NULL);
+        return;
+    }
+    if (!is_throwable(S, t)) {
+        error(S, e->span, "cannot throw '%s'; throw an object of an exception class (a subclass of Throwable) or a "
+              "value of a builtin type", type_name(t));
+        return;
+    }
+    note_throw(S, t, s->span, NULL);
+}
+
+/* The nearest class that is a supertype of every alternative. */
+static bool common_class(Type t, const Type *ts, size_t n, Type *out) {
+    bool all = true;
+    for (size_t i = 0; i < n && all; i++) all = is_subtype(ts[i], t);
+    if (all) {
+        *out = t;
+        return true;
+    }
+    for (size_t i = 0; i < t.cls->superclass_count; i++) {
+        if (common_class(t.cls->supers[i], ts, n, out)) return true;
+    }
+    return false;
+}
+
+/* The type of one catch alternative. */
+static Type check_catch_type(Sema *S, const TypeRef *r) {
+    Type t = resolve_type(S, r);
+    if (t.kind == TY_ERROR || is_builtin_kind(t) || is_object_type(t)) return t;
+    if (t.kind == TY_OBJECT && t.cls->is_throwable) return t;
+    error(S, r->span, "cannot catch '%s'; catch an exception class (Throwable or a subclass), a builtin type, or "
+          "Object for everything", type_name(t));
+    return ty(TY_ERROR);
+}
+
+static void check_try(Sema *S, Stmt *s) {
+    size_t mark = S->thrown.len, errors = S->diag->errors, locals = S->locals.len;
+    check_stmt(S, s->as.try_.body);
+    bool body_ok = S->diag->errors == errors; /* else a throw may be missing */
+    size_t n = S->thrown.len - mark;
+    ThrowSite *sites = zalloc(S, (n + 1) * sizeof *sites);
+    for (size_t i = 0; i < n; i++) sites[i] = S->thrown.items[mark + i];
+    bool *caught = zalloc(S, n + 1);
+    S->thrown.len = mark;
+    Vec(Type) seen = {0};
+    for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+        CatchClause *c = &s->as.try_.catches[i];
+        c->resolved = zalloc(S, c->type_count * sizeof *c->resolved);
+        Vec(Type) rethrow = {0};
+        bool ok = true;
+        for (size_t k = 0; k < c->type_count; k++) {
+            Type t = c->resolved[k] = check_catch_type(S, c->types[k]);
+            Span at = c->types[k]->span;
+            if (t.kind == TY_ERROR) {
+                ok = false;
+                continue;
+            }
+            for (size_t j = 0; j < k; j++) {
+                Type o = c->resolved[j];
+                if (o.kind != TY_ERROR && (is_subtype(t, o) || is_subtype(o, t) || is_object_type(o) || is_object_type(t))) {
+                    error(S, at, "alternatives '%s' and '%s' of a catch clause overlap", type_name(o), type_name(t));
+                    break;
+                }
+            }
+            for (size_t j = 0; j < seen.len; j++) {
+                if (is_object_type(seen.items[j]) || is_subtype(t, seen.items[j])) {
+                    error(S, at, "'%s' is already caught by the clause for '%s'", type_name(t), type_name(seen.items[j]));
+                    break;
+                }
+            }
+            bool related = false;
+            for (size_t j = 0; j < n; j++) {
+                Type st = sites[j].type;
+                bool all = is_object_type(t) || is_subtype(st, t);
+                if (!all && !is_subtype(t, st)) continue;
+                related = true;
+                if (!caught[j]) vec_push(&rethrow, all ? st : t);
+            }
+            if (body_ok && !related && is_checked(S, t) && t.cls != S->exception_cls && t.cls != S->throwable_cls) {
+                error(S, at, "exception '%s' is never thrown in the try block", type_name(t));
+            }
+        }
+        for (size_t k = 0; k < c->type_count; k++) {
+            if (c->resolved[k].kind == TY_ERROR) continue;
+            vec_push(&seen, c->resolved[k]);
+            for (size_t j = 0; j < n; j++) {
+                caught[j] = caught[j] || is_object_type(c->resolved[k]) || is_subtype(sites[j].type, c->resolved[k]);
+            }
+        }
+        c->var_type = ok ? c->resolved[0] : ty(TY_ERROR);
+        if (ok && c->type_count > 1) {
+            bool objects = true;
+            for (size_t k = 0; k < c->type_count; k++) objects = objects && c->resolved[k].kind == TY_OBJECT;
+            if (!objects || !common_class(c->resolved[0], c->resolved, c->type_count, &c->var_type)) {
+                c->var_type = ty_cls(TY_OBJECT, S->object_cls);
+            }
+        }
+        /* As in Java, a multi-catch parameter is final. */
+        declare_local(S, c->name, c->name_span, c->var_type, c->is_final || c->type_count > 1);
+        Local *l = &S->locals.items[S->locals.len - 1];
+        l->is_caught = true;
+        l->rethrow = rethrow.len ? arena_memdup(S->arena, rethrow.items, rethrow.len * sizeof *rethrow.items) : NULL;
+        l->rethrow_count = rethrow.len;
+        vec_free(&rethrow);
+        check_stmt(S, c->body);
+        S->locals.len = locals;
+    }
+    vec_free(&seen);
+    for (size_t j = 0; j < n; j++) {
+        if (!caught[j]) vec_push(&S->thrown, sites[j]);
+    }
 }
 
 static void check_stmt(Sema *S, Stmt *s) {
@@ -2219,7 +2489,9 @@ static void check_stmt(Sema *S, Stmt *s) {
         Bindings t = {0}, f = {0};
         check_cond_flow(S, s->as.while_.cond, &t, &f);
         bind_all(S, &t);
+        S->loop_depth++;
         check_stmt(S, s->as.while_.body);
+        S->loop_depth--;
         S->locals.len = mark;
         vec_free(&t);
         vec_free(&f);
@@ -2229,10 +2501,21 @@ static void check_stmt(Sema *S, Stmt *s) {
         if (s->as.for_.init) check_stmt(S, s->as.for_.init);
         if (s->as.for_.cond) check_cond(S, s->as.for_.cond, "condition");
         if (s->as.for_.update) check_expr(S, s->as.for_.update);
+        S->loop_depth++;
         check_stmt(S, s->as.for_.body);
+        S->loop_depth--;
         S->locals.len = mark;
         break;
     case STMT_FOREACH: check_foreach(S, s); S->locals.len = mark; break;
+    case STMT_BREAK:
+    case STMT_CONTINUE:
+        if (!S->loop_depth) {
+            error(S, s->span, "'%s' outside of a loop%s", s->kind == STMT_BREAK ? "break" : "continue",
+                  S->lambda ? " (a lambda cannot leave a loop around it)" : "");
+        }
+        break;
+    case STMT_THROW: check_throw(S, s); break;
+    case STMT_TRY: check_try(S, s); break;
     case STMT_RETURN: {
         if (!S->method) break;
         Type ret = S->method->kind == MK_CTOR ? ty(TY_VOID) : S->method->ret;
@@ -2266,10 +2549,39 @@ static void check_stmt(Sema *S, Stmt *s) {
 
 static bool is_true_literal(const Expr *e) { return e && e->kind == EXPR_BOOL && e->as.boolean; }
 
-/* Conservative: does every path through s end in a return? */
+/* Does s contain a break that leaves the loop around it? */
+static bool has_break(const Stmt *s) {
+    switch (s->kind) {
+    case STMT_BREAK: return true;
+    case STMT_BLOCK:
+        for (size_t i = 0; i < s->as.block.count; i++) {
+            if (has_break(s->as.block.items[i])) return true;
+        }
+        return false;
+    case STMT_IF:
+        return has_break(s->as.if_.then_branch) || (s->as.if_.else_branch && has_break(s->as.if_.else_branch));
+    case STMT_TRY:
+        for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+            if (has_break(s->as.try_.catches[i].body)) return true;
+        }
+        return has_break(s->as.try_.body);
+    default: return false; /* a break in an inner loop leaves only that one */
+    }
+}
+
+/* Conservative: does no path through s reach the statement after it (all
+ * return, throw, or jump within the loop around s)? */
 static bool always_returns(const Stmt *s) {
     switch (s->kind) {
-    case STMT_RETURN: return true;
+    case STMT_RETURN:
+    case STMT_THROW:
+    case STMT_BREAK:
+    case STMT_CONTINUE: return true;
+    case STMT_TRY:
+        for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+            if (!always_returns(s->as.try_.catches[i].body)) return false;
+        }
+        return always_returns(s->as.try_.body);
     case STMT_BLOCK:
         for (size_t i = 0; i < s->as.block.count; i++) {
             if (always_returns(s->as.block.items[i])) return true;
@@ -2278,8 +2590,9 @@ static bool always_returns(const Stmt *s) {
     case STMT_IF:
         return s->as.if_.else_branch && always_returns(s->as.if_.then_branch) &&
                always_returns(s->as.if_.else_branch);
-    case STMT_WHILE: return is_true_literal(s->as.while_.cond); /* no 'break' in Coil yet */
-    case STMT_FOR: return !s->as.for_.cond || is_true_literal(s->as.for_.cond);
+    case STMT_WHILE: return is_true_literal(s->as.while_.cond) && !has_break(s->as.while_.body);
+    case STMT_FOR:
+        return (!s->as.for_.cond || is_true_literal(s->as.for_.cond)) && !has_break(s->as.for_.body);
     default: return false;
     }
 }
@@ -2932,6 +3245,8 @@ static void declare_file(Sema *S, FileScope *f) {
 
     if (f->package[0] == '\0') {
         error(S, start_of_file(), "source files must be inside a package directory under src/");
+    } else if (f->prelude) {
+        /* coil.lang itself */
     } else if (strcmp(f->package, "coil") == 0 || strncmp(f->package, "coil.", 5) == 0) {
         error(S, start_of_file(), "package '%s' is reserved for the Coil library", f->package);
     }
@@ -2976,6 +3291,8 @@ static void declare_file(Sema *S, FileScope *f) {
         c->decl = d;
         c->file = f;
         c->src = u->src;
+        c->prelude = f->prelude;
+        if (c->prelude) c->display = arena_strndup(S->arena, d->name.ptr, d->name.len);
         c->is_public = (d->modifiers & MOD_PUBLIC) != 0;
         c->is_interface = d->kind == CLASS_INTERFACE;
         c->is_abstract = c->is_interface || (d->modifiers & MOD_ABSTRACT);
@@ -3011,7 +3328,7 @@ static void declare_file(Sema *S, FileScope *f) {
             error(S, d->name_span, "a top-level %s cannot be private or protected",
                   c->is_interface ? "interface" : "class");
         }
-        if (c->is_public && !sv_eq(d->name, f->stem)) {
+        if (c->is_public && !f->prelude && !sv_eq(d->name, f->stem)) {
             error(S, d->name_span, "public class '" SV_FMT "' must be declared in a file named '" SV_FMT ".cl'",
                   SV_ARG(d->name), SV_ARG(d->name));
         }
@@ -3129,24 +3446,29 @@ static void resolve_headers(Sema *S, ClassSym *c) {
     S->tp_method = NULL;
     const ClassDecl *d = c->decl;
     Vec(Type) sup = {0};
-    bool has_super = false;
-    if (d->extends) {
-        Type t = resolve_type(S, d->extends);
+    size_t nsuper = 0;
+    for (size_t i = 0; i < d->extend_count; i++) {
+        const TypeRef *ext = d->extends[i];
+        Type t = resolve_type(S, ext);
+        bool twice = false;
+        for (size_t k = 0; k < nsuper; k++) twice = twice || (t.kind == TY_OBJECT && sup.items[k].cls == t.cls);
         if (t.kind == TY_OBJECT && t.cls == S->object_cls) {
             /* extends Object: what every class does */
+        } else if (twice) {
+            error(S, ext->span, "repeated superclass '%s'", class_label(t.cls));
         } else if (t.kind == TY_OBJECT && t.cls->library != LIB_NONE) {
-            error(S, d->extends->span, "cannot extend library class '%s'", class_label(t.cls));
+            error(S, ext->span, "cannot extend library class '%s'", class_label(t.cls));
         } else if (t.kind == TY_OBJECT && t.cls->is_interface) {
-            error(S, d->extends->span, "cannot extend interface '%s'; use 'implements'", t.cls->qualified);
+            error(S, ext->span, "cannot extend interface '%s'; use 'implements'", t.cls->qualified);
         } else if (t.kind == TY_OBJECT && t.cls->is_final) {
-            error(S, d->extends->span, "cannot extend final class '%s'", t.cls->qualified);
+            error(S, ext->span, "cannot extend final class '%s'", t.cls->qualified);
         } else if (t.kind == TY_OBJECT && t.cls == c) {
-            error(S, d->extends->span, "class '%s' cannot extend itself", c->qualified);
+            error(S, ext->span, "class '%s' cannot extend itself", c->qualified);
         } else if (t.kind == TY_OBJECT) {
             vec_push(&sup, t);
-            has_super = true;
+            nsuper++;
         } else if (t.kind != TY_ERROR) {
-            error(S, d->extends->span, "'%s' cannot be extended", type_name(t));
+            error(S, ext->span, "'%s' cannot be extended", type_name(t));
         }
     }
     for (size_t i = 0; i < d->implement_count; i++) {
@@ -3162,7 +3484,7 @@ static void resolve_headers(Sema *S, ClassSym *c) {
             continue;
         }
         bool dup = false;
-        for (size_t k = has_super ? 1 : 0; k < sup.len && !dup; k++) dup = sup.items[k].cls == t.cls;
+        for (size_t k = nsuper; k < sup.len && !dup; k++) dup = sup.items[k].cls == t.cls;
         if (dup) {
             error(S, d->implements[i]->span, "repeated interface '%s'", class_label(t.cls));
             continue;
@@ -3171,9 +3493,9 @@ static void resolve_headers(Sema *S, ClassSym *c) {
     }
     c->supers = sup.len ? arena_memdup(S->arena, sup.items, sup.len * sizeof *sup.items) : NULL;
     c->super_count = sup.len;
-    c->superclass = has_super ? &c->supers[0] : NULL;
-    if (has_super) c->supers[0].cls->has_subclasses = true;
-    for (size_t i = has_super ? 1 : 0; i < sup.len; i++) {
+    c->superclass = nsuper ? &c->supers[0] : NULL;
+    c->superclass_count = nsuper;
+    for (size_t i = 0; i < sup.len; i++) {
         if (sup.items[i].cls->library == LIB_NONE) sup.items[i].cls->has_subclasses = true;
     }
     vec_free(&sup);
@@ -3188,7 +3510,7 @@ static bool find_cycle(Sema *S, ClassSym *c) {
         if (find_cycle(S, c->supers[i].cls)) {
             if (c->cycle_visit == 1) {
                 error_in(S, c->file, c->decl->name_span, "cyclic inheritance involving '%s'", c->qualified);
-                c->super_count = 0;
+                c->super_count = c->superclass_count = 0;
                 c->superclass = NULL;
                 c->cycle_visit = 2;
             }
@@ -3197,6 +3519,23 @@ static bool find_cycle(Sema *S, ClassSym *c) {
     }
     c->cycle_visit = 2;
     return false;
+}
+
+/* Pass 2d: which classes are exception classes. Only those can extend
+ * several classes (C++ virtual bases hold what the superclasses share). */
+static void check_throwable(Sema *S, ClassSym *c) {
+    Type up;
+    c->is_throwable = !c->is_interface && as_super(ty_cls(TY_OBJECT, c), S->throwable_cls, &up);
+    if (c->is_throwable && c->tparam_count) {
+        error_in(S, c->file, c->decl->name_span, "exception class '%s' cannot be generic", c->qualified);
+    }
+    for (size_t i = 1; i < c->superclass_count; i++) {
+        if (as_super(c->supers[0], S->throwable_cls, &up) && as_super(c->supers[i], S->throwable_cls, &up)) continue;
+        const TypeRef *ext = c->decl->extends[i];
+        error_in(S, c->file, ext->span,
+                 "only exception classes can extend several classes; use 'implements' for interfaces");
+        c->superclass_count = c->super_count = 1;
+    }
 }
 
 /* Resolves an annotation. Returns the library kind, or LIB_NONE after an error. */
@@ -3383,6 +3722,17 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
                 error(S, p->span, "duplicate parameter '" SV_FMT "'", SV_ARG(p->name));
             }
         }
+    }
+    ms->throws = m->throws_count ? arena_alloc(S->arena, m->throws_count * sizeof *ms->throws) : NULL;
+    for (size_t k = 0; k < m->throws_count; k++) {
+        Type t = resolve_type(S, m->throws[k]);
+        if (t.kind == TY_ERROR) continue;
+        if (t.kind != TY_OBJECT || !t.cls->is_throwable) {
+            error(S, m->throws[k]->span, "'throws' needs an exception class (a subclass of Throwable), not '%s'",
+                  type_name(t));
+            continue;
+        }
+        ms->throws[ms->throws_count++] = t;
     }
     S->tp_method = NULL;
     return ms;
@@ -4103,6 +4453,34 @@ static void add_bridge(Sema *S, ClassSym *c, MethodVec *bridges, MethodSym *s, M
     vec_push(bridges, b);
 }
 
+/* m may replace s only if callers of s stay safe: no new checked exceptions. */
+static void check_override_throws(Sema *S, Span at, const MethodSym *m, const MethodSym *s) {
+    for (size_t i = 0; i < m->throws_count; i++) {
+        if (!is_checked(S, m->throws[i]) || covered_by(m->throws[i], s->throws, s->throws_count)) continue;
+        error(S, at, "'%s' cannot throw '%s': the method it overrides in '%s' does not declare it", signature(S, m),
+              type_name(m->throws[i]), class_label(s->owner));
+        return;
+    }
+}
+
+/* Is class a a proper subclass of b? */
+static bool below(const ClassSym *a, const ClassSym *b) {
+    Type up;
+    return a != b && as_super(self_type((ClassSym *)a), b, &up);
+}
+
+/* A field that c inherits from two of its superclasses has no single meaning. */
+static void check_field_clash(Sema *S, ClassSym *c, ClassSym *from, ClassSym *other) {
+    for (size_t i = 0; i < from->field_count; i++) {
+        FieldSym *f = from->fields[i], *g = find_field(other, f->name), *own = find_field(c, f->name);
+        if (!g || g == f || ((f->modifiers | g->modifiers) & MOD_PRIVATE) || (own && own->owner == c)) continue;
+        if (below(f->owner, g->owner) || below(g->owner, f->owner)) continue;
+        error(S, c->decl->name_span, "'%s' inherits a field '" SV_FMT "' from both '%s' and '%s'", c->qualified,
+              SV_ARG(f->name), class_label(f->owner), class_label(g->owner));
+    }
+    for (size_t i = 0; i < from->superclass_count; i++) check_field_clash(S, c, from->supers[i].cls, other);
+}
+
 static void link_class(Sema *S, ClassSym *c) {
     if (c->library != LIB_NONE || c->link_visit) return;
     c->link_visit = 1;
@@ -4158,6 +4536,7 @@ static void link_class(Sema *S, ClassSym *c) {
                           ms, class_label(s->owner), type_name(m->ret), type_name(sret));
                     continue;
                 }
+                check_override_throws(S, at, m, s);
                 if (!m->overrides) m->overrides = s;
                 if (c->in_hierarchy && !named && same_cpp_shape(m, s, self)) {
                     m->overload = s->overload;
@@ -4169,6 +4548,9 @@ static void link_class(Sema *S, ClassSym *c) {
             /* Object's toString(), hashCode() and equals(Object). */
             for (size_t k = 0; k < S->object_cls->method_count; k++) {
                 if (same_sig(m, S->object_cls->methods[k], self)) m->overrides = S->object_cls->methods[k];
+            }
+            if (m->overrides) {
+                check_override_throws(S, m->decl ? m->decl->name_span : c->decl->name_span, m, m->overrides);
             }
         }
         if (m->override_ann && !m->overrides) {
@@ -4230,6 +4612,21 @@ static void link_class(Sema *S, ClassSym *c) {
             }
             /* Two inherited methods with one signature. */
             bool e_iface = e->owner->is_interface, s_iface = s->owner->is_interface;
+            if (!e_iface && !s_iface) {
+                /* From two superclasses: the one that overrides the other,
+                 * which is also what C++ picks for virtual bases. */
+                if (below(e->owner, s->owner)) continue;
+                if (below(s->owner, e->owner)) {
+                    vis.items[at] = s;
+                    continue;
+                }
+                if (!e->is_abstract && !s->is_abstract) {
+                    error(S, c->decl->name_span, "'%s' inherits '%s' from both '%s' and '%s'; override it", c->qualified,
+                          signature(S, s), class_label(e->owner), class_label(s->owner));
+                    continue;
+                }
+            }
+            if (s->is_abstract && !e->is_abstract) check_override_throws(S, c->decl->name_span, e, s);
             if (e->is_abstract && !s->is_abstract) {
                 vis.items[at] = s;
                 if (c->in_hierarchy && !same_cpp(s, e, self)) add_bridge(S, c, &bridges, e, s, self);
@@ -4240,6 +4637,10 @@ static void link_class(Sema *S, ClassSym *c) {
                 add_bridge(S, c, &bridges, s, e, self);
             }
         }
+    }
+
+    for (size_t i = 0; i < c->superclass_count; i++) {
+        for (size_t k = i + 1; k < c->superclass_count; k++) check_field_clash(S, c, c->supers[i].cls, c->supers[k].cls);
     }
 
     /* A concrete class implements every abstract method. */
@@ -4343,8 +4744,17 @@ static bool assigns_field(const Stmt *s, const FieldSym *f) {
     return t->kind == EXPR_NAME || t->as.member.object->kind == EXPR_THIS;
 }
 
+/* this(...) or super(...) as a statement: its callee's kind, else EXPR_ERROR. */
+static ExprKind ctor_call_kind(const Stmt *s) {
+    if (s->kind != STMT_EXPR || s->as.expr->kind != EXPR_CALL) return EXPR_ERROR;
+    ExprKind k = s->as.expr->as.call.callee->kind;
+    return k == EXPR_THIS || k == EXPR_SUPER ? k : EXPR_ERROR;
+}
+
 static void check_method_body(Sema *S, MethodSym *m) {
     S->method = m;
+    S->loop_depth = 0;
+    S->thrown.len = 0;
     S->tp_method = m; /* its type parameters are in scope in the body */
     S->is_static = is_static_method(m);
     S->locals.len = 0;
@@ -4358,16 +4768,20 @@ static void check_method_body(Sema *S, MethodSym *m) {
     }
     const Stmt *body = m->decl->body;
     if (m->kind == MK_CTOR && body->as.block.count) {
-        const Stmt *first = body->as.block.items[0];
-        if (first->kind == STMT_EXPR && first->as.expr->kind == EXPR_CALL &&
-            (first->as.expr->as.call.callee->kind == EXPR_THIS || first->as.expr->as.call.callee->kind == EXPR_SUPER)) {
-            S->this_call_ok = true;
-            if (first->as.expr->as.call.callee->kind == EXPR_THIS) m->this_call = first->as.expr;
-            else m->super_call = first->as.expr;
+        /* One this(...), or a super(...) per superclass. */
+        const StmtList *list = &body->as.block;
+        if (ctor_call_kind(list->items[0]) == EXPR_THIS) {
+            m->lead = 1;
+            m->this_call = list->items[0]->as.expr;
+        } else {
+            size_t max = S->cls->superclass_count > 1 ? S->cls->superclass_count : 1;
+            while (m->lead < list->count && m->lead < max && ctor_call_kind(list->items[m->lead]) == EXPR_SUPER) m->lead++;
         }
     }
     check_stmt(S, m->decl->body);
-    S->this_call_ok = false;
+    check_thrown(S, 0, m->throws, m->throws_count,
+                 m->kind == MK_CTOR ? "catch it, or declare it with 'throws' on the constructor"
+                                    : "catch it, or declare it with 'throws' on the method");
     S->tp_method = NULL;
     if (m->kind != MK_CTOR && m->ret.kind != TY_VOID && m->ret.kind != TY_ERROR && !always_returns(m->decl->body)) {
         error(S, m->decl->name_span, "missing return statement in method '" SV_FMT "'", SV_ARG(m->name));
@@ -4387,28 +4801,41 @@ static void check_bodies(Sema *S, ClassSym *c) {
         S->locals.len = 0;
         Type t = check_value_to(S, f->decl->init, f->type);
         check_assignable(S, t, f->type, f->decl->init, "");
+        check_thrown(S, 0, NULL, 0, "a field initializer cannot throw it; assign the field in a constructor or method");
         S->field = NULL;
     }
     for (size_t i = 0; i < c->ctor_count; i++) {
         MethodSym *m = c->ctors[i];
+        if (c->superclass_count) {
+            m->super_calls = zalloc(S, c->superclass_count * sizeof *m->super_calls);
+            m->super_ctors = zalloc(S, c->superclass_count * sizeof *m->super_ctors);
+        }
         if (m->kind == MK_CTOR) check_method_body(S, m);
         if (m->delegate) continue;
-        if (c->superclass && !m->super_ctor && !m->super_call) {
+        for (size_t s = 0; s < c->superclass_count; s++) {
+            if (m->super_ctors[s] || m->super_calls[s]) continue;
             /* Implicit super(): the superclass's no-argument constructor. */
-            ClassSym *sc = c->superclass->cls;
+            ClassSym *sc = c->supers[s].cls;
             Span at = m->decl ? m->decl->name_span : c->decl->name_span;
             MethodSym *found = NULL;
             for (size_t k = 0; k < sc->ctor_count && !found; k++) {
                 if (sc->ctors[k]->param_count == 0) found = sc->ctors[k];
             }
             if (!found) {
-                error(S, at, "'%s' has no no-argument constructor; %s must call super(...) first", sc->qualified,
-                      m->decl ? "this constructor" : "declare a constructor that");
+                StrBuf call = {0};
+                if (s) sb_printf(&call, SV_FMT ".", SV_ARG(sc->name));
+                error(S, at, "'%s' has no no-argument constructor; %s must call %ssuper(...) first", sc->qualified,
+                      m->decl ? "this constructor" : "declare a constructor that", call.data ? call.data : "");
+                sb_free(&call);
             } else if ((found->modifiers & MOD_PRIVATE) ||
                        (!(found->modifiers & (MOD_PUBLIC | MOD_PROTECTED)) && strcmp(sc->package, c->package) != 0)) {
                 error(S, at, "constructor '%s' is not accessible here", signature(S, found));
             } else {
-                m->super_ctor = found;
+                m->super_ctors[s] = found;
+                note_throws(S, found, at);
+                check_thrown(S, 0, m->throws, m->throws_count,
+                             m->decl ? "declare it with 'throws' on this constructor, which calls super() first"
+                                     : "declare a constructor with 'throws', which calls super() first");
             }
         }
         if (m->kind != MK_CTOR) continue;
@@ -4932,6 +5359,17 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         declare_file(&S, f);
     }
 
+    FileScope *pf = ZNEW(&S, FileScope);
+    pf->unit = prelude_unit(arena, diag);
+    pf->rel_path = PRELUDE_PATH;
+    pf->prelude = true;
+    vec_push(&S.files, pf);
+    declare_file(&S, pf);
+    S.throwable_cls = find_class(&S, "coil.lang.Throwable");
+    S.exception_cls = find_class(&S, "coil.lang.Exception");
+    S.runtime_exc_cls = find_class(&S, "coil.lang.RuntimeException");
+    S.error_cls = find_class(&S, "coil.lang.Error");
+
     /* A class and a package may not share a name (they would collide in C++). */
     for (size_t i = 0; i < S.classes.len; i++) {
         ClassSym *c = S.classes.items[i];
@@ -4950,10 +5388,11 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) resolve_class_bounds(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) resolve_headers(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) find_cycle(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) check_throwable(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
         ClassSym *c = S.classes.items[i];
         c->in_hierarchy = c->is_interface || c->has_subclasses || c->super_count > 0;
-        c->is_poly = c->is_interface || c->is_abstract || c->has_subclasses;
+        c->is_poly = c->is_interface || c->is_abstract || c->has_subclasses || c->is_throwable;
     }
     for (size_t i = 0; i < S.classes.len; i++) declare_members(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) link_class(&S, S.classes.items[i]);
@@ -4981,6 +5420,33 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
 
     memset(out, 0, sizeof *out);
+    ClassVec exceptions = {0};
+    for (size_t i = 0; i < S.classes.len; i++) {
+        ClassSym *c = S.classes.items[i];
+        if (!c->prelude) continue;
+        vec_push(&exceptions, c);
+        if (c->used) mark_used(&S, c); /* its superclasses: it may have been named before they were known */
+    }
+    if (S.prelude_used) {
+        out->throwable = S.throwable_cls;
+        mark_used(&S, S.runtime_exc_cls); /* what other runtime errors become */
+        mark_used(&S, S.error_cls);
+    }
+    out->exceptions = arena_memdup(arena, exceptions.items, exceptions.len * sizeof *exceptions.items);
+    out->exception_count = exceptions.len;
+    vec_free(&exceptions);
+    ClassVec *lists[] = {&S.classes, &def_order};
+    for (size_t k = 0; k < 2; k++) {
+        size_t n = 0;
+        for (size_t i = 0; i < lists[k]->len; i++) {
+            ClassSym *c = lists[k]->items[i];
+            if (!c->prelude || c->used) lists[k]->items[n++] = c;
+        }
+        lists[k]->len = n;
+    }
+    for (size_t i = 0; i < S.classes.len; i++) {
+        out->multi_super = out->multi_super || S.classes.items[i]->superclass_count > 1;
+    }
     out->classes = arena_memdup(arena, S.classes.items, S.classes.len * sizeof *S.classes.items);
     out->class_count = S.classes.len;
     out->entry = S.entry;
@@ -5001,5 +5467,6 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_free(&S.libs);
     vec_free(&S.locals);
     vec_free(&S.slots);
+    vec_free(&S.thrown);
     return diag->errors == errors_before;
 }

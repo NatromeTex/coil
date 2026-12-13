@@ -19,6 +19,14 @@ typedef struct {
     /* keys seen so far, "section.key", for duplicate detection */
     StrVec seen;
     Vec(ConfigProp) props;
+    struct {
+        bool file; /* 'logs.file' is set */
+        char *name, *rotation;
+        /* the first key that only matters with a file */
+        const char *file_key;
+        size_t file_key_off, file_key_len;
+        size_t name_off, name_len;
+    } logs;
 } Loader;
 
 static const StrView none = {"", 0};
@@ -136,6 +144,139 @@ static bool scan_bare(Loader *l, size_t *i, size_t end, bool in_array, ValueKind
     return true;
 }
 
+/* ---- [logs] ----
+ * The same rules as the runtime's (boot/logs.hpp), which checks values from
+ * the command line and the environment. Values with ${...} are left to it. */
+
+static bool one_of(const char *value, const char *const *names) {
+    for (; *names; names++) {
+        if (strcmp(value, *names) == 0) return true;
+    }
+    return false;
+}
+
+/* "12h", "30 days", "30" (days), "forever". `v` is in lower case. */
+static bool is_retention(const char *v) {
+    static const char *const units[] = {"",  "h",    "hour", "hours", "d", "day",
+                                        "days", "w", "week", "weeks", NULL};
+    if (strcmp(v, "forever") == 0) return true;
+    size_t i = 0;
+    bool nonzero = false;
+    for (; i < 6 && isdigit((unsigned char)v[i]); i++) nonzero = nonzero || v[i] != '0';
+    while (v[i] == ' ') i++;
+    return nonzero && one_of(v + i, units);
+}
+
+/* Scans a file-name pattern, collecting the letters of its dates. */
+static bool scan_file_name(const char *p, const char *bare, StrBuf *letters) {
+    static const char *const fields[] = {"yyyy", "yy", "MM", "dd", "HH", "mm", "ss", NULL};
+    for (; *p; p++) {
+        if (*p != '%') continue;
+        if (*++p == '%') continue;
+        if (*p != 'd') return false;
+        if (p[1] != '{') {
+            sb_append(letters, bare);
+            continue;
+        }
+        p += 2;
+        while (*p && *p != '}') {
+            if (*p == ':' || *p == '%' || *p == '{') return false;
+            if (!isalpha((unsigned char)*p)) {
+                p++;
+                continue;
+            }
+            char field[8] = {0};
+            size_t n = 1;
+            while (p[n] == *p) n++;
+            if (n > 4) return false;
+            memcpy(field, p, n);
+            if (!one_of(field, fields)) return false;
+            sb_append(letters, field);
+            p += n;
+        }
+        if (!*p) return false;
+    }
+    return true;
+}
+
+static void check_logs(Loader *l, const char *full, size_t key_off, size_t key_len, ValueKind kind,
+                       const char *value, size_t off, size_t len) {
+    static const char *const rotations[] = {"never", "hourly", "daily", "weekly", "monthly", NULL};
+    static const char *const booleans[] = {"true", "false", "yes", "no", "on", "off", NULL};
+    const char *key = full + 5;
+    bool later = kind == VAL_STRING && strstr(value, "${");
+    const char *expected = NULL;
+    char *lower = arena_strdup(l->arena, value);
+    for (char *c = lower; *c; c++) *c = (char)tolower((unsigned char)*c);
+
+    if (strcmp(key, "console") == 0 || strcmp(key, "file") == 0) {
+        bool ok = kind == VAL_BOOL || (kind == VAL_STRING && one_of(lower, booleans));
+        if (key[0] == 'f') l->logs.file = true;
+        if (!ok && !later) {
+            expected = key[0] == 'f' ? "must be true or false; 'file-name' names the file" : "must be true or false";
+        }
+    } else if (strcmp(key, "file-name") == 0) {
+        l->logs.name = arena_strdup(l->arena, value);
+        l->logs.name_off = off;
+        l->logs.name_len = len;
+        if (kind != VAL_STRING || !value[0]) expected = "must be the name of a file";
+    } else if (strcmp(key, "rotation") == 0) {
+        l->logs.rotation = lower;
+        if (kind != VAL_STRING || (!later && !one_of(lower, rotations))) {
+            expected = "must be \"never\", \"hourly\", \"daily\", \"weekly\" or \"monthly\"";
+        }
+    } else if (strcmp(key, "retention") == 0) {
+        if ((kind != VAL_STRING && kind != VAL_INT) || (!later && !is_retention(lower))) {
+            expected = "must be a duration such as \"12h\", \"30d\" or \"8w\", or \"forever\"";
+        }
+    } else {
+        diag_at(l->diag, DIAG_WARNING, l->src, key_off, key_len, "unknown key '%s' (ignored)%s", full,
+                strncmp(key, "level", 5) == 0 ? "; log levels are set under [logging.level]" : "");
+        return;
+    }
+    if (strcmp(key, "console") != 0 && strcmp(key, "file") != 0 && !l->logs.file_key) {
+        l->logs.file_key = arena_strdup(l->arena, full);
+        l->logs.file_key_off = key_off;
+        l->logs.file_key_len = key_len;
+    }
+    if (expected) {
+        diag_at(l->diag, DIAG_ERROR, l->src, off, len, "'%s' %s", full, expected);
+        l->ok = false;
+    }
+}
+
+/* What depends on more than one key, once all are read. */
+static void finish_logs(Loader *l) {
+    const char *name = l->logs.name, *rotation = l->logs.rotation;
+    if (l->logs.file_key && !l->logs.file) {
+        diag_at(l->diag, DIAG_WARNING, l->src, l->logs.file_key_off, l->logs.file_key_len,
+                "'%s' has no effect without 'file = true'", l->logs.file_key);
+    }
+    if (!l->ok || !name || (rotation && strstr(rotation, "${"))) return;
+    bool hourly = rotation && strcmp(rotation, "hourly") == 0;
+    bool monthly = rotation && strcmp(rotation, "monthly") == 0;
+    bool never = rotation ? strcmp(rotation, "never") == 0 : strstr(name, "%d") == NULL;
+    const char *bare = hourly ? "yyyy-MM-dd-HH" : monthly ? "yyyy-MM" : "yyyy-MM-dd";
+    const char *need = never ? "" : hourly ? "yMdH" : monthly ? "yM" : "yMd";
+    StrBuf letters = {0};
+    sb_append(&letters, "");
+    bool valid = scan_file_name(name, bare, &letters);
+    bool enough = true;
+    for (; *need; need++) enough = enough && strchr(letters.data, *need);
+    sb_free(&letters);
+    if (strstr(name, "${")) return;
+    if (!valid) {
+        diag_at(l->diag, DIAG_ERROR, l->src, l->logs.name_off, l->logs.name_len,
+                "a date in 'logs.file-name' is %%d or %%d{...}, of yyyy, yy, MM, dd, HH, mm, ss and punctuation "
+                "but ':'");
+    } else if (!enough) {
+        diag_at(l->diag, DIAG_ERROR, l->src, l->logs.name_off, l->logs.name_len,
+                "%s rotation needs %%d or %%d{%s} in 'logs.file-name', so that each file gets its own name",
+                rotation ? rotation : "daily", bare);
+    }
+    l->ok = l->ok && valid && enough;
+}
+
 /* Records key `full` with its value. Compiler keys (root name/version and
  * [compiler]) are validated; everything else is an application property. */
 static void store(Loader *l, const char *full, size_t key_off, size_t key_len, ValueKind kind, const char *value,
@@ -153,6 +294,7 @@ static void store(Loader *l, const char *full, size_t key_off, size_t key_len, V
     bool compiler_owned = root || strncmp(full, "compiler.", 9) == 0;
     if (!compiler_owned) {
         /* Application settings ([server], [database], ...) become properties. */
+        if (strncmp(full, "logs.", 5) == 0) check_logs(l, full, key_off, key_len, kind, value, value_off, value_len);
         if (kind != VAL_ARRAY) {
             add_prop(l, full, value);
             return;
@@ -413,6 +555,7 @@ bool config_load(const char *path, Arena *arena, Diag *diag, AppConfig *out) {
         size_t start = (size_t)(text.ptr - src->text);
         parse_line(&l, start, start + text.len);
     }
+    finish_logs(&l);
     out->props = arena_memdup(arena, l.props.items, l.props.len * sizeof *l.props.items);
     out->prop_count = l.props.len;
     vec_free(&l.seen);
