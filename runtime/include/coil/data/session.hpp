@@ -1,20 +1,19 @@
-// An application's database: its connection, transactions, and errors as
-// Spring's exceptions (org.springframework.dao). An application handles one
-// request at a time, so it has one connection, and a transaction is the
-// application's own.
+// An application's database: its connection pool, transactions, and errors as
+// Spring's exceptions (org.springframework.dao).
+//
+// A thread that works with the database has a session, with the connection it
+// uses until it is done. So a transaction is its thread's own.
 #pragma once
 
-#include <coil/data/data.hpp>
+#include <coil/data/pool.hpp>
 #include <coil/data/schema.hpp>
+#include <coil/lang/monitor.hpp>
 
-#include <chrono>
 #include <functional>
+#include <map>
 
 namespace coil {
 namespace data {
-
-// "Type: message", which a catch turns into an object of that class.
-inline Panic fail(const char *type, const std::string &message) { return Panic(std::string(type) + ": " + message); }
 
 // SQLExceptionSubclassTranslator / SQLStateSQLExceptionTranslator
 inline Panic translate(const SQLException &e, const std::string &sql) {
@@ -28,91 +27,129 @@ inline Panic translate(const SQLException &e, const std::string &sql) {
     return fail(type, "could not execute statement [" + e.getMessage() + "]" + (sql.empty() ? "" : " [" + sql + "]"));
 }
 
-class Database {
+class Database : public rt::Resource {
 public:
-    using Open = std::function<std::unique_ptr<Connection>()>;
     using Listener = std::function<void(const std::string &)>;
 
-    // `open` connects, also again after the server closed the connection.
-    // `sql` is told each statement before it runs.
-    Database(Open open, Listener sql) : open_(std::move(open)), sql_(std::move(sql)) {
-        connection_ = open_();
-        dialect_ = dialect_of(*connection_);
-        used_ = Clock::now();
-    }
+    // `open` connects. `sql` is told each statement before it runs.
+    Database(BurnBabyBurn::Open open, Listener sql, PoolSettings settings = {})
+        : pool_(std::move(open), std::move(settings)), sql_(std::move(sql)) {}
 
-    Connection &connection() { return *connection_; }
-    Dialect dialect() const { return dialect_; }
-    std::string quote(const std::string &name) const { return quote_name(dialect_, name); }
+    Dialect dialect() const { return pool_.dialect(); }
+    std::string quote(const std::string &name) const { return quote_name(dialect(), name); }
+    BurnBabyBurn &pool() { return pool_; }
 
     // When the application closes. Copies of its components may live on.
-    void close() {
-        if (connection_) connection_->close();
-        closed_ = true;
+    void close() { pool_.close(); }
+
+    // A reserved place in the pool keeps the thread's connection, if it needs
+    // one, until the last of its reservations ends.
+    void reserve() override {
+        Session &s = sessions()[this];
+        if (s.reservations == 0) {
+            try {
+                pool_.reserve();
+            } catch (...) {
+                sessions().erase(this);
+                throw;
+            }
+        }
+        s.reservations++;
+    }
+    void unreserve() noexcept override {
+        auto it = sessions().find(this);
+        if (--it->second.reservations > 0) return;
+        pool_.give(std::move(it->second.lease));
+        sessions().erase(it);
+        pool_.unreserve();
     }
 
     Result run(const std::string &sql, const std::vector<SqlValue> &params = {}) {
-        if (!active_) connect();
+        Reservation r(*this);
+        Session &s = session();
+        if (!s.active) connect(s);
         sql_(sql);
         try {
-            Result r = connection_->execute(sql, params);
-            used_ = Clock::now();
-            return r;
+            Result result = s.lease.connection->execute(sql, params);
+            s.lease.used = std::chrono::steady_clock::now();
+            return result;
         } catch (const SQLException &e) {
-            rollback_only_ = active_; // as Spring's repositories do, also when the caller goes on
+            s.rollback_only = s.active; // as Spring's repositories do, also when the caller goes on
             bool lost = e.getSQLState().compare(0, 2, "08") == 0 || e.getSQLState().compare(0, 4, "57P0") == 0;
-            if (lost && dialect_ != Dialect::Sqlite) connection_->close();
+            if (lost && dialect() != Dialect::Sqlite) s.lease.connection->close();
             throw translate(e, sql);
         }
     }
 
+    // Calls f with a connection, whose SQLExceptions are the caller's.
+    template <class F>
+    void with_connection(F &&f) {
+        Reservation r(*this);
+        connect(session());
+        f(*session().lease.connection);
+    }
+
 private:
     friend class Transaction;
-    using Clock = std::chrono::steady_clock;
 
-    // Servers close connections that aren't used for long, and may restart.
-    void connect() {
-        if (closed_) throw fail("IllegalStateException", "The application's database connection has been closed");
-        if (dialect_ == Dialect::Sqlite) return;
-        if (!connection_->is_closed() && Clock::now() - used_ < std::chrono::milliseconds(500)) return; // as HikariCP
-        if (!connection_->is_valid()) {
-            try {
-                connection_ = open_();
-            } catch (const SQLException &e) {
-                throw fail("DataAccessResourceFailureException", "Unable to acquire JDBC Connection [" + e.getMessage() + "]");
-            }
-        }
-        used_ = Clock::now();
+    struct Session {
+        int reservations = 0;
+        Lease lease;
+        bool active = false, rollback_only = false;
+    };
+    class Reservation {
+    public:
+        explicit Reservation(Database &db) : db_(db) { db_.reserve(); }
+        ~Reservation() { db_.unreserve(); }
+        Reservation(const Reservation &) = delete;
+        Reservation &operator=(const Reservation &) = delete;
+
+    private:
+        Database &db_;
+    };
+
+    // The calling thread's sessions: a program can have several databases.
+    static std::map<const Database *, Session> &sessions() {
+        static thread_local std::map<const Database *, Session> all;
+        return all;
+    }
+    Session &session() const { return sessions()[this]; }
+
+    void connect(Session &s) {
+        if (pool_.usable(s.lease)) return;
+        s.lease = Lease();
+        s.lease = pool_.take();
     }
 
-    void begin() {
-        connect();
-        command([this] { connection_->begin(); });
-        active_ = true;
-        rollback_only_ = false;
+    void begin(Session &s) {
+        connect(s);
+        command([&] { s.lease.connection->begin(); });
+        s.active = true;
+        s.rollback_only = false;
     }
-    void commit() {
-        if (rollback_only_) {
-            rollback();
+    void commit(Session &s) {
+        if (s.rollback_only) {
+            rollback(s);
             throw fail("UnexpectedRollbackException",
                        "Transaction silently rolled back because it has been marked as rollback-only");
         }
         try {
-            command([this] { connection_->commit(); });
+            command([&] { s.lease.connection->commit(); });
         } catch (...) {
-            rollback();
+            rollback(s);
             throw;
         }
-        active_ = false;
+        s.active = false;
     }
-    void rollback() noexcept {
-        active_ = false;
+    void rollback(Session &s) noexcept {
+        s.active = false;
+        Connection &c = *s.lease.connection;
         try {
             // The database may have ended it already, as SQLite does when the disk is full.
-            if (!connection_->is_closed() && connection_->in_transaction()) connection_->rollback();
+            if (!c.is_closed() && c.in_transaction()) c.rollback();
         } catch (...) {
             try {
-                if (dialect_ != Dialect::Sqlite) connection_->close(); // the next statement connects again
+                if (dialect() != Dialect::Sqlite) c.close(); // the next statement connects again
             } catch (...) {
             }
         }
@@ -126,35 +163,32 @@ private:
         }
     }
 
-    Open open_;
+    BurnBabyBurn pool_;
     Listener sql_;
-    std::unique_ptr<Connection> connection_;
-    Dialect dialect_ = Dialect::Sqlite;
-    Clock::time_point used_;
-    bool active_ = false, rollback_only_ = false, closed_ = false;
 };
 
-// Joins the open transaction or starts one (Propagation.REQUIRED). Without
-// commit() it is rolled back.
+// Joins the thread's open transaction or starts one (Propagation.REQUIRED).
+// Without commit() it is rolled back.
 class Transaction {
 public:
-    explicit Transaction(Database &db) : db_(db), outermost_(!db.active_) {
-        if (outermost_) db_.begin();
+    explicit Transaction(Database &db) : db_(db), reservation_(db), outermost_(!db.session().active) {
+        if (outermost_) db_.begin(db_.session());
     }
     Transaction(const Transaction &) = delete;
     Transaction &operator=(const Transaction &) = delete;
     ~Transaction() {
         if (done_) return;
-        if (outermost_) db_.rollback();
-        else db_.rollback_only_ = true;
+        if (outermost_) db_.rollback(db_.session());
+        else db_.session().rollback_only = true;
     }
     void commit() {
         done_ = true;
-        if (outermost_) db_.commit();
+        if (outermost_) db_.commit(db_.session());
     }
 
 private:
     Database &db_;
+    Database::Reservation reservation_;
     bool outermost_, done_ = false;
 };
 

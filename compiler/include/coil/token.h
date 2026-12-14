@@ -86,7 +86,8 @@
     K(TRY, "try")               \
     K(CATCH, "catch")           \
     K(THROW, "throw")           \
-    K(THROWS, "throws")
+    K(THROWS, "throws")         \
+    K(SYNCHRONIZED, "synchronized")
 
 #define COIL_TOK_ENUM_(name, desc) TOK_##name,
 #define COIL_KW_ENUM_(name, spelling) TOK_KW_##name,

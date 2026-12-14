@@ -27,6 +27,7 @@ password = "${env.SHOP_DB_PASSWORD}"
 | `database.url` | none | The database, see below |
 | `database.username`, `database.password` | those in the URL | The login. Not used by SQLite |
 | `database.ddl-auto` | `update` | What to do about tables: see [How tables are created](#how-tables-are-created) |
+| `database.pool.*` | | See [The connection pool](#the-connection-pool) |
 
 | Database | URL |
 | --- | --- |
@@ -49,6 +50,25 @@ for any of the databases. Connections aren't encrypted: TLS isn't supported yet.
 
 The first build of a program with a database compiles SQLite, which takes a while. The result is
 kept in `~/.cache/coil` (Windows: `%LOCALAPPDATA%\coil`) for all your projects.
+
+### The connection pool
+
+Requests that use the database at the same time need a connection each. They get them from
+Coil's connection pool, **BurnBabyBurn**, which works like Spring Boot's HikariCP.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `database.pool.maximum-size` | `10` | How many connections there can be |
+| `database.pool.connection-timeout` | `30s` | How long a call waits for one. Then it throws a `DataAccessResourceFailureException` |
+| `database.pool.max-lifetime` | `30m` | A connection older than this is replaced. `0`: never |
+
+- The first connection is opened at startup, and others when all are in use.
+- A call of a repository has a connection until it returns, and a `@Transactional` method until it
+  ends. So don't wait for slow things in a transaction.
+- A component whose methods [run one at a time](web.md#threads) and that uses the database has a
+  connection from the start of each method.
+- **SQLite always has one connection,** as it lets only one write at a time. Transactions wait for
+  each other.
 
 ## Entities
 

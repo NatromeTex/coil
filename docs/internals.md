@@ -92,7 +92,7 @@ COIL=bin/coil.exe bash tests/run.sh
 | `tests/data` | The database drivers and the schema tool. `run.sh` also runs `tests/run/repositories` on each server |
 
 Next to `<case>.expected`, a run test can have `.args` (arguments), `.env` (environment
-variables), `.http` (requests to send) and `.signal` (a signal to send).
+variables), `.http` (requests to send, with `PARALLEL` at the same time) and `.signal` (a signal to send).
 
 ```sh
 ONLY=web bash tests/run.sh      # only run tests with "web" in their name
@@ -193,11 +193,27 @@ deletes entities with what they refer to, `store.hpp` runs the queries of reposi
   field with the application's `data::Database`.
 - Only programs that have entities, repositories or `@Transactional`, or set `database.url` in
   `application.toml`, include the drivers.
-- An application has one connection, as it handles one request at a time. `data::Database` in
-  `session.hpp` holds it, with the open transaction.
+- `BurnBabyBurn` in `pool.hpp` is the connection pool. A thread reserves a place, then takes a
+  connection if it needs one. `data::Database` in `session.hpp` holds each thread's connection and
+  open transaction.
 - Messages and SQLStates follow the JDBC driver of each database.
 
 The plan is to add `JdbcTemplate` next, then JSON columns.
+
+## Threads
+
+The server thread in `web/web.hpp` reads requests and gives them to `web/workers.hpp`, whose
+threads run the handlers. `boot/scheduling.hpp` runs `@Scheduled` methods.
+
+- A component is created once and shared, so a race on its fields would corrupt memory. Sema
+  notes each field that a method changes (`note_change`). `find_monitors` marks the components
+  that have one, and codegen starts all their methods with `rt::Locked` (`lang/monitor.hpp`).
+- Components can't depend on each other in a circle, so threads lock them in the same order and
+  can't deadlock. A component that can reach the database reserves a place in the pool before it
+  locks (`reaches_database`), or a thread with the lock could wait for one that wants it.
+- `boot/cron.h` is C and C++: sema checks cron expressions with the parser that runs them.
+- Try changes with ThreadSanitizer: `COIL_CXXFLAGS=-fsanitize=thread CXX=g++ coil build`, on
+  `tests/run/web_parallel`.
 
 ## Design rules
 

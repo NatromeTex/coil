@@ -51,6 +51,7 @@ struct FieldSym {
     const Annotation *value_ann; /* @Value("...") */
     const char *value_text;      /* its folded constant string */
     bool autowired;              /* @Autowired: shares the container's bean */
+    bool changes;                /* a method other than constructors and @PostConstruct can change it */
     const char *const_text;      /* library String constants (MediaType): the value */
     /* Entities (coil.data): the annotations, and the column they describe. */
     const Annotation *id_ann, *generated_ann, *column_ann, *transient_ann;
@@ -81,6 +82,7 @@ typedef enum {
     LIB_VALUE,        /* coil.boot.Value annotation */
     LIB_POST_CONSTRUCT, /* coil.boot.PostConstruct annotation */
     LIB_PRE_DESTROY,  /* coil.boot.PreDestroy annotation */
+    LIB_SCHEDULED,    /* coil.boot.Scheduled annotation */
     LIB_COMPONENT,    /* coil.boot.Component / Service / Repository */
     LIB_AUTOWIRED,    /* coil.boot.Autowired */
     LIB_REST_CONTROLLER, /* coil.web.RestController */
@@ -188,6 +190,9 @@ struct MethodSym {
     MethodSym *delegate;
     bool post_construct; /* @PostConstruct */
     bool pre_destroy;    /* @PreDestroy */
+    const Annotation *scheduled_ann; /* @Scheduled */
+    const char *schedule_kind;       /* a ::coil::boot::ScheduleText::Kind; NULL: none */
+    const char *schedule, *schedule_initial; /* its texts; the delay may be NULL */
     /* Handler methods of a @RestController. */
     const Annotation **param_anns; /* per parameter: its coil.web annotation, or NULL */
     const Annotation *route_ann;   /* @Get, @RouteMapping, ... */
@@ -304,6 +309,10 @@ struct ClassSym {
     size_t query_count;
     const Annotation *transactional_ann; /* @Transactional */
     bool transactional;             /* has such methods: holds the application's database */
+    /* Threads (runtime/include/coil/lang/monitor.hpp). */
+    bool guarded;                   /* shared by threads, with fields that change: every method locks it */
+    bool has_monitor;               /* guarded, or has synchronized instance methods */
+    bool has_class_monitor;         /* has static synchronized methods */
 };
 
 typedef struct {

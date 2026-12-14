@@ -1,0 +1,13 @@
+name = "web_parallel"
+version = "1.0.0"
+
+[coil.main]
+banner-mode = "off"
+
+[server]
+port = 0
+threads.max = 30
+
+[database]
+url = "${DATABASE_URL:jdbc:sqlite::memory:}"
+ddl-auto = "update"

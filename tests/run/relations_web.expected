@@ -1,3 +1,5 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
  INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
  INFO coil.data.Database : Created table 'author' for entity 'api.Author'
  INFO coil.data.Database : Created table 'book' for entity 'api.Book'
@@ -5,6 +7,8 @@
  INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
  INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
  INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
 --- http
 ### POST /authors
 HTTP/1.1 200 OK

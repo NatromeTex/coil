@@ -1,0 +1,58 @@
+tests/sema/errors/scheduled/src/s/Main.cl:69:20: error: a class cannot be 'synchronized'
+   69 | synchronized class Odd {}
+      |                    ^~~
+tests/sema/errors/scheduled/src/s/Main.cl:47:10: error: @Scheduled method 'params' must have no parameters
+   47 |     void params(Int n) {}
+      |          ^~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:50:17: error: @Scheduled method 'shared' must not be static
+   50 |     static void shared() {}
+      |                 ^~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:52:5: error: annotation '@Scheduled' cannot be used on a field
+   52 |     @Scheduled(fixedDelay = 5)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:55:22: error: modifier 'synchronized' is only allowed on methods
+   55 |     synchronized Int value;
+      |                      ^~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:57:18: error: modifier 'synchronized' is only allowed on methods
+   57 |     synchronized Main() {}
+      |                  ^~~~
+tests/sema/errors/scheduled/src/s/Main.cl:61:5: error: @Scheduled is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (it is called on its bean)
+   61 |     @Scheduled(fixedDelay = 5)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:66:23: error: interface method 'run' cannot be 'synchronized'
+   66 |     synchronized void run();
+      |                       ^~~
+tests/sema/errors/scheduled/src/s/Main.cl:76:9: warning: static field 'total' is shared by all requests, which run at the same time: change it in a 'static synchronized' method, or make it an instance field
+   76 |         total += 1;
+      |         ^~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:16:5: error: @Scheduled needs exactly one of 'cron', 'fixedRate', 'fixedRateString', 'fixedDelay' and 'fixedDelayString'
+   16 |     @Scheduled
+      |     ^~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:19:5: error: @Scheduled needs exactly one of 'cron', 'fixedRate', 'fixedRateString', 'fixedDelay' and 'fixedDelayString'
+   19 |     @Scheduled(fixedRate = 5, cron = "0 0 * * * *")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:22:23: error: Cron expression must consist of 6 fields (found 5 in "0 0 * * *")
+   22 |     @Scheduled(cron = "0 0 * * *")
+      |                       ^~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:25:23: error: '60' is not valid for the minute in cron expression "0 60 * * * *"
+   25 |     @Scheduled(cron = "0 60 * * * *")
+      |                       ^~~~~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:28:23: error: 'FOO' is not valid for the day of week in cron expression "0 0 0 * * FOO"
+   28 |     @Scheduled(cron = "0 0 0 * * FOO")
+      |                       ^~~~~~~~~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:31:58: error: @Scheduled argument 'initialDelay' cannot be used with 'cron'
+   31 |     @Scheduled(cron = "0 0 12 L * MON#2", initialDelay = 3)
+      |                                                          ^
+tests/sema/errors/scheduled/src/s/Main.cl:34:28: error: @Scheduled argument 'fixedRate' must be from 1 to 1000000000000 milliseconds
+   34 |     @Scheduled(fixedRate = 0)
+      |                            ^
+tests/sema/errors/scheduled/src/s/Main.cl:37:28: error: @Scheduled argument 'fixedRate' must be a constant number of milliseconds; 'fixedRateString' takes text such as "30s" or "${key}"
+   37 |     @Scheduled(fixedRate = interval)
+      |                            ^~~~~~~~
+tests/sema/errors/scheduled/src/s/Main.cl:40:28: error: @Scheduled argument 'fixedRate' must be a constant number of milliseconds; 'fixedRateString' takes text such as "30s" or "${key}"
+   40 |     @Scheduled(fixedRate = "5s")
+      |                            ^~~~
+tests/sema/errors/scheduled/src/s/Main.cl:43:32: error: @Scheduled has no argument 'every' (it takes cron, fixedRate, fixedRateString, fixedDelay, fixedDelayString, initialDelay or initialDelayString)
+   43 |     @Scheduled(fixedDelay = 5, every = 3)
+      |                                ^~~~~~~~~
+coil: 18 errors

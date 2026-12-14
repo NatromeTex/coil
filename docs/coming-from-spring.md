@@ -137,7 +137,7 @@ local without an initializer starts as `null`, not `0`.
 | Streams | `for` loops, `forEach`, `removeIf`, `sort` |
 | `List<? extends T>`, raw types | Full type arguments: `List<T>` |
 | `&`, `\|`, `^`, `<<`, `>>` | No equivalent |
-| `synchronized` | No equivalent. See [Threads](web.md#threads) |
+| `synchronized (x) { }` | A [`synchronized` method](language.md#synchronized-methods) |
 
 ## Spring Boot equivalents
 
@@ -159,14 +159,20 @@ local without an initializer starts as `null`, not `0`.
 | `JpaRepository`, `CrudRepository`, `Page`, `Pageable`, `PageRequest`, `Sort` | The same names in `coil.data` | Queries from method names are checked when you compile |
 | `@Query`, `@Modifying`, `@Param`, `@Transactional` | The same names in `coil.data` | SQL only, with `nativeQuery = true`. `@Transactional` has only `readOnly` |
 | `spring.datasource.*`, `spring.jpa.hibernate.ddl-auto` | `database.*` | `ddl-auto` is `update` by default, and never drops anything |
+| HikariCP, `spring.datasource.hikari.*` | [BurnBabyBurn](database.md#the-connection-pool), `database.pool.*` | |
+| `@Scheduled`, `spring.task.scheduling.pool.size` | [`@Scheduled`](applications.md#scheduled-methods) in `coil.boot`, `coil.task.scheduling.pool.size` | |
+| `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder` | The same names in [`coil.security`](standard-library.md#security) | |
+| `DigestUtils`, `HmacUtils` of Commons Codec | The same names in `coil.security` | Texts only, as there are no byte arrays |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
 ### Behaves differently
 
 - **Wiring mistakes are compile errors.** A missing component, a circular dependency, a
   duplicate bean name or a duplicate route fails `coil check`, not startup.
-- **One request at a time.** Each application handles its requests one after another, so
-  fields of a component need no locking, and a slow handler delays every other request.
+- **Components are thread-safe.** Requests run at the same time, as in Spring. But if a
+  component's methods change its fields, Coil lets only one thread at a time into them. See
+  [Threads](web.md#threads).
+- **Scheduling is always on.** There is no `@EnableScheduling`.
 - **A `void` handler answers an empty `200`.**
 - **Entities are copies.** `save` returns the entity with its new id, and doesn't change the one
   you passed. There is no dirty checking: changes are stored only when you call `save`. See
@@ -178,7 +184,8 @@ local without an initializer starts as `null`, not `0`.
 
 - Constructor injection, `@Bean`, `@Qualifier`, `@Primary`, injection by interface, `ctx.getBean`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
-- `@ExceptionHandler`, `@ResponseStatus`, validation, filters, security, HTTPS, context paths
+- `@ExceptionHandler`, `@ResponseStatus`, validation, filters, Spring Security's logins and access rules, HTTPS, context paths
 - Inheritance between entities, `@Embedded`, and lazy loading
 - JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers
-- `@Scheduled`, `@Async`, AOP, testing support
+- `@Async`, AOP, testing support
+- `zone` and `timeUnit` of `@Scheduled`

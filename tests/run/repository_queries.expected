@@ -1,3 +1,5 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
  INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
 DEBUG coil.data.Database : create table if not exists "item" ("id" integer, "size" bigint, "check_in" varchar(255), "order" varchar(255), "organd" varchar(255), primary key ("id"))
  INFO coil.data.Database : Created table 'item' for entity 'e.Item'
@@ -34,6 +36,8 @@ DEBUG coil.data.Database : select i.*, size::text from item i where /* :no ? */ 
  and id > ?
  INFO e.Main : could not execute statement [[SQLITE_ERROR] unrecognized token: ":"] [select i.*, size::text from item i where /* :no ? */ size in (?) and '?' <> ':x' -- :y
  and id > ?]
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
  INFO e.Main : no container
 --- stderr
 --- exit 0

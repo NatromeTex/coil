@@ -1,0 +1,52 @@
+ INFO p.Main : Starting Main v1.0.0 with PID <pid>
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'account' for entity 'p.Account'
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO p.Main : Started Main in <t> seconds (process running for <t>)
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
+--- http
+### PARALLEL 20 GET /meet
+20 HTTP/1.1 200 OK met
+
+### GET /met
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+20 20
+
+### PARALLEL 40 POST /add
+40 HTTP/1.1 200 OK 
+
+### GET /total
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 5
+Connection: close
+
+40000
+
+### PARALLEL 30 POST /transfer
+10 HTTP/1.1 200 OK no luck
+20 HTTP/1.1 200 OK ok
+
+### PARALLEL 40 GET /read
+40 HTTP/1.1 200 OK 2
+
+### GET /balances
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 8
+Connection: close
+
+800 1200
+
+--- stderr
+--- exit 143

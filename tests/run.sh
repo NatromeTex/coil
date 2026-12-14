@@ -102,6 +102,7 @@ export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
 #                  "METHOD /path", header lines, then an empty line and a
 #                  body. ":2 GET /x" goes to the second server started; a
 #                  "RAW" block sends its lines as they are, each ending CRLF.
+#                  "PARALLEL 20 GET /x" sends 20 at once, and counts the answers.
 byte_length() { local LC_ALL=C; REPLY=${#1}; }
 
 http_one() { # http_one <port...> -- <block lines...>
@@ -116,6 +117,22 @@ http_one() { # http_one <port...> -- <block lines...>
     fi
     port=${ports[$((idx - 1))]:-0}
     echo "### $first"
+    if [[ $first =~ ^PARALLEL\ ([0-9]+)\ (.*)$ ]]; then
+        local i dir sent=()
+        dir=$(mktemp -d)
+        for ((i = 0; i < BASH_REMATCH[1]; i++)); do
+            http_one "$port" -- "${BASH_REMATCH[2]}" "$@" >"$dir/$i" &
+            sent+=($!)
+        done
+        wait "${sent[@]}"
+        # The status and the body's last line of each answer, counted.
+        for ((i = 0; i < ${#sent[@]}; i++)); do
+            sed -n -e '2p' -e '$!{h;d}' -e '${x;p}' "$dir/$i" | paste -sd ' '
+        done | sort | uniq -c | sed -E 's/^ +//'
+        rm -rf "$dir"
+        echo
+        return
+    fi
     if [ "$first" = RAW ]; then
         req=""
         for l in "$@"; do req+="$l"$'\r\n'; done

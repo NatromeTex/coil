@@ -302,6 +302,30 @@ class Sums {
 }
 ```
 
+### `synchronized` methods
+
+Web requests and `@Scheduled` methods [run at the same time](web.md#threads). Only one thread at a
+time runs a `synchronized` method of an object, or a `static synchronized` one of a class:
+
+```java
+public class Totals {
+    private static Int sold = 0;
+
+    public static synchronized void add(Int n) {
+        sold += n;
+    }
+
+    public static synchronized Int get() {
+        return sold;
+    }
+}
+```
+
+- Components whose methods change their fields are synchronized without it.
+- A thread that is in one of the methods can call the others.
+- Each copy of an object has a lock of its own.
+- Constructors and abstract methods can't be `synchronized`, and there are no `synchronized` blocks.
+
 ## Inheritance and interfaces
 
 A class has one superclass and any number of interfaces. Only exception classes can have
@@ -645,4 +669,4 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)
 - Static fields in generic classes, and generic methods that are abstract or that override
 - Streams, `Function.andThen`, `Comparator.comparing`
-- Threads and synchronization
+- `synchronized` blocks, and classes for threads, such as `Thread` and `ExecutorService`

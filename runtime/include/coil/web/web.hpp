@@ -3,8 +3,8 @@
 // server (Spring Boot's embedded Tomcat). Included by <coil/runtime.hpp>.
 //
 // coil.boot starts one Server per application context that has controllers.
-// The server runs on its own thread and handles one request at a time, so
-// the handlers of one application never run concurrently.
+// A thread of its own reads the requests, and Workers handle them, so handlers
+// run concurrently.
 #pragma once
 
 #include <coil/runtime.hpp>
@@ -15,9 +15,11 @@
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 
 #include <coil/net/socket.hpp>
+#include <coil/web/workers.hpp>
 
 namespace coil {
 namespace http {
@@ -1323,8 +1325,8 @@ public:
     Server(const Server &) = delete;
     Server &operator=(const Server &) = delete;
 
-    // Binds and starts the server thread. Throws if the port is taken.
-    void start(const String &address, Int port) {
+    // Throws if the port is taken.
+    void bind(const String &address, Int port) {
         listen_fd_ = net::tcp_socket(AF_INET6);
         bool v6 = listen_fd_ != net::invalid;
         if (!v6) listen_fd_ = net::tcp_socket(AF_INET);
@@ -1391,76 +1393,133 @@ public:
             throw fail("Could not create a pipe: " + net::error_string(err));
         }
         net::set_nonblocking(listen_fd_);
-        thread_ = std::thread([this] { loop(); });
     }
 
     Int port() const { return port_; }
 
-    // Graceful: the request being handled completes, then the server stops.
+    // Starts answering on the port that bind() took.
+    void start(std::size_t max_threads) {
+        workers_ = std::make_unique<Workers>(max_threads);
+        thread_ = std::thread([this] { loop(); });
+    }
+
+    // Graceful: the requests being handled complete, for up to half a minute.
+    // One of them may be what stops the server; that one isn't waited for.
     void stop(bool log = true) {
-        if (!thread_.joinable()) return;
+        if (!thread_.joinable()) {
+            close_listener();
+            return;
+        }
         static const Logger shutdown_log("coil.web.server.GracefulShutdown");
         if (log) shutdown_log.info("Commencing graceful shutdown. Waiting for active requests to complete");
+        bool own = handling() == this;
+        stop_by_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        own_request_ = own ? 1 : 0;
         stopping_ = true;
         net::wake(wake_[1]);
-        if (std::this_thread::get_id() == thread_.get_id()) {
-            thread_.detach(); // stopped from a handler: the loop ends after it
-        } else {
-            thread_.join();
-        }
-        if (log) shutdown_log.info("Graceful shutdown complete");
+        thread_.join();
+        bool complete = active_ <= own_request_;
+        workers_->finish(own);
+        if (!log) return;
+        if (complete) shutdown_log.info("Graceful shutdown complete");
+        else shutdown_log.warn("Graceful shutdown aborted with one or more requests still active");
     }
 
 private:
     static Panic fail(const String &msg) { return Panic("WebServerException: " + msg); }
 
+    // The server thread reads requests. While a worker handles one (busy), the
+    // connection is the worker's.
     struct Conn {
         net::socket_t fd;
         String in;
         String remote;
         bool sent_continue = false;
+        bool eof = false;  // the peer has closed its side
+        bool busy = false;
+        bool keep = true;  // set by the worker: false closes the connection
         std::chrono::steady_clock::time_point last;
     };
+    using ConnPtr = std::shared_ptr<Conn>;
 
     static constexpr std::size_t max_header = 8 * 1024;
     static constexpr std::size_t max_body = 2 * 1024 * 1024;
     static constexpr int keep_alive_seconds = 60;
 
+    // The server whose request the calling thread handles.
+    static const Server *&handling() {
+        static thread_local const Server *server = nullptr;
+        return server;
+    }
+
+    void close_listener() {
+        net::close(listen_fd_);
+        listen_fd_ = net::invalid;
+    }
+
     void loop() {
-        std::vector<Conn> conns;
-        while (!stopping_) {
+        std::vector<ConnPtr> conns;
+        auto drop = [&](std::size_t &i) {
+            net::close(conns[i]->fd);
+            conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
+            i--;
+        };
+        for (;;) {
+            std::vector<ConnPtr> returned;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                returned.swap(returned_);
+            }
+            for (const ConnPtr &c : returned) c->busy = false;
+            for (std::size_t i = 0; i < conns.size(); i++) {
+                Conn &c = *conns[i];
+                if (c.busy) continue;
+                bool back = std::find(returned.begin(), returned.end(), conns[i]) != returned.end();
+                if (stopping_ || (back && (!c.keep || !serve(conns[i]) || (c.eof && !c.busy)))) drop(i);
+            }
+            if (stopping_) {
+                close_listener();
+                if (active_ <= own_request_ || std::chrono::steady_clock::now() > stop_by_) break;
+            }
+
             std::vector<pollfd> fds;
+            std::vector<ConnPtr> polled;
             fds.push_back({wake_[0], POLLIN, 0});
-            fds.push_back({listen_fd_, POLLIN, 0});
-            for (const Conn &c : conns) fds.push_back({c.fd, POLLIN, 0});
+            if (!stopping_) fds.push_back({listen_fd_, POLLIN, 0});
+            std::size_t first = fds.size();
+            for (const ConnPtr &c : conns) {
+                if (c->busy) continue;
+                fds.push_back({c->fd, POLLIN, 0});
+                polled.push_back(c);
+            }
             int n = net::poll(fds.data(), fds.size(), 1000);
-            if (stopping_) break;
             if (n < 0) continue;
+            if (fds[0].revents & POLLIN) net::drain(wake_[0]);
+            if (stopping_) continue;
             if (fds[1].revents & POLLIN) accept_all(conns);
             auto now = std::chrono::steady_clock::now();
-            for (std::size_t i = 0; i < conns.size() && !stopping_; i++) {
-                Conn &c = conns[i];
+            for (std::size_t k = 0; k < polled.size(); k++) {
+                Conn &c = *polled[k];
                 bool open = true;
-                if (i + 2 < fds.size() && fds[i + 2].fd == c.fd && (fds[i + 2].revents & (POLLIN | POLLHUP | POLLERR))) {
-                    bool eof = false;
-                    open = read_some(c, eof) && serve(c) && !eof;
+                if (fds[first + k].revents & (POLLIN | POLLHUP | POLLERR)) {
+                    open = read_some(c) && serve(polled[k]) && (!c.eof || c.busy);
                 } else if (now - c.last > std::chrono::seconds(keep_alive_seconds)) {
                     open = false;
                 }
-                if (!open) {
-                    net::close(c.fd);
-                    conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
-                    i--;
-                }
+                if (open) continue;
+                std::size_t i = static_cast<std::size_t>(std::find(conns.begin(), conns.end(), polled[k]) - conns.begin());
+                drop(i);
             }
         }
-        for (Conn &c : conns) net::close(c.fd);
-        net::close(listen_fd_);
+        std::lock_guard<std::mutex> lk(m_);
+        ended_ = true; // workers that are still busy close their connections
+        for (const ConnPtr &c : returned_) net::close(c->fd);
+        returned_.clear();
         net::close(wake_[0]);
         net::close(wake_[1]);
     }
 
-    void accept_all(std::vector<Conn> &conns) {
+    void accept_all(std::vector<ConnPtr> &conns) {
         for (;;) {
             sockaddr_storage ss{};
             socklen_t len = sizeof ss;
@@ -1477,12 +1536,16 @@ private:
             } else {
                 ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(&ss)->sin_addr, host, sizeof host);
             }
-            conns.push_back(Conn{fd, String(), host, false, std::chrono::steady_clock::now()});
+            auto c = std::make_shared<Conn>();
+            c->fd = fd;
+            c->remote = host;
+            c->last = std::chrono::steady_clock::now();
+            conns.push_back(std::move(c));
         }
     }
 
-    // False on a read error; `eof` when the peer has closed its side.
-    static bool read_some(Conn &c, bool &eof) {
+    // False on a read error.
+    static bool read_some(Conn &c) {
         char buf[16384];
         for (;;) {
             auto n = net::recv(c.fd, buf, sizeof buf);
@@ -1493,7 +1556,7 @@ private:
                 continue;
             }
             if (n == 0) {
-                eof = true;
+                c.eof = true;
                 return true;
             }
             return net::would_block(net::last_error());
@@ -1516,53 +1579,83 @@ private:
         return true;
     }
 
-    // Handles every complete request in c.in. False: close the connection.
-    bool serve(Conn &c) {
-        while (!c.in.empty()) {
-            std::size_t end = c.in.find("\r\n\r\n");
-            if (end == String::npos) {
-                if (c.in.size() > max_header) return reject(c, 400);
-                return true;
-            }
-            if (end > max_header) return reject(c, 400);
-            auto req = std::make_shared<http::detail::RequestData>();
-            req->remote = c.remote;
-            req->number = ++requests_;
-            if (!parse_head(c.in.substr(0, end), *req)) return reject(c, 400);
-            std::size_t pos = end + 4;
-            const String *te = req->header("Transfer-Encoding");
-            const String *cl = req->header("Content-Length");
-            if (te && !http::detail::iequals(boot::detail::trim(*te), "chunked")) return reject(c, 501);
-            if (te) {
-                int r = dechunk(c.in, pos, req->body);
-                if (r < 0) return reject(c, r == -2 ? 413 : 400);
-                if (r == 0) return expect_more(c, *req);
-            } else if (cl) {
-                String t = boot::detail::trim(*cl);
-                if (t.empty() || t.find_first_not_of("0123456789") != String::npos || t.size() > 12) return reject(c, 400);
-                std::size_t n = static_cast<std::size_t>(std::stoull(t));
-                if (n > max_body) return reject(c, 413);
-                if (c.in.size() - pos < n) return expect_more(c, *req);
-                req->body = c.in.substr(pos, n);
-                pos += n;
-            }
-            c.in.erase(0, pos);
-            c.sent_continue = false;
-            const String *ctype = req->header("Content-Type");
-            if (ctype && boot::detail::lower(*ctype).find("application/x-www-form-urlencoded") == 0) {
-                req->add_params(req->body);
-            }
-            bool close = req->version == "HTTP/1.0";
-            if (const String *conn = req->header("Connection")) {
-                String v = boot::detail::lower(*conn);
-                if (v.find("close") != String::npos) close = true;
-                if (v.find("keep-alive") != String::npos) close = false;
-            }
-            Response resp = dispatch(routes_, req);
-            if (!send_all(c.fd, render(resp, req->method == "HEAD", close))) return false;
-            if (close) return false;
+    // Gives the next complete request in c.in, if there is one, to a worker.
+    // The ones after it wait, as answers go out in order. False: close the
+    // connection.
+    bool serve(const ConnPtr &conn) {
+        Conn &c = *conn;
+        if (c.in.empty()) return true;
+        std::size_t end = c.in.find("\r\n\r\n");
+        if (end == String::npos) {
+            if (c.in.size() > max_header) return reject(c, 400);
+            return true;
+        }
+        if (end > max_header) return reject(c, 400);
+        auto req = std::make_shared<http::detail::RequestData>();
+        req->remote = c.remote;
+        if (!parse_head(c.in.substr(0, end), *req)) return reject(c, 400);
+        std::size_t pos = end + 4;
+        const String *te = req->header("Transfer-Encoding");
+        const String *cl = req->header("Content-Length");
+        if (te && !http::detail::iequals(boot::detail::trim(*te), "chunked")) return reject(c, 501);
+        if (te) {
+            int r = dechunk(c.in, pos, req->body);
+            if (r < 0) return reject(c, r == -2 ? 413 : 400);
+            if (r == 0) return expect_more(c, *req);
+        } else if (cl) {
+            String t = boot::detail::trim(*cl);
+            if (t.empty() || t.find_first_not_of("0123456789") != String::npos || t.size() > 12) return reject(c, 400);
+            std::size_t n = static_cast<std::size_t>(std::stoull(t));
+            if (n > max_body) return reject(c, 413);
+            if (c.in.size() - pos < n) return expect_more(c, *req);
+            req->body = c.in.substr(pos, n);
+            pos += n;
+        }
+        c.in.erase(0, pos);
+        c.sent_continue = false;
+        req->number = ++requests_;
+        const String *ctype = req->header("Content-Type");
+        if (ctype && boot::detail::lower(*ctype).find("application/x-www-form-urlencoded") == 0) {
+            req->add_params(req->body);
+        }
+        bool close = req->version == "HTTP/1.0";
+        if (const String *connection = req->header("Connection")) {
+            String v = boot::detail::lower(*connection);
+            if (v.find("close") != String::npos) close = true;
+            if (v.find("keep-alive") != String::npos) close = false;
+        }
+        c.busy = true;
+        active_++;
+        try {
+            workers_->submit([this, conn, req, close] { handle(conn, req, close); });
+        } catch (const std::exception &) { // no thread to be had
+            c.busy = false;
+            active_--;
+            return reject(c, 503);
         }
         return true;
+    }
+
+    // On a worker's thread.
+    void handle(const ConnPtr &conn, const std::shared_ptr<http::detail::RequestData> &req, bool close) {
+        handling() = this;
+        try {
+            Response resp = dispatch(routes_, req);
+            close = close || stopping_;
+            conn->keep = send_all(conn->fd, render(resp, req->method == "HEAD", close)) && !close;
+        } catch (...) { // no memory
+            conn->keep = false;
+        }
+        handling() = nullptr;
+        conn->last = std::chrono::steady_clock::now();
+        std::lock_guard<std::mutex> lk(m_);
+        active_--;
+        if (ended_) {
+            net::close(conn->fd);
+            return;
+        }
+        returned_.push_back(conn);
+        net::wake(wake_[1]);
     }
 
     bool expect_more(Conn &c, const http::detail::RequestData &req) {
@@ -1689,9 +1782,16 @@ private:
     net::socket_t listen_fd_ = net::invalid;
     net::socket_t wake_[2] = {net::invalid, net::invalid};
     Int port_ = 0;
-    std::atomic<bool> stopping_{false};
     std::thread thread_;
+    std::unique_ptr<Workers> workers_;
     std::uint64_t requests_ = 0;
+    std::atomic<int> active_{0}; // requests that workers have
+    std::atomic<bool> stopping_{false};
+    std::chrono::steady_clock::time_point stop_by_{}; // these two are set before stopping_
+    int own_request_ = 0;
+    std::mutex m_;
+    std::vector<ConnPtr> returned_; // by workers, to the server thread
+    bool ended_ = false;            // the server thread has
 };
 
 } // namespace web

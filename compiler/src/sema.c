@@ -1,9 +1,12 @@
 #include "coil/sema.h"
 
+#include "../../runtime/include/coil/boot/cron.h"
+
 #include "coil/json.h"
 
 #include <ctype.h>
 #include <errno.h>
+#include <inttypes.h>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -1660,6 +1663,58 @@ static ClassSym *receiver_class(Sema *S, Type t, StrView name, Type *recv) {
     return builtin_class(S, t);
 }
 
+/* Component methods run on several threads, so a component's fields that
+ * change after it is set up need a lock (find_monitors). Notes the fields that
+ * a change of e, or a call on it that may change it, reaches: in `a.b.c = 1`
+ * and `a.get(0).clear()` also a. */
+static void note_change(Sema *S, const Expr *e) {
+    bool setup = S->method && !S->lambda && (S->method->kind == MK_CTOR || S->method->post_construct);
+    while (e) {
+        if (e->kind == EXPR_CALL) {
+            const Expr *callee = e->as.call.callee;
+            e = callee->kind == EXPR_MEMBER ? callee->as.member.object : NULL;
+            continue;
+        }
+        if ((e->kind != EXPR_NAME && e->kind != EXPR_MEMBER) || e->ref != REF_FIELD) return;
+        FieldSym *f = e->sym.field;
+        if (f->autowired) return; /* another component: its methods see to it */
+        const Expr *object = e->kind == EXPR_MEMBER ? e->as.member.object : NULL;
+        bool own = !object || object->kind == EXPR_THIS;
+        if (is_static_field(f)) {
+            if (S->cls->is_component && S->method && S->method->kind == MK_USER && !is_static_method(S->method) &&
+                !S->method->post_construct && !f->changes) {
+                warning_in(S, S->file, e->span,
+                           "static field '" SV_FMT "' is shared by all requests, which run at the same time: change it in "
+                           "a 'static synchronized' method, or make it an instance field", SV_ARG(f->name));
+            }
+            f->changes = true;
+            return;
+        }
+        if (!own || !setup) f->changes = true;
+        e = object;
+    }
+}
+
+/* Can a library method change the object it is called on? */
+static bool only_reads(const MethodSym *m) {
+    static const char *const names[] = {
+        "get", "getFirst", "getLast", "getOrDefault", "size", "isEmpty", "contains", "containsAll", "containsKey",
+        "containsValue", "indexOf", "lastIndexOf", "forEach", "keySet", "values", "entrySet", "getKey", "getValue",
+        "subList", "toString", "hashCode", "equals", "compareTo", NULL,
+    };
+    const ClassSym *c = m->owner;
+    if (c->library == LIB_BUILTIN || c->library == LIB_LOGGER || m->kind == MK_GETTER) return true;
+    if (c->library == LIB_NONE) return false;
+    bool mutable = false;
+    static const char *const mutables[] = {"List", "Set", "Map", "Map.Entry", "Collection", "Iterable", "Random", NULL};
+    for (size_t i = 0; mutables[i]; i++) mutable = mutable || strcmp(c->display, mutables[i]) == 0;
+    if (!mutable) return true; /* dates, Optional, encoders, ...: values */
+    for (size_t i = 0; names[i]; i++) {
+        if (sv_eq_cstr(m->name, names[i])) return true;
+    }
+    return false;
+}
+
 static Type check_call(Sema *S, Expr *e) {
     Expr *callee = e->as.call.callee;
     ExprList *args = &e->as.call.args;
@@ -1802,6 +1857,9 @@ static Type check_call(Sema *S, Expr *e) {
     }
     callee->ref = REF_METHOD;
     callee->sym.method = m;
+    if (callee->kind == EXPR_MEMBER && !through_class && !is_static_method(m) && !only_reads(m)) {
+        note_change(S, callee->as.member.object);
+    }
     return set_type(e, r.ret);
 }
 
@@ -1894,6 +1952,7 @@ static Type check_assign(Sema *S, Expr *e) {
                     l->reassigned = true;
                 }
             } else if (target->ref == REF_FIELD) {
+                note_change(S, target);
                 if (target->sym.field->autowired) {
                     error(S, target->span, "cannot assign to @Autowired field '" SV_FMT "'; it is final once injected",
                           SV_ARG(target->sym.field->name));
@@ -3045,6 +3104,53 @@ static const LibDef data_defs[] = {
      "CrudRepository<T, ID>", true, jpa_members, false, NULL, true},
 };
 
+/* coil.security (runtime/include/coil/security/security.hpp). */
+static const char *const digest_members[] = {
+    "static String md5Hex(String)", "static String sha1Hex(String)", "static String sha224Hex(String)",
+    "static String sha256Hex(String)", "static String sha384Hex(String)", "static String sha512Hex(String)",
+    "static Boolean isEqual(String, String)", NULL,
+};
+static const char *const hmac_members[] = {
+    "static String hmacMd5Hex(String, String)", "static String hmacSha1Hex(String, String)",
+    "static String hmacSha256Hex(String, String)", "static String hmacSha384Hex(String, String)",
+    "static String hmacSha512Hex(String, String)", "static String hmacSha256Base64(String, String)",
+    "static String hmacSha512Base64(String, String)", NULL,
+};
+static const char *const base64_members[] = {
+    "static String encode(String)", "static String decode(String)", "static String encodeUrlSafe(String)",
+    "static String decodeUrlSafe(String)", NULL,
+};
+static const char *const hex_members[] = {"static String encode(String)", "static String decode(String)", NULL};
+static const char *const secure_random_members[] = {
+    "static Int nextInt()", "static Int nextInt(Int)", "static String nextHex(Int)", "static String nextToken(Int)", NULL,
+};
+static const char *const bcrypt_members[] = {
+    "BCryptPasswordEncoder()", "BCryptPasswordEncoder(Int)", "String encode(String)", "Boolean matches(String, String)",
+    "Boolean upgradeEncoding(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(BCryptPasswordEncoder)", NULL,
+};
+static const char *const pbkdf2_members[] = {
+    "Pbkdf2PasswordEncoder()", "Pbkdf2PasswordEncoder(String)", "Pbkdf2PasswordEncoder(String, Int, Int)",
+    "String encode(String)", "Boolean matches(String, String)",
+    "String toString()", "Int hashCode()", "Boolean equals(Pbkdf2PasswordEncoder)", NULL,
+};
+
+static const LibDef security_defs[] = {
+    {"DigestUtils", "DigestUtils", "coil.security.DigestUtils", "::coil::security::DigestUtils", {0}, 0, NULL, false,
+     digest_members, true, NULL, false},
+    {"HmacUtils", "HmacUtils", "coil.security.HmacUtils", "::coil::security::HmacUtils", {0}, 0, NULL, false,
+     hmac_members, true, NULL, false},
+    {"Base64", "Base64", "coil.security.Base64", "::coil::security::Base64", {0}, 0, NULL, false, base64_members, true,
+     NULL, false},
+    {"Hex", "Hex", "coil.security.Hex", "::coil::security::Hex", {0}, 0, NULL, false, hex_members, true, NULL, false},
+    {"SecureRandom", "SecureRandom", "coil.security.SecureRandom", "::coil::security::SecureRandom", {0}, 0, NULL,
+     false, secure_random_members, true, NULL, false},
+    {"BCryptPasswordEncoder", "BCryptPasswordEncoder", "coil.security.BCryptPasswordEncoder",
+     "::coil::security::BCryptPasswordEncoder", {0}, 0, NULL, false, bcrypt_members, false, NULL, false},
+    {"Pbkdf2PasswordEncoder", "Pbkdf2PasswordEncoder", "coil.security.Pbkdf2PasswordEncoder",
+     "::coil::security::Pbkdf2PasswordEncoder", {0}, 0, NULL, false, pbkdf2_members, false, NULL, false},
+};
+
 static const LibDef util_defs[] = {
     {"Optional", "Optional", "coil.util.Optional", "::coil::util::Optional", {"T"}, 1, NULL, false, optional_members,
      false, NULL, false},
@@ -3142,6 +3248,7 @@ static const struct {
     {"coil.boot.Value", LIB_VALUE},
     {"coil.boot.PostConstruct", LIB_POST_CONSTRUCT},
     {"coil.boot.PreDestroy", LIB_PRE_DESTROY},
+    {"coil.boot.Scheduled", LIB_SCHEDULED},
     {"coil.boot.Component", LIB_COMPONENT},
     {"coil.boot.Service", LIB_COMPONENT},
     {"coil.boot.Repository", LIB_COMPONENT},
@@ -3574,6 +3681,7 @@ static void declare_file(Sema *S, FileScope *f) {
             error(S, d->name_span, "a class cannot be both 'abstract' and 'final'");
         }
         if (d->modifiers & MOD_DEFAULT) error(S, d->name_span, "%s cannot be 'default'", kind);
+        if (d->modifiers & MOD_SYNCHRONIZED) error(S, d->name_span, "%s cannot be 'synchronized'", kind);
         if (d->tparam_count) {
             if (d->tparam_count > 8) error(S, d->name_span, "a class can have at most 8 type parameters");
             c->tparam_count = d->tparam_count > 8 ? 8 : (unsigned)d->tparam_count;
@@ -4318,6 +4426,21 @@ static bool check_lifecycle(Sema *S, ClassSym *c, MethodSym *m, const Annotation
     return ok;
 }
 
+/* A @Scheduled method. Spring runs one that returns a value, too. */
+static bool check_scheduled(Sema *S, ClassSym *c, const MethodSym *m, const Annotation *a) {
+    if (!needs_component(S, c, a, "it is called on its bean")) return false;
+    if ((m->modifiers & MOD_STATIC) || m->is_abstract) {
+        error(S, m->decl->name_span, "@Scheduled method '" SV_FMT "' must not be %s", SV_ARG(m->name),
+              m->is_abstract ? "abstract" : "static");
+        return false;
+    }
+    if (m->param_count) {
+        error(S, m->decl->name_span, "@Scheduled method '" SV_FMT "' must have no parameters", SV_ARG(m->name));
+        return false;
+    }
+    return true;
+}
+
 /* @Transactional on a class, or on its method m. Repository methods are
  * atomic without it; there it is accepted as in Spring, and does nothing. */
 static bool check_transactional(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
@@ -4525,7 +4648,7 @@ static void declare_members(Sema *S, ClassSym *c) {
         const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL,
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
-                         *join_column = NULL, *join_table = NULL;
+                         *join_column = NULL, *join_table = NULL, *scheduled = NULL;
         JsonInfo json = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
@@ -4549,6 +4672,9 @@ static void declare_members(Sema *S, ClassSym *c) {
                 const Annotation **slot = lk == LIB_POST_CONSTRUCT ? &post : &pre;
                 if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
                 *slot = a;
+            } else if (lk == LIB_SCHEDULED && m->kind == MEMBER_METHOD) {
+                if (scheduled) error(S, a->span, "duplicate annotation '@%s'", an);
+                scheduled = a;
             } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
                 if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
                 autowired = a;
@@ -4604,7 +4730,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_TRANSIENT || lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_PARAM ||
                        lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
-                       lk == LIB_JSON_ALIAS) {
+                       lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -4619,6 +4745,9 @@ static void declare_members(Sema *S, ClassSym *c) {
         if (m->kind != MEMBER_METHOD && (m->modifiers & (MOD_ABSTRACT | MOD_DEFAULT))) {
             error(S, m->name_span, "modifier '%s' is only allowed on methods",
                   m->modifiers & MOD_ABSTRACT ? "abstract" : "default");
+        }
+        if (m->kind != MEMBER_METHOD && (m->modifiers & MOD_SYNCHRONIZED)) {
+            error(S, m->name_span, "modifier 'synchronized' is only allowed on methods");
         }
         if (m->kind == MEMBER_CONSTRUCTOR) {
             if (m->modifiers & (MOD_STATIC | MOD_FINAL)) {
@@ -4685,6 +4814,13 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
             if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
+            if (scheduled && check_scheduled(S, c, ms, scheduled)) ms->scheduled_ann = scheduled;
+            if ((m->modifiers & MOD_SYNCHRONIZED) && ms->is_abstract) {
+                error(S, m->name_span, "%s method '" SV_FMT "' cannot be 'synchronized'",
+                      c->is_interface ? "interface" : "abstract", SV_ARG(m->name));
+            } else if ((m->modifiers & MOD_SYNCHRONIZED) && c->is_interface) {
+                error(S, m->name_span, "interface method '" SV_FMT "' cannot be 'synchronized'", SV_ARG(m->name));
+            }
             ms->query_ann = query;
             ms->modifying_ann = modifying;
             if (transactional) {
@@ -6335,6 +6471,97 @@ static void check_json_names(Sema *S, ClassSym *c) {
     }
 }
 
+/* A whole number that is known now: literals, + - * / and static final Ints. */
+static bool const_int(const Expr *e, int64_t *out, int depth) {
+    int64_t l, r;
+    switch (e->kind) {
+    case EXPR_INT: *out = e->value.i; return true;
+    case EXPR_NAME:
+    case EXPR_MEMBER: {
+        const FieldSym *f = e->ref == REF_FIELD ? e->sym.field : NULL;
+        if (!f || !is_static_field(f) || !(f->modifiers & MOD_FINAL) || !f->decl || !f->decl->init || depth > 16) return false;
+        return f->type.kind == TY_INT && const_int(f->decl->init, out, depth + 1);
+    }
+    case EXPR_UNARY:
+        if (e->as.unary.op != TOK_MINUS || !const_int(e->as.unary.operand, &l, depth)) return false;
+        *out = (int64_t)(0 - (uint64_t)l);
+        return true;
+    case EXPR_BINARY:
+        if (!const_int(e->as.binary.lhs, &l, depth) || !const_int(e->as.binary.rhs, &r, depth)) return false;
+        switch (e->as.binary.op) {
+        case TOK_PLUS: *out = (int64_t)((uint64_t)l + (uint64_t)r); return true;
+        case TOK_MINUS: *out = (int64_t)((uint64_t)l - (uint64_t)r); return true;
+        case TOK_STAR: *out = (int64_t)((uint64_t)l * (uint64_t)r); return true;
+        case TOK_SLASH:
+            if (r == 0 || r == -1) return false;
+            *out = l / r;
+            return true;
+        default: return false;
+        }
+    default: return false;
+    }
+}
+
+/* The milliseconds in fixedRate, fixedDelay or initialDelay, as text. */
+static const char *fold_interval(Sema *S, const ArgSpec *arg, int64_t least) {
+    if (check_value(S, arg->value).kind == TY_ERROR) return NULL;
+    int64_t n;
+    if (arg->value->type.kind != TY_INT || !const_int(arg->value, &n, 0)) {
+        error(S, arg->value->span, "@Scheduled argument '%s' must be a constant number of milliseconds; '%sString' takes "
+              "text such as \"30s\" or \"${key}\"", arg->name, arg->name);
+        return NULL;
+    }
+    if (n < least || n > 1000000000000) {
+        error(S, arg->value->span, "@Scheduled argument '%s' must be from %d to 1000000000000 milliseconds", arg->name,
+              (int)least);
+        return NULL;
+    }
+    char text[32];
+    snprintf(text, sizeof text, "%" PRId64, n);
+    return arena_strdup(S->arena, text);
+}
+
+static void fold_scheduled(Sema *S, MethodSym *m) {
+    enum { CRON, RATE, RATE_TEXT, DELAY, DELAY_TEXT, INITIAL, INITIAL_TEXT, COUNT };
+    const Annotation *a = m->scheduled_ann;
+    if (!a) return;
+    ArgSpec spec[COUNT] = {
+        {"cron", NULL, NULL}, {"fixedRate", NULL, NULL}, {"fixedRateString", NULL, NULL}, {"fixedDelay", NULL, NULL},
+        {"fixedDelayString", NULL, NULL}, {"initialDelay", NULL, NULL}, {"initialDelayString", NULL, NULL},
+    };
+    if (!annotation_args(S, a, spec, COUNT)) return;
+    const ArgSpec *which = NULL;
+    size_t given = 0;
+    for (size_t i = CRON; i <= DELAY_TEXT; i++) {
+        if (!spec[i].value) continue;
+        which = &spec[i];
+        given++;
+    }
+    if (given != 1) {
+        error(S, a->span, "@Scheduled needs exactly one of 'cron', 'fixedRate', 'fixedRateString', 'fixedDelay' and "
+              "'fixedDelayString'");
+        return;
+    }
+    size_t k = (size_t)(which - spec);
+    const char *text = k == RATE || k == DELAY ? fold_interval(S, which, 1) : fold_string(S, a, which->value);
+    if (!text) return;
+    if (k == CRON && !strstr(text, "${") && strcmp(text, "-") != 0) { /* else checked when the application starts */
+        coil_cron cron;
+        char why[256];
+        if (!coil_cron_parse(text, &cron, why, sizeof why)) error(S, which->value->span, "%s", why);
+    }
+    const ArgSpec *initial = spec[INITIAL].value ? &spec[INITIAL] : spec[INITIAL_TEXT].value ? &spec[INITIAL_TEXT] : NULL;
+    if (spec[INITIAL].value && spec[INITIAL_TEXT].value) {
+        error(S, a->span, "@Scheduled takes only one of 'initialDelay' and 'initialDelayString'");
+    } else if (initial && k == CRON) {
+        error(S, initial->value->span, "@Scheduled argument '%s' cannot be used with 'cron'", initial->name);
+    } else if (initial) {
+        m->schedule_initial = initial == &spec[INITIAL] ? fold_interval(S, initial, 0) : fold_string(S, a, initial->value);
+    }
+    m->schedule_kind = k == CRON ? "Cron" : k <= RATE_TEXT ? "FixedRate" : "FixedDelay";
+    m->schedule = text;
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -6369,6 +6596,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     for (size_t i = 0; i < c->method_count; i++) {
         if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
         fold_query(S, c, c->methods[i]);
+        fold_scheduled(S, c->methods[i]);
     }
     if (c->transactional_ann) {
         ArgSpec spec[] = {{"readOnly", NULL, NULL}};
@@ -6592,6 +6820,33 @@ static void wire_application(Sema *S, ClassSym *app) {
     vec_free(&beans);
 }
 
+/* Finds the classes whose methods lock: those with `synchronized` methods, and
+ * components with fields that change, as threads share them. Their fields can
+ * be a superclass's, so that locks, too. */
+static void find_monitors(Sema *S) {
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        for (size_t k = 0; k < c->method_count; k++) {
+            const MethodSym *m = c->methods[k];
+            if (!(m->modifiers & MOD_SYNCHRONIZED)) continue;
+            if (is_static_method(m)) c->has_class_monitor = true;
+            else c->has_monitor = true;
+        }
+        if (!is_bean_class(c) || c->is_repository) continue;
+        bool changes = false;
+        for (const ClassSym *s = c; s; s = s->superclass ? s->superclass->cls : NULL) {
+            for (size_t k = 0; k < s->field_count; k++) {
+                const FieldSym *f = s->fields[k];
+                changes = changes || (f->changes && !is_static_field(f) && !f->autowired);
+            }
+            for (size_t k = 0; k < s->method_count; k++) changes = changes || s->methods[k]->kind == MK_SETTER;
+        }
+        for (ClassSym *s = c; changes && s; s = s->superclass ? s->superclass->cls : NULL) {
+            s->guarded = s->has_monitor = true;
+        }
+    }
+}
+
 static void check_wiring(Sema *S) {
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
@@ -6727,6 +6982,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
     make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
+    make_lib_classes(&S, security_defs, sizeof security_defs / sizeof security_defs[0], LIB_UTIL);
     for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
         const char *q = annotation_defs[i].qualified;
         vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
@@ -6798,6 +7054,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
     for (size_t i = 0; i < S.classes.len; i++) check_json_names(&S, S.classes.items[i]);
     check_wiring(&S);
+    find_monitors(&S);
 
     FieldVec statics = {0};
     for (size_t i = 0; i < S.classes.len; i++) {

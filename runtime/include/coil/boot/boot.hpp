@@ -7,7 +7,7 @@
 // their @PostConstruct methods, starts a web server if the context has
 // controllers, and returns without blocking. When main returns, open
 // applications are closed newest first (calling @PreDestroy), unless one has
-// coil.main.keep-alive or a running web server: then the process runs until
+// coil.main.keep-alive, @Scheduled methods or a running web server: then the process runs until
 // SIGINT/SIGTERM, which close every application and exit 128 + signal.
 //
 // Properties, highest precedence first: --key=value arguments given to run,
@@ -17,6 +17,7 @@
 #pragma once
 
 #include <coil/runtime.hpp>
+#include <coil/boot/scheduling.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -102,13 +103,14 @@ struct State {
     std::vector<std::pair<String, String>> args; // --key=value, in first-seen order
     std::atomic<bool> active{false};
     bool keep_alive = false;
-    bool holds_process = false; // counted in keep_alive_open: keep-alive or a web server
+    bool holds_process = false; // counted in keep_alive_open: keep-alive, a web server or @Scheduled
     Int startup_date = 0;
     std::uint64_t number = 0;
     std::deque<BeanDef> beans;                     // in registration order
     std::vector<std::function<void()>> destroys;   // in creation order
     std::vector<web::Route> routes;
     std::unique_ptr<web::Server> server;
+    Scheduler scheduler;
     std::vector<std::pair<String, String>> server_props; // local.server.port
     std::shared_ptr<void> database; // a data::Database, see boot/database.hpp
     std::function<void()> close_database;
@@ -251,10 +253,12 @@ inline void destroy_beans(State &s) {
 
 inline void close(State &s) {
     Registry &r = registry();
+    if (!s.active) return; // also by a request, while the thread that closes waits for it
     std::lock_guard<std::recursive_mutex> lk(r.lifecycle);
     if (!s.active.exchange(false)) return;
     if (s.holds_process) r.keep_alive_open--;
     if (s.server) s.server->stop();
+    s.scheduler.stop();
     destroy_beans(s);
     if (s.close_database) s.close_database();
     wake();
@@ -413,6 +417,15 @@ inline Boolean flag(const State &s, const String &key, Boolean def) {
     return b.is_null() ? def : b.unchecked();
 }
 
+inline Int positive(const State &s, const String &key, Int def) {
+    Nullable<Int> n;
+    convert(s.property_or(key, rt::str(def)), n);
+    if (n.is_null() || n.unchecked() < 1 || n.unchecked() > 10000) {
+        throw fail("IllegalArgumentException", "Invalid value for '" + key + "': " + rt::str(n) + " (expected 1 to 10000)");
+    }
+    return n.unchecked();
+}
+
 inline void print_banner(const State &s, const Logger &log) {
     String mode = lower(trim(s.property_or("coil.main.banner-mode", "console")));
     if (mode == "off") return;
@@ -460,12 +473,16 @@ public:
     template <class T>
     void route(const char *method, const char *path, const char *produces, const char *handler,
                void (*fn)(T &, web::Exchange &));
+    // A @Scheduled method; `name` is "shop.Cleaner.sweep".
+    template <class T>
+    void schedule(const char *name, ScheduleText when, void (*fn)(T &));
     // The bean of type T, created (with its dependencies) on first need.
     template <class T>
     std::shared_ptr<Nullable<T>> get();
-    // Creates every bean, in registration order, then binds the routes.
+    // Creates every bean, in registration order, then binds the routes and
+    // the @Scheduled methods.
     void refresh();
-    bool has_routes() const { return !binders_.empty(); }
+    bool has_routes() const { return has_routes_; }
     detail::State &state() { return s_; }
 
 private:
@@ -475,6 +492,7 @@ private:
 
     detail::State &s_;
     std::vector<std::function<void()>> binders_;
+    bool has_routes_ = false;
 };
 
 // @Value and @Autowired field injection, for generated coil_boot_inject().
@@ -534,10 +552,38 @@ void Context::define(const char *name) {
 template <class T>
 void Context::route(const char *method, const char *path, const char *produces, const char *handler,
                     void (*fn)(T &, web::Exchange &)) {
+    has_routes_ = true;
     binders_.push_back([this, method, path, produces, handler, fn] {
         std::shared_ptr<Nullable<T>> bean = get<T>();
         s_.routes.push_back(web::make_route(method, path, produces, handler,
                                             [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }));
+    });
+}
+
+template <class T>
+void Context::schedule(const char *name, ScheduleText when, void (*fn)(T &)) {
+    binders_.push_back([this, name, when, fn] {
+        std::shared_ptr<Nullable<T>> bean = get<T>();
+        detail::Scheduler::Task t{when.kind, name, [bean, fn] { fn(bean->get("bean")); }};
+        try {
+            std::vector<String> visiting;
+            String text = detail::trim(s_.resolve(when.text, true, visiting));
+            if (text == "-") return; // Spring's way to turn a method off in the settings
+            if (when.kind == ScheduleText::Cron) {
+                char why[256];
+                if (!coil_cron_parse(text.c_str(), &t.cron, why, sizeof why)) {
+                    throw detail::fail("IllegalArgumentException", why);
+                }
+            } else {
+                t.every = detail::parse_interval(text);
+                if (t.every.count() < 1) throw detail::fail("IllegalArgumentException", "the interval must be positive");
+            }
+            if (when.initial) t.initial = detail::parse_interval(s_.resolve(when.initial, true, visiting));
+        } catch (const Panic &e) {
+            throw detail::fail("IllegalStateException",
+                               String("Encountered invalid @Scheduled method '") + name + "': " + e.what());
+        }
+        s_.scheduler.add(std::move(t));
     });
 }
 
@@ -756,12 +802,14 @@ inline ApplicationContext start(const std::vector<String> &argv) {
             }
             server_log.info("Coil web server initialized with port {} (http)", port);
         }
+        auto scheduler_threads = static_cast<std::size_t>(positive(*s, "coil.task.scheduling.pool.size", 1));
         try {
             ctx.refresh();
             if (web) {
                 s->server = std::make_unique<web::Server>(s->routes);
-                s->server->start(s->property_or("server.address", ""), port.unchecked());
+                s->server->bind(s->property_or("server.address", ""), port.unchecked());
                 s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
+                s->server->start(static_cast<std::size_t>(positive(*s, "server.threads.max", 200)));
                 server_log.info("Coil web server started on port {} (http) with context path '/'", s->server->port());
             }
         } catch (const std::exception &) {
@@ -769,8 +817,9 @@ inline ApplicationContext start(const std::vector<String> &argv) {
             throw;
         }
         s->keep_alive = flag(*s, "coil.main.keep-alive", false);
-        s->holds_process = s->keep_alive || s->server;
+        s->holds_process = s->keep_alive || s->server || !s->scheduler.empty();
         s->active = true;
+        s->scheduler.start(scheduler_threads);
         if (s->holds_process) r.keep_alive_open++;
         r.contexts.push_back(s);
         if (startup_info) {

@@ -13,7 +13,7 @@
 //   (tinyInt1isBit=true).
 #pragma once
 
-#include <coil/data/crypto.hpp>
+#include <coil/security/crypto.hpp>
 #include <coil/data/driver.hpp>
 #include <coil/net/socket.hpp>
 

@@ -1,0 +1,9 @@
+name = "scheduled"
+version = "1.0.0"
+
+[coil.main]
+banner-mode = "off"
+
+[jobs]
+off = "-"
+rate = "20ms"

@@ -34,8 +34,8 @@ public class ShopApp {
 after it runs. Pass it `main`'s arguments so that settings can be given on the command line.
 
 **When the program ends.** Once `main` returns, the program closes its applications and
-exits, unless one of them has a web server or sets `coil.main.keep-alive = true`. Those keep
-running until Ctrl+C or `SIGTERM`. The exit code is then 130 or 143, as with a JVM.
+exits, unless one of them has a web server, has `@Scheduled` methods or sets
+`coil.main.keep-alive = true`. Those keep running until Ctrl+C or `SIGTERM`. The exit code is then 130 or 143, as with a JVM.
 
 **Several applications.** A program can call `run` for more than one `@Application` class.
 Each has its own components and, if it has controllers, its own web server. They share
@@ -172,6 +172,69 @@ public class Cache {
 `@PostConstruct` runs after injection, and `@PreDestroy` when the application closes. Both
 take no parameters and can't be static. Dependencies are created first and destroyed last.
 
+## Scheduled methods
+
+`@Scheduled` runs a component's method again and again. There is nothing to switch on: Coil has
+no `@EnableScheduling`.
+
+```java
+// src/shop/Cleanup.cl
+module shop;
+
+import coil.Logger;
+import coil.boot.Component;
+import coil.boot.Scheduled;
+
+@Logger
+@Component
+public class Cleanup {
+
+    @Scheduled(fixedRate = 5000)
+    void heartbeat() {
+        log.info("still here");
+    }
+
+    @Scheduled(fixedDelayString = "${cleanup.pause:10m}", initialDelayString = "30s")
+    void removeOldCarts() {
+        log.info("removing old carts");
+    }
+
+    @Scheduled(cron = "0 0 3 * * MON-FRI")
+    void report() {
+        log.info("it is 3 o'clock on a weekday");
+    }
+}
+```
+
+| Argument | The method runs |
+| --- | --- |
+| `fixedRate` | Every so many milliseconds, counted from start to start |
+| `fixedDelay` | Again so many milliseconds after it has ended |
+| `cron` | At the times that a cron expression gives |
+| `initialDelay` | For the first time after so many milliseconds. Not with `cron` |
+
+Give one of the first three. `fixedRate`, `fixedDelay` and `initialDelay` are constants, such as
+`60 * 1000`. `fixedRateString`, `fixedDelayString` and `initialDelayString` take text instead:
+`"1500"`, `"30s"`, `"5m"`, `"2h"`, `"PT30S"`, or a [setting](#configuration), `"${key}"`.
+
+**Cron expressions** have Spring's six fields: second, minute, hour, day of the month, month and
+day of the week, in local time. Each is `*`, a number, a range `9-17`, a list `1,15` or steps
+`*/10`. Months and weekdays can be names, such as `JAN` and `MON`, and 0 and 7 are both Sunday.
+`L` is the last day of the month, `5L` its last Friday, `MON#2` its second Monday, and `15W` the
+weekday nearest to the 15th. `@hourly`, `@daily`, `@weekly`, `@monthly` and `@yearly` work too.
+`"-"` means never, so a setting can turn a method off. Mistakes are compile errors, unless the
+expression comes from a setting.
+
+- The method takes no parameters and can't be static. What it returns is ignored.
+- A method never overlaps itself. If a run takes longer than its `fixedRate`, the next one
+  starts late.
+- All scheduled methods of an application share **one thread**, so a slow one delays the others.
+  `coil.task.scheduling.pool.size` sets the number of threads.
+- An exception is logged, and the method runs again next time.
+- Scheduled methods run at the same time as web requests. See [Threads](web.md#threads).
+- They keep the program running, as a web server does. When the application closes, it waits for
+  those that are running.
+
 ## Configuration
 
 Settings come from three places. The first that has a key wins:
@@ -260,6 +323,7 @@ An element of an array is `shop.regions[0]`.
 | --- | --- | --- |
 | `server.port` | `8080` | Port to listen on. `0` picks a free one |
 | `server.address` | every interface | Address to listen on, such as `127.0.0.1` |
+| `server.threads.max` | `200` | How many requests are handled [at the same time](web.md#threads) |
 | `logging.level.root` | `INFO` | Lowest level to log |
 | `logging.level.<package or class>` | root's | The same, for part of the program. See [Logging](#logging) |
 | `database.*` | no database | See [Databases](database.md#connecting) |
@@ -267,6 +331,7 @@ An element of an array is `shop.regions[0]`.
 | `coil.main.banner-mode` | `console` | `console`, `log` or `off` |
 | `coil.main.log-startup-info` | `true` | Log the `Starting` and `Started` lines |
 | `coil.main.keep-alive` | `false` | Keep running without a web server |
+| `coil.task.scheduling.pool.size` | `1` | Threads for [`@Scheduled` methods](#scheduled-methods) |
 | `coil.main.web-application-type` | `servlet` | `none` starts no web server |
 
 Coil sets `coil.application.name` and `coil.application.version` from the `name` and `version`

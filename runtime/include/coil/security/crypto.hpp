@@ -1,10 +1,7 @@
-// The hashing the database drivers' authentication needs, so Coil links no
-// crypto library: MD5 (PostgreSQL md5), SHA-1 (MySQL mysql_native_password,
-// OAEP), SHA-256 / HMAC / PBKDF2 (PostgreSQL SCRAM-SHA-256, MySQL
-// caching_sha2_password), base64, and RSA-OAEP encryption with a PEM public
-// key (caching_sha2_password's full authentication without TLS).
-//
-// These are for authentication handshakes only, not general-purpose crypto.
+// Hashes and encodings, so Coil links no crypto library: MD5, SHA-1, SHA-2,
+// HMAC, PBKDF2, base64 and hex for coil.security and the database drivers'
+// authentication, and for the latter RSA-OAEP encryption with a PEM public key
+// (MySQL's caching_sha2_password without TLS).
 #pragma once
 
 #include <array>
@@ -16,10 +13,11 @@
 #include <vector>
 
 namespace coil {
-namespace data {
+namespace security {
 namespace crypto {
 
 using Bytes = std::string; // raw octets
+using Hash = Bytes (*)(const Bytes &);
 
 namespace detail {
 inline std::uint32_t rotl(std::uint32_t x, int n) { return (x << n) | (x >> (32 - n)); }
@@ -116,7 +114,10 @@ inline Bytes sha1(const Bytes &msg) {
     return out;
 }
 
-inline Bytes sha256(const Bytes &msg) {
+namespace detail {
+
+// SHA-256's compression function, for the 64 octets at p.
+inline void sha256_block(std::uint32_t (&h)[8], const unsigned char *p) {
     static const std::uint32_t K[64] = {
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
         0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -126,56 +127,160 @@ inline Bytes sha256(const Bytes &msg) {
         0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
         0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
         0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2};
-    std::uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-                          0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
-    Bytes m = detail::pad(msg, true);
-    using detail::rotr;
+    std::uint32_t w[64];
+    for (int i = 0; i < 16; ++i) w[i] = be32(p + 4 * i);
+    for (int i = 16; i < 64; ++i) {
+        std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+        std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+    for (int i = 0; i < 64; ++i) {
+        std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+        std::uint32_t ch = (e & f) ^ (~e & g);
+        std::uint32_t t1 = hh + S1 + ch + K[i] + w[i];
+        std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+        std::uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
+        std::uint32_t t2 = S0 + mj;
+        hh = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+    }
+    h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
+}
+
+struct Sha256State {
+    std::uint32_t h[8];
+};
+inline constexpr Sha256State sha256_start{{0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                                           0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19}};
+
+inline Bytes sha256_from(Sha256State s, const Bytes &msg) {
+    Bytes m = pad(msg, true);
     for (std::size_t off = 0; off < m.size(); off += 64) {
+        sha256_block(s.h, reinterpret_cast<const unsigned char *>(m.data() + off));
+    }
+    Bytes out;
+    for (std::uint32_t v : s.h) put_be32(out, v);
+    return out;
+}
+
+inline std::uint64_t rotr64(std::uint64_t x, int n) { return (x >> n) | (x << (64 - n)); }
+
+// SHA-512, and SHA-384 with another start and fewer octets of the result.
+inline Bytes sha512_from(const std::uint64_t (&start)[8], const Bytes &msg) {
+    static const std::uint64_t K[80] = {
+        0x428a2f98d728ae22, 0x7137449123ef65cd, 0xb5c0fbcfec4d3b2f, 0xe9b5dba58189dbbc, 0x3956c25bf348b538,
+        0x59f111f1b605d019, 0x923f82a4af194f9b, 0xab1c5ed5da6d8118, 0xd807aa98a3030242, 0x12835b0145706fbe,
+        0x243185be4ee4b28c, 0x550c7dc3d5ffb4e2, 0x72be5d74f27b896f, 0x80deb1fe3b1696b1, 0x9bdc06a725c71235,
+        0xc19bf174cf692694, 0xe49b69c19ef14ad2, 0xefbe4786384f25e3, 0x0fc19dc68b8cd5b5, 0x240ca1cc77ac9c65,
+        0x2de92c6f592b0275, 0x4a7484aa6ea6e483, 0x5cb0a9dcbd41fbd4, 0x76f988da831153b5, 0x983e5152ee66dfab,
+        0xa831c66d2db43210, 0xb00327c898fb213f, 0xbf597fc7beef0ee4, 0xc6e00bf33da88fc2, 0xd5a79147930aa725,
+        0x06ca6351e003826f, 0x142929670a0e6e70, 0x27b70a8546d22ffc, 0x2e1b21385c26c926, 0x4d2c6dfc5ac42aed,
+        0x53380d139d95b3df, 0x650a73548baf63de, 0x766a0abb3c77b2a8, 0x81c2c92e47edaee6, 0x92722c851482353b,
+        0xa2bfe8a14cf10364, 0xa81a664bbc423001, 0xc24b8b70d0f89791, 0xc76c51a30654be30, 0xd192e819d6ef5218,
+        0xd69906245565a910, 0xf40e35855771202a, 0x106aa07032bbd1b8, 0x19a4c116b8d2d0c8, 0x1e376c085141ab53,
+        0x2748774cdf8eeb99, 0x34b0bcb5e19b48a8, 0x391c0cb3c5c95a63, 0x4ed8aa4ae3418acb, 0x5b9cca4f7763e373,
+        0x682e6ff3d6b2b8a3, 0x748f82ee5defb2fc, 0x78a5636f43172f60, 0x84c87814a1f0ab72, 0x8cc702081a6439ec,
+        0x90befffa23631e28, 0xa4506cebde82bde9, 0xbef9a3f7b2c67915, 0xc67178f2e372532b, 0xca273eceea26619c,
+        0xd186b8c721c0c207, 0xeada7dd6cde0eb1e, 0xf57d4f7fee6ed178, 0x06f067aa72176fba, 0x0a637dc5a2c898a6,
+        0x113f9804bef90dae, 0x1b710b35131c471b, 0x28db77f523047d84, 0x32caab7b40c72493, 0x3c9ebe0a15c9bebc,
+        0x431d67c49c100d4c, 0x4cc5d4becb3e42b6, 0x597f299cfc657e2a, 0x5fcb6fab3ad6faec, 0x6c44198c4a475817};
+    std::uint64_t h[8];
+    for (int i = 0; i < 8; ++i) h[i] = start[i];
+    Bytes m = msg;
+    m += static_cast<char>(0x80);
+    while (m.size() % 128 != 120) m += '\0'; // the length has 128 bits, of which the upper 64 are 0
+    std::uint64_t bits = static_cast<std::uint64_t>(msg.size()) * 8;
+    put_be32(m, static_cast<std::uint32_t>(bits >> 32));
+    put_be32(m, static_cast<std::uint32_t>(bits));
+    for (std::size_t off = 0; off < m.size(); off += 128) {
         const unsigned char *p = reinterpret_cast<const unsigned char *>(m.data() + off);
-        std::uint32_t w[64];
-        for (int i = 0; i < 16; ++i) w[i] = detail::be32(p + 4 * i);
-        for (int i = 16; i < 64; ++i) {
-            std::uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
-            std::uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        std::uint64_t w[80];
+        for (int i = 0; i < 16; ++i) w[i] = (std::uint64_t(be32(p + 8 * i)) << 32) | be32(p + 8 * i + 4);
+        for (int i = 16; i < 80; ++i) {
+            std::uint64_t s0 = rotr64(w[i - 15], 1) ^ rotr64(w[i - 15], 8) ^ (w[i - 15] >> 7);
+            std::uint64_t s1 = rotr64(w[i - 2], 19) ^ rotr64(w[i - 2], 61) ^ (w[i - 2] >> 6);
             w[i] = w[i - 16] + s0 + w[i - 7] + s1;
         }
-        std::uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
-        for (int i = 0; i < 64; ++i) {
-            std::uint32_t S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
-            std::uint32_t ch = (e & f) ^ (~e & g);
-            std::uint32_t t1 = hh + S1 + ch + K[i] + w[i];
-            std::uint32_t S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
-            std::uint32_t mj = (a & b) ^ (a & c) ^ (b & c);
-            std::uint32_t t2 = S0 + mj;
+        std::uint64_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 80; ++i) {
+            std::uint64_t S1 = rotr64(e, 14) ^ rotr64(e, 18) ^ rotr64(e, 41);
+            std::uint64_t t1 = hh + S1 + ((e & f) ^ (~e & g)) + K[i] + w[i];
+            std::uint64_t S0 = rotr64(a, 28) ^ rotr64(a, 34) ^ rotr64(a, 39);
+            std::uint64_t t2 = S0 + ((a & b) ^ (a & c) ^ (b & c));
             hh = g, g = f, f = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
         }
         h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f, h[6] += g, h[7] += hh;
     }
     Bytes out;
-    for (std::uint32_t v : h) detail::put_be32(out, v);
+    for (std::uint64_t v : h) {
+        put_be32(out, static_cast<std::uint32_t>(v >> 32));
+        put_be32(out, static_cast<std::uint32_t>(v));
+    }
     return out;
 }
 
-inline Bytes hmac_sha256(const Bytes &key, const Bytes &msg) {
-    Bytes k = key.size() > 64 ? sha256(key) : key;
-    k.resize(64, '\0');
-    Bytes ipad(64, '\0'), opad(64, '\0');
-    for (int i = 0; i < 64; ++i) {
+} // namespace detail
+
+inline Bytes sha256(const Bytes &msg) { return detail::sha256_from(detail::sha256_start, msg); }
+inline Bytes sha224(const Bytes &msg) {
+    return detail::sha256_from({{0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939,
+                                 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4}}, msg).substr(0, 28);
+}
+inline Bytes sha512(const Bytes &msg) {
+    static const std::uint64_t start[8] = {0x6a09e667f3bcc908, 0xbb67ae8584caa73b, 0x3c6ef372fe94f82b,
+                                           0xa54ff53a5f1d36f1, 0x510e527fade682d1, 0x9b05688c2b3e6c1f,
+                                           0x1f83d9abfb41bd6b, 0x5be0cd19137e2179};
+    return detail::sha512_from(start, msg);
+}
+inline Bytes sha384(const Bytes &msg) {
+    static const std::uint64_t start[8] = {0xcbbb9d5dc1059ed8, 0x629a292a367cd507, 0x9159015a3070dd17,
+                                           0x152fecd8f70e5939, 0x67332667ffc00b31, 0x8eb44a8768581511,
+                                           0xdb0c2e0d64f98fa7, 0x47b5481dbefa4fa4};
+    return detail::sha512_from(start, msg).substr(0, 48);
+}
+
+// `block`: the hash's block size, 128 octets for SHA-384 and SHA-512 and 64 for the others.
+inline Bytes hmac(Hash hash, std::size_t block, const Bytes &key, const Bytes &msg) {
+    Bytes k = key.size() > block ? hash(key) : key;
+    k.resize(block, '\0');
+    Bytes ipad(block, '\0'), opad(block, '\0');
+    for (std::size_t i = 0; i < block; ++i) {
         ipad[i] = static_cast<char>(k[i] ^ 0x36);
         opad[i] = static_cast<char>(k[i] ^ 0x5c);
     }
-    return sha256(opad + sha256(ipad + msg));
+    return hash(opad + hash(ipad + msg));
 }
+inline Bytes hmac_sha256(const Bytes &key, const Bytes &msg) { return hmac(sha256, 64, key, msg); }
 
 // PBKDF2-HMAC-SHA256 with one output block: SCRAM's Hi(password, salt, i).
 inline Bytes pbkdf2_sha256(const Bytes &password, const Bytes &salt, std::uint32_t iterations) {
+    // After the first, each round hashes 32 octets twice. The blocks with the
+    // key are the same every time, so their state is kept.
+    Bytes k = password.size() > 64 ? sha256(password) : password;
+    k.resize(64, '\0');
+    detail::Sha256State inner = detail::sha256_start, outer = detail::sha256_start;
+    unsigned char b[64];
+    for (int i = 0; i < 64; ++i) b[i] = static_cast<unsigned char>(k[i] ^ 0x36);
+    detail::sha256_block(inner.h, b);
+    for (int i = 0; i < 64; ++i) b[i] = static_cast<unsigned char>(k[i] ^ 0x5c);
+    detail::sha256_block(outer.h, b);
+
     Bytes u = hmac_sha256(password, salt + Bytes("\0\0\0\1", 4));
-    Bytes out = u;
+    unsigned char block[64] = {0}; // 32 octets, and the padding of a message of 96
+    for (int i = 0; i < 32; ++i) block[i] = static_cast<unsigned char>(u[i]);
+    block[32] = 0x80;
+    block[62] = 0x03; // 768 bits
+    auto half = [&block](const detail::Sha256State &from) {
+        detail::Sha256State s = from;
+        detail::sha256_block(s.h, block);
+        for (int i = 0; i < 32; ++i) block[i] = static_cast<unsigned char>(s.h[i / 4] >> (24 - 8 * (i % 4)));
+    };
     for (std::uint32_t i = 1; i < iterations; ++i) {
-        u = hmac_sha256(password, u);
-        for (std::size_t j = 0; j < out.size(); ++j) out[j] = static_cast<char>(out[j] ^ u[j]);
+        half(inner);
+        half(outer);
+        for (int j = 0; j < 32; ++j) u[j] = static_cast<char>(u[j] ^ block[j]);
     }
-    return out;
+    return u;
 }
 
 inline Bytes xor_bytes(const Bytes &a, const Bytes &b) {
@@ -213,6 +318,29 @@ inline std::string base64(const Bytes &b) {
         s += t[v >> 18], s += t[(v >> 12) & 63], s += t[(v >> 6) & 63], s += '=';
     }
     return s;
+}
+
+// RFC 4648's URL-safe alphabet, without padding.
+inline std::string base64url(const Bytes &b) {
+    std::string s = base64(b);
+    while (!s.empty() && s.back() == '=') s.pop_back();
+    for (char &c : s) c = c == '+' ? '-' : c == '/' ? '_' : c;
+    return s;
+}
+
+// False if `s` is not pairs of hex digits.
+inline bool unhex(const std::string &s, Bytes &out) {
+    out.clear();
+    if (s.size() % 2) return false;
+    int acc = 0;
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        int v = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+        if (v < 0) return false;
+        acc = i % 2 ? acc * 16 + v : v;
+        if (i % 2) out += static_cast<char>(acc);
+    }
+    return true;
 }
 
 // Decodes base64, skipping whitespace (PEM line breaks). Throws on bad input.
@@ -431,5 +559,9 @@ inline Bytes rsa_oaep_sha1_encrypt(const RsaPublicKey &key, const Bytes &msg) {
 }
 
 } // namespace crypto
-} // namespace data
+} // namespace security
+
+namespace data {
+namespace crypto = ::coil::security::crypto;
+}
 } // namespace coil

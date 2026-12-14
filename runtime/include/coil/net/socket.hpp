@@ -245,6 +245,18 @@ inline void wake(socket_t w) {
 #endif
 }
 
+// Takes what wake() wrote, so that the next poll() waits again.
+inline void drain(socket_t r) {
+    char buf[64];
+#ifdef _WIN32
+    while (::recv(r, buf, sizeof buf, 0) > 0) {
+    }
+#else
+    while (::read(r, buf, sizeof buf) > 0) {
+    }
+#endif
+}
+
 // ---- Client connections (coil.data's database drivers) ---------------------
 
 // A connected, blocking TCP stream that owns its socket. Reads and writes

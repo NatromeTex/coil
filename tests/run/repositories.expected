@@ -1,3 +1,5 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
  INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
  INFO coil.data.Database : Created table 'country' for entity 'shop.data.Country'
  INFO coil.data.Database : Created table 'customer' for entity 'shop.data.Customer'
@@ -66,5 +68,7 @@
  INFO shop.Main : -- a class of our own
  INFO shop.Main : 1 Optional[FR=France] false
  INFO shop.Main : []
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
 --- stderr
 --- exit 0

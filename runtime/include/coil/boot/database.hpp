@@ -3,9 +3,10 @@
 // its repositories.
 //
 // open_database() runs before the application's components are created. The
-// connection stays open until the application closes.
+// connections stay open until the application closes.
 #pragma once
 
+#include <coil/data/data.hpp>
 #include <coil/data/store.hpp>
 #include <coil/runtime.hpp>
 
@@ -51,9 +52,18 @@ inline void open_database(detail::State &s, const std::vector<data::TableDef> &t
         }
         return c;
     };
+    static const Logger pool_log("coil.data.BurnBabyBurn");
+    static std::atomic<int> pools{0};
+    data::PoolSettings pool;
+    pool.maximum_size = static_cast<std::size_t>(detail::positive(s, "database.pool.maximum-size", 10));
+    pool.connection_timeout = detail::parse_interval(s.property_or("database.pool.connection-timeout", "30s"));
+    pool.max_lifetime = detail::parse_interval(s.property_or("database.pool.max-lifetime", "30m"));
     std::shared_ptr<data::Database> db;
     try {
-        db = std::make_shared<data::Database>(open, [](const String &sql) { log.debug("{}", sql); });
+        pool.name += "-" + std::to_string(++pools);
+        pool_log.info("{} - Starting...", pool.name);
+        db = std::make_shared<data::Database>(open, [](const String &sql) { log.debug("{}", sql); }, pool);
+        pool_log.info("{} - Start completed.", pool.name);
     } catch (const data::SQLException &e) {
         String why = e.getMessage();
         std::size_t at = why.find(url); // an unsupported URL is quoted in full
@@ -61,22 +71,26 @@ inline void open_database(detail::State &s, const std::vector<data::TableDef> &t
         throw detail::fail("BeanCreationException", "Error creating bean with name 'dataSource': Cannot connect to " +
                                                         detail::shown_url(url) + ": " + why);
     }
-    data::Connection &connection = db->connection();
-    log.info("Connected to {} {} at {}", String(connection.product_name()), String(connection.product_version()),
-             detail::shown_url(url));
-
     try {
-        data::Schema schema(
-            connection, [](const String &what) { log.info("{}", what); },
-            [](const String &sql) { log.debug("{}", sql); });
-        if (mode == "update") schema.update(tables);
-        if (mode == "validate") schema.validate(tables);
+        db->with_connection([&](data::Connection &connection) {
+            log.info("Connected to {} {} at {}", String(connection.product_name()),
+                     String(connection.product_version()), detail::shown_url(url));
+            data::Schema schema(
+                connection, [](const String &what) { log.info("{}", what); },
+                [](const String &sql) { log.debug("{}", sql); });
+            if (mode == "update") schema.update(tables);
+            if (mode == "validate") schema.validate(tables);
+        });
     } catch (const data::SQLException &e) {
         throw detail::fail("BeanCreationException",
                            "Error creating bean with name 'entityManagerFactory': " + e.getMessage());
     }
     s.database = db;
-    s.close_database = [db] { db->close(); };
+    s.close_database = [db] {
+        pool_log.info("{} - Shutdown initiated...", db->pool().name());
+        db->close();
+        pool_log.info("{} - Shutdown completed.", db->pool().name());
+    };
 }
 
 // The application's database, for its repositories and @Transactional methods.

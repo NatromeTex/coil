@@ -1,0 +1,13 @@
+PARALLEL 20 GET /meet
+###
+GET /met
+###
+PARALLEL 40 POST /add
+###
+GET /total
+###
+PARALLEL 30 POST /transfer
+###
+PARALLEL 40 GET /read
+###
+GET /balances

@@ -10,6 +10,7 @@ behaviour. This page lists what exists. `coil.boot` is described in
 | no import needed | `String`, `Int`, `Double`, `Float`, `Boolean`, `Char`, `Object`, `Class`, `Runnable`, `Comparable` |
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
 | `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
+| `coil.security` | `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -175,8 +176,60 @@ A web handler that returns an empty `Optional` answers `null`.
 | `Random` | `new Random([seed])`, `nextInt([bound])`, `nextInt(from, to)`, `nextDouble()`, `nextBoolean()`, `setSeed(n)` |
 | `UUID` | `randomUUID()`, `fromString(s)`, `compareTo(u)` |
 
-`Random` is not suitable for passwords or tokens. With the same seed it gives the same
-numbers as Java's.
+`Random` is not suitable for passwords or tokens: use [`SecureRandom`](#security). With the same
+seed it gives the same numbers as Java's.
+
+## Security
+
+`coil.security` works with texts, which it hashes and encodes as UTF-8.
+
+**Passwords.** Store what `encode` returns, and check a login with `matches`:
+
+```java
+// src/shop/Logins.cl
+module shop;
+
+import coil.boot.Component;
+import coil.security.BCryptPasswordEncoder;
+import coil.security.SecureRandom;
+
+@Component
+public class Logins {
+    private BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+
+    public String register(String password) {
+        return encoder.encode(password);        // $2a$10$...
+    }
+
+    public Boolean login(String password, String stored) {
+        return encoder.matches(password, stored);
+    }
+
+    public String newToken() {
+        return SecureRandom.nextToken(32);
+    }
+}
+```
+
+| Class | Members |
+| --- | --- |
+| `BCryptPasswordEncoder` | `new BCryptPasswordEncoder([strength])`, `encode(password)`, `matches(password, encoded)`, `upgradeEncoding(encoded)` |
+| `Pbkdf2PasswordEncoder` | `new Pbkdf2PasswordEncoder([secret[, saltLength, iterations]])`, `encode(password)`, `matches(password, encoded)` |
+| `DigestUtils` | `md5Hex(s)`, `sha1Hex(s)`, `sha224Hex(s)`, `sha256Hex(s)`, `sha384Hex(s)`, `sha512Hex(s)`, `isEqual(a, b)` |
+| `HmacUtils` | `hmacMd5Hex(key, s)`, `hmacSha1Hex`, `hmacSha256Hex`, `hmacSha384Hex`, `hmacSha512Hex`, `hmacSha256Base64`, `hmacSha512Base64` |
+| `SecureRandom` | `nextInt([bound])`, `nextHex(bytes)`, `nextToken(bytes)`, which is URL-safe. All static |
+| `Base64` | `encode(s)`, `decode(s)`, `encodeUrlSafe(s)`, `decodeUrlSafe(s)` |
+| `Hex` | `encode(s)`, `decode(s)` |
+
+- The encoders are Spring Security's: each can check what the other framework stored.
+  `strength` is 4 to 31, 10 by default, and each step takes twice as long.
+- bcrypt takes passwords of up to 72 bytes. `encode` throws an `IllegalArgumentException` for
+  longer ones.
+- MD5 and SHA-1 are broken. Use them only where another system asks for them, and none of
+  `DigestUtils` for passwords.
+- Compare tokens and signatures with `DigestUtils.isEqual`, whose time doesn't tell how much was
+  right.
+- There is no encryption, such as AES, and no JWT yet.
 
 ## Logging
 

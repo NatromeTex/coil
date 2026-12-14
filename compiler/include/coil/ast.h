@@ -324,6 +324,7 @@ typedef enum {
     MOD_FINAL = 1u << 4,
     MOD_ABSTRACT = 1u << 5,
     MOD_DEFAULT = 1u << 6, /* interface default method */
+    MOD_SYNCHRONIZED = 1u << 7,
 } Modifier;
 
 /* <T extends A & B>: a type parameter of a class or method. */

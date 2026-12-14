@@ -1,7 +1,9 @@
-// coil.data unit tests that need no database: hashing vectors, SCRAM,
-// base64, URL parsing, placeholder scanning, value conversions.
-#include <coil/runtime.hpp>
+// Unit tests that need no database server: hashing vectors, SCRAM, base64, URL
+// parsing, placeholder scanning, value conversions, the connection pool's
+// limit and cron expressions.
+#include <coil/boot/boot.hpp>
 #include <coil/data/data.hpp>
+#include <coil/data/session.hpp>
 
 #include <cstdio>
 
@@ -36,6 +38,24 @@ static std::string throws(F f) {
         return e.getSQLState() + " " + e.getMessage();
     }
     return "(no exception)";
+}
+
+// The first time after `from` ("2026-12-15 10:00:00") that the expression matches.
+static std::string next(const char *cron, const char *from) {
+    coil_cron c;
+    char why[256];
+    if (!coil_cron_parse(cron, &c, why, sizeof why)) return why;
+    std::tm t{};
+    std::sscanf(from, "%d-%d-%d %d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec);
+    t.tm_year -= 1900;
+    t.tm_mon--;
+    t.tm_isdst = -1;
+    std::time_t at = 0;
+    if (!coil::boot::detail::cron_next(c, std::mktime(&t), at)) return "never";
+    coil::rt::local_time(at, t);
+    char out[32];
+    std::strftime(out, sizeof out, "%Y-%m-%d %H:%M:%S", &t);
+    return out;
 }
 
 int main() {
@@ -132,6 +152,56 @@ int main() {
         CHECK_EQ(SqlValue::of_bool(true).as_text(), std::string("true"));
         CHECK_EQ(throws([] { SqlValue::of_text("abc").as_int(); }),
                  std::string("22018 Cannot convert value 'abc' to an integer"));
+    }
+
+    // Cron expressions. 2026-12-15 is a Tuesday.
+    {
+        const char *now = "2026-12-15 10:00:14";
+        auto is = [](const char *s) { return std::string(s); };
+        CHECK_EQ(next("*/15 * * * * *", now), is("2026-12-15 10:00:15"));
+        CHECK_EQ(next("14 0 10 * * *", now), is("2026-12-16 10:00:14")); // after now, not at it
+        CHECK_EQ(next("0 30 10-12/2 * * SUN", now), is("2026-12-20 10:30:00"));
+        CHECK_EQ(next("0 0 3 * * MON-FRI", "2026-12-18 03:00:00"), is("2026-12-21 03:00:00"));
+        CHECK_EQ(next("0 0 0 * * 0,7", now), is("2026-12-20 00:00:00"));
+        CHECK_EQ(next("0 0 0 L * *", "2027-02-10 00:00:00"), is("2027-02-28 00:00:00"));
+        CHECK_EQ(next("0 0 12 * * MON#2", now), is("2027-01-11 12:00:00"));
+        CHECK_EQ(next("0 0 0 * * 5L", now), is("2026-12-25 00:00:00"));
+        CHECK_EQ(next("0 0 0 15W * *", "2027-05-01 00:00:00"), is("2027-05-14 00:00:00"));
+        CHECK_EQ(next("0 0 0 29 FEB *", now), is("2028-02-29 00:00:00"));
+        CHECK_EQ(next("0 0 0 30 2 *", now), is("never"));
+        CHECK_EQ(next("@monthly", now), is("2027-01-01 00:00:00"));
+        CHECK_EQ(next("0 0 24 * * *", now), is("'24' is not valid for the hour in cron expression \"0 0 24 * * *\""));
+    }
+
+    // The pool: a thread without a place waits, and gives up in time.
+    {
+        PoolSettings settings;
+        settings.connection_timeout = std::chrono::milliseconds(50);
+        Database db([] { return DriverManager::getConnection("jdbc:sqlite::memory:"); }, [](const std::string &) {}, settings);
+        db.run("create table t (n integer)");
+        std::string error;
+        auto insert = [&] {
+            try {
+                db.run("insert into t values (1)");
+                error = "";
+            } catch (const coil::Panic &e) {
+                error = e.what();
+            }
+        };
+        {
+            Transaction tx(db);
+            insert(); // this thread has the connection
+            CHECK_EQ(error, std::string());
+            std::thread(insert).join();
+            CHECK_EQ(error, std::string("DataAccessResourceFailureException: Unable to acquire JDBC Connection [BurnBabyBurn - "
+                                        "Connection is not available, request timed out after 50ms (active=1, waiting=0)]"));
+        } // rolled back
+        std::thread(insert).join();
+        CHECK_EQ(error, std::string());
+        CHECK_EQ(db.run("select n from t").rows.size(), std::size_t(1));
+        db.close();
+        insert();
+        CHECK_EQ(error, std::string("IllegalStateException: The application's database connection has been closed"));
     }
 
     std::printf("unit: %d checks, %d failed\n", checks, failures);

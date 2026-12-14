@@ -22,6 +22,8 @@
 #include <utility>
 #include <vector>
 
+#include <coil/lang/monitor.hpp>
+
 namespace coil {
 
 // ---- Builtin types --------------------------------------------------------
@@ -56,23 +58,24 @@ class Object {
 public:
     Object() = default;
     Object(const Object &) noexcept {}
-    Object(Object &&o) noexcept : id_(o.id_) { o.id_ = 0; }
+    Object(Object &&o) noexcept : id_(o.id_.exchange(0, std::memory_order_relaxed)) {}
     Object &operator=(const Object &o) noexcept {
-        if (this != &o) id_ = 0;
+        if (this != &o) id_.store(0, std::memory_order_relaxed);
         return *this;
     }
     Object &operator=(Object &&o) noexcept {
-        if (this != &o) {
-            id_ = o.id_;
-            o.id_ = 0;
-        }
+        if (this != &o) id_.store(o.id_.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
         return *this;
     }
     ~Object() = default;
 
-    std::uint64_t identity() const {
-        if (id_ == 0) id_ = ++next_id();
-        return id_;
+    std::uint64_t identity() const { // requests share components, so several threads may ask
+        std::uint64_t id = id_.load(std::memory_order_relaxed);
+        if (id == 0) {
+            std::uint64_t mine = ++next_id();
+            if (id_.compare_exchange_strong(id, mine, std::memory_order_relaxed)) id = mine;
+        }
+        return id;
     }
 
 private:
@@ -80,7 +83,7 @@ private:
         static std::atomic<std::uint64_t> n{0};
         return n;
     }
-    mutable std::uint64_t id_ = 0;
+    mutable std::atomic<std::uint64_t> id_{0};
 };
 
 // ---- Polymorphism -----------------------------------------------------------
@@ -722,6 +725,7 @@ int run_main(F &&body) {
 #include <coil/util/time.hpp>
 #include <coil/lang/class.hpp>
 #include <coil/util/optional.hpp>
+#include <coil/security/security.hpp>
 #include <coil/data/repository.hpp>
 #include <coil/boot/convert.hpp>
 #include <coil/web/web.hpp>

@@ -1258,6 +1258,34 @@ static const ClassSym *database_holder(const ClassSym *c) {
     return found;
 }
 
+/* The topmost class of c's chain that has a monitor: it holds it. */
+static const ClassSym *monitor_holder(const ClassSym *c) {
+    const ClassSym *found = NULL;
+    for (; c; c = c->superclass ? c->superclass->cls : NULL) {
+        if (c->has_monitor) found = c;
+    }
+    return found;
+}
+
+/* Can the component's methods use the application's database, also through
+ * the components it has? Those don't form a circle. */
+static bool reaches_database(const ClassSym *c) {
+    if (c->is_repository) return true;
+    for (; uses_data && c; c = c->superclass ? c->superclass->cls : NULL) {
+        if (c->transactional) return true;
+        for (size_t i = 0; i < c->field_count; i++) {
+            if (c->fields[i]->autowired && reaches_database(c->fields[i]->type.cls)) return true;
+        }
+    }
+    return false;
+}
+
+/* The monitor that calling m locks: the object's, the class's or none. */
+static const char *locked_by(const MethodSym *m) {
+    if (is_static(m->modifiers)) return m->modifiers & MOD_SYNCHRONIZED ? "coil_class_monitor" : NULL;
+    return m->owner->guarded || (m->modifiers & MOD_SYNCHRONIZED) ? "this->coil_monitor" : NULL;
+}
+
 /* The no-argument constructor Jackson creates a request body with, if any. */
 static const MethodSym *json_ctor(const ClassSym *c) {
     for (size_t i = 0; i < c->ctor_count; i++) {
@@ -1393,6 +1421,8 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
                           "    void coil_boot_destroy(const ::coil::String &coil_bean);\n");
     }
     if (database_holder(c) == c) sb_append(g->out, "    std::shared_ptr<::coil::data::Database> coil_db;\n");
+    if (monitor_holder(c) == c) sb_append(g->out, "    ::coil::rt::Monitor coil_monitor;\n");
+    if (c->has_class_monitor) sb_append(g->out, "    static inline ::coil::rt::Monitor coil_class_monitor;\n");
     if (c->is_application) sb_append(g->out, "    static void coil_boot_context(::coil::boot::Context &coil_ctx);\n");
     for (size_t i = 0; i < c->method_count; i++) {
         if (!c->methods[i]->route_path) continue;
@@ -1719,6 +1749,9 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     emit_ident(g, c->name);
     sb_append(g->out, "::coil_boot_inject([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
     if (database_holder(c)) sb_append(g->out, "    this->coil_db = ::coil::boot::database_of(coil_inject.state());\n");
+    if (monitor_holder(c) && uses_data && reaches_database(c)) {
+        sb_append(g->out, "    this->coil_monitor.resource = ::coil::boot::database_of(coil_inject.state());\n");
+    }
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         if (f->autowired) {
@@ -2022,6 +2055,26 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
             sb_printf(g->out, ", \"%s." SV_FMT "\", &", b->qualified, SV_ARG(m->name));
             emit_class_name(g, b);
             sb_printf(g->out, "::coil_route%u);\n", m->route_index);
+        }
+    }
+    for (size_t i = 0; i < app->bean_count; i++) {
+        const ClassSym *b = app->beans[i];
+        for (size_t k = 0; k < b->method_count; k++) {
+            const MethodSym *m = b->methods[k];
+            if (!m->schedule) continue;
+            sb_append(g->out, "    coil_ctx.schedule<");
+            emit_class_name(g, b);
+            sb_printf(g->out, ">(\"%s." SV_FMT "\", {::coil::boot::ScheduleText::%s, ", b->qualified, SV_ARG(m->name),
+                      m->schedule_kind);
+            emit_c_string(g, m->schedule);
+            sb_append(g->out, ", ");
+            if (m->schedule_initial) emit_c_string(g, m->schedule_initial);
+            else sb_append(g->out, "nullptr");
+            sb_append(g->out, "}, [](");
+            emit_class_name(g, b);
+            sb_append(g->out, " &coil_bean) { coil_bean.");
+            emit_method_name(g, m);
+            sb_append(g->out, "(); });\n");
         }
     }
     sb_append(g->out, "}\n}\n\n");
@@ -2361,6 +2414,8 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     emit_method_name(g, m);
     emit_params(g, m);
     sb_append(g->out, " ");
+    const char *monitor = m->kind == MK_BRIDGE ? NULL : locked_by(m);
+    if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
     if (m->kind == MK_BRIDGE) {
         sb_append(g->out, "{\n    return this->");
         emit_method_name(g, m->target);
@@ -2376,6 +2431,7 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     } else {
         emit_synthetic_body(g, m);
     }
+    if (monitor) sb_append(g->out, "\n}");
     sb_append(g->out, "\n}\n\n");
 }
 

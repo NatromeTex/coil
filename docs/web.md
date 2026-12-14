@@ -291,13 +291,49 @@ return the status you want.
   in front of it.
 - Set the port and address with `server.port` and `server.address`. See
   [all settings](applications.md#settings-that-coil-reads).
-- Ctrl+C or `SIGTERM` lets the current request finish, then closes the application.
+- Ctrl+C or `SIGTERM` lets the current requests finish, for up to 30 seconds, then closes the
+  application.
 
 ### Threads
 
-Each application handles **one request at a time**. That makes it safe to keep data in a
-component's fields without locks, and it means that a slow handler holds up all other
-requests.
+Requests are handled **at the same time**, each on a thread of its own. `server.threads.max`
+is the limit, 200 by default. More requests than that wait.
 
-`main` continues on its own thread after `run` returns, and other applications in the same
-program have theirs. Coil has no locks yet, so don't share data between them in static fields.
+All of them share your components. You can still keep data in a component's fields:
+
+```java
+// src/shop/Visits.cl
+module shop;
+
+import coil.boot.Component;
+import coil.util.Map;
+
+@Component
+public class Visits {
+    private Map<String, Int> counts = new Map<>();
+
+    public Int add(String page) {
+        counts.put(page, counts.getOrDefault(page, 0) + 1);
+        return counts.get(page);
+    }
+}
+```
+
+- **If a component's methods change its fields, Coil runs its methods one at a time.** A thread
+  that calls one waits until the others are done with that component, as if every method were
+  `synchronized`. Spring doesn't do this.
+- Components that only read their fields don't wait. Most controllers, and services that only
+  use repositories, are like that. Neither `@Autowired` fields nor what `@PostConstruct` sets
+  count as changes.
+- So keep fields that change in a small component of their own. In a controller, they would make
+  all its requests wait for each other.
+- Two calls are two steps. Between `visits.has(x)` and `visits.add(x)`, another request can run.
+  Write one method that does both.
+- The lock covers methods, not fields. Don't read or write another component's fields directly.
+
+Static fields aren't protected. Change and read them in
+[`static synchronized` methods](language.md#synchronized-methods). `coil` warns if a component
+changes one elsewhere.
+
+[`@Scheduled` methods](applications.md#scheduled-methods) and `main`, which continues after
+`run` returns, have threads of their own, and the same rules apply.

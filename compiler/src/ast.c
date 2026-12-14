@@ -45,7 +45,7 @@ static void print_modifiers(Dumper *d, unsigned mods) {
     } names[] = {
         {MOD_PUBLIC, "public"},       {MOD_PRIVATE, "private"}, {MOD_PROTECTED, "protected"},
         {MOD_STATIC, "static"},       {MOD_FINAL, "final"},     {MOD_ABSTRACT, "abstract"},
-        {MOD_DEFAULT, "default"},
+        {MOD_DEFAULT, "default"},     {MOD_SYNCHRONIZED, "synchronized"},
     };
     if (!mods) return;
     fputs(" [", d->out);

@@ -1,0 +1,7 @@
+ INFO s.Main : Starting Main v1.0.0 with PID <pid>
+ INFO s.Main : Started Main in <t> seconds (process running for <t>)
+ERROR coil.scheduling.TaskScheduler : Unexpected error occurred in scheduled task 's.Jobs.fails': IndexOutOfBoundsException: Index 0 out of bounds for length 0
+ INFO s.Ender : waiting for a signal
+ INFO s.Jobs : stopping
+--- stderr
+--- exit 143

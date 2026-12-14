@@ -13,7 +13,7 @@
 // - Results come back in text format and are converted by type OID.
 #pragma once
 
-#include <coil/data/crypto.hpp>
+#include <coil/security/crypto.hpp>
 #include <coil/data/driver.hpp>
 #include <coil/net/socket.hpp>
 

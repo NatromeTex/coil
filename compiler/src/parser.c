@@ -1027,6 +1027,7 @@ static unsigned modifier_bit(TokenKind k) {
     case TOK_KW_FINAL: return MOD_FINAL;
     case TOK_KW_ABSTRACT: return MOD_ABSTRACT;
     case TOK_KW_DEFAULT: return MOD_DEFAULT;
+    case TOK_KW_SYNCHRONIZED: return MOD_SYNCHRONIZED;
     default: return 0;
     }
 }
