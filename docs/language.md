@@ -108,6 +108,7 @@ From lowest to highest precedence:
 | Operators | Operands |
 | --- | --- |
 | `=` | Assignment, also as an expression: `a = b = 1` |
+| `? :` | A `Boolean` and two values: `n > 1 ? "many" : "one"` |
 | `\|\|` | `Boolean` |
 | `&&` | `Boolean` |
 | `==` `!=` | Numbers, `null`, or two values of the same type |
@@ -115,6 +116,7 @@ From lowest to highest precedence:
 | `+` `-` | Numbers. `+` also joins text when either side is a `String` |
 | `*` `/` `%` | Numbers. `%` takes `Int` only |
 | `!` `-` `(Type)` | `!` takes a `Boolean`, `-` a number |
+| `++` `--` | A variable that holds a number or a `Char`, before or after it |
 
 - `Int / Int` is an integer: `7 / 2` is `3`. Dividing an `Int` by zero raises
   `ArithmeticException`.
@@ -123,7 +125,11 @@ From lowest to highest precedence:
 - Operands are evaluated from left to right.
 - `x += y` is short for `x = x + y`, and `-=`, `*=`, `/=` and `%=` work alike. `x` is evaluated once,
   and the result is converted to its type: after `Int n = 7; n *= 1.5;`, `n` is `10`.
-- There is no `++`, `?:`, or bitwise operator.
+- `x++` adds 1 and gives the old value of `x`; `++x` gives the new one.
+- `? :` evaluates only the side it chooses. If both are numbers, the result has the wider type:
+  `true ? 1 : 2.5` is `1.0`. `(a ? dog : cat).rename("Rex")` changes a copy unless `dog` and `cat`
+  are variables of the same type.
+- There are no bitwise operators.
 
 ## Statements
 
@@ -131,7 +137,7 @@ The statements are `if`/`else`, `while`, `for`, the enhanced `for`, `break`, `co
 `return`, `throw`, `try`/`catch`, blocks and variable declarations.
 
 ```java
-for (Int i = 0; i < 3; i = i + 1) {
+for (Int i = 0; i < 3; i++) {
     log.info("{}", i);
 }
 
@@ -634,7 +640,7 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 ## Not supported yet
 
 - Statements: `switch`, `do`, `try` with resources, and labels
-- Operators: `++`, `--`, `?:`, bitwise operators, `[ ]`
+- Operators: bitwise operators, `[ ]`
 - Enums, records, nested classes, anonymous classes, arrays, `var`
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)
 - Static fields in generic classes, and generic methods that are abstract or that override

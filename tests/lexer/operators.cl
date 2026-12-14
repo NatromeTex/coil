@@ -5,3 +5,4 @@ CoilExampleService.class
 a<=b>=c==d!=e&&f||!g
 x -> y String::length a & b - > : :
 a += b -= c *= d /= e %= f + = /= ->= +==
+a++ + ++b-- - --c+++d---e ? f:g ?: -->

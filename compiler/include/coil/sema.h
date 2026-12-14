@@ -333,6 +333,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
 
 /* "Int", "String", "coil.Logger", ... */
 const char *type_name(Type t);
+bool type_eq(Type a, Type b);
 /* t, a type in a member of `owner`, as seen from class c (a subtype of
  * owner): owner's type parameters replaced by c's arguments for it. */
 Type type_in_class(Type t, const ClassSym *owner, const ClassSym *c);

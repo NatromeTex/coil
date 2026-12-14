@@ -1,0 +1,37 @@
+ INFO c.Main : 10 11 high
+ INFO c.Main : 6 7 8 8 6
+ INFO c.Main : 6
+ INFO c.Main : 12 6
+ INFO c.Main : -7 9
+ INFO c.Main : 1.5 d c
+ INFO c.Main : x
+ INFO c.Main : y
+ INFO c.Main : z
+ INFO c.Main : 8 5
+ INFO c.Main : 3 3 1
+ INFO c.Main : n 2
+ INFO c.Main : n 1
+ INFO c.Main : n 0
+ INFO c.Main : 0 0.0
+ INFO c.Main : 2 3
+ INFO c.Main : 'none' is null
+ INFO c.Main : A B C F
+ INFO c.Main : 1 1
+ INFO c.Main : 9
+ INFO c.Main : 1.0 1 1.5 1.0
+ INFO c.Main : null null
+ INFO c.Main : 1 2
+ INFO c.Main : ? woof ? meow
+ INFO c.Main : Rex ? true
+ INFO c.Main : Rex!
+ INFO c.Main : 0 2
+ INFO c.Main : 5 ABC
+ INFO c.Main : p 2.5
+ INFO c.Main : int 6 other STR other
+ INFO c.Main : yes
+ INFO c.Main : 7 7
+ INFO c.Main : 17
+ INFO c.Main : 'unknown' is null
+--- stderr
+Exception in main: IllegalStateException: end
+--- exit 1

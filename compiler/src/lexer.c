@@ -257,8 +257,11 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         case '}': kind = TOK_RBRACE; break;
         case '[': kind = TOK_LBRACKET; break;
         case ']': kind = TOK_RBRACKET; break;
-        case '+': kind = next == '=' ? TOK_PLUS_ASSIGN : TOK_PLUS; break;
-        case '-': kind = next == '>' ? TOK_ARROW : next == '=' ? TOK_MINUS_ASSIGN : TOK_MINUS; break;
+        case '+': kind = next == '=' ? TOK_PLUS_ASSIGN : next == '+' ? TOK_INC : TOK_PLUS; break;
+        case '-':
+            kind = next == '>' ? TOK_ARROW : next == '=' ? TOK_MINUS_ASSIGN : next == '-' ? TOK_DEC : TOK_MINUS;
+            break;
+        case '?': kind = TOK_QUESTION; break;
         case '*': kind = next == '=' ? TOK_STAR_ASSIGN : TOK_STAR; break;
         case '/': kind = next == '=' ? TOK_SLASH_ASSIGN : TOK_SLASH; break;
         case '%': kind = next == '=' ? TOK_PERCENT_ASSIGN : TOK_PERCENT; break;
@@ -275,7 +278,7 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         }
         if (kind == TOK_LE || kind == TOK_GE || kind == TOK_EQ || kind == TOK_NE ||
             kind == TOK_AND_AND || kind == TOK_OR_OR || kind == TOK_ARROW || kind == TOK_COLONCOLON ||
-            (kind >= TOK_PLUS_ASSIGN && kind <= TOK_PERCENT_ASSIGN)) {
+            (kind >= TOK_PLUS_ASSIGN && kind <= TOK_DEC)) {
             lx.pos++;
         }
         emit(&lx, kind, start);

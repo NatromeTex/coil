@@ -237,6 +237,7 @@ static bool is_stored(const Expr *e) {
     }
     case EXPR_ASSIGN: return true;
     case EXPR_CAST: return !is_numeric_cast(e);
+    case EXPR_COND: return e->type.kind != TY_NULL;
     default: return false;
     }
 }
@@ -619,6 +620,7 @@ static bool impure(const Expr *e) {
     case EXPR_UNARY: return impure(e->as.unary.operand);
     case EXPR_BINARY: return impure(e->as.binary.lhs) || impure(e->as.binary.rhs);
     case EXPR_CAST: return impure(e->as.cast.operand);
+    case EXPR_COND: return impure(e->as.cond.cond) || impure(e->as.cond.then) || impure(e->as.cond.else_);
     case EXPR_INSTANCEOF: return true; /* may set a pattern variable */
     default: return false;
     }
@@ -726,6 +728,19 @@ static void emit_binary(Gen *g, const Expr *e) {
 }
 
 static void emit_lambda(Gen *g, const Expr *e);
+static void emit_storage_type(Gen *g, Type t);
+
+/* One side of ?:. Both get the result's type; a variable that has it stays
+ * the variable, so that (c ? a : b).m() is called on a or b itself. */
+static void emit_branch(Gen *g, const Expr *cond, const Expr *e) {
+    bool as_is = cond->type.kind == TY_NULL || (is_stored(e) && type_eq(e->type, cond->type));
+    if (!as_is) {
+        emit_storage_type(g, cond->type);
+        sb_append(g->out, "(");
+    }
+    emit_any(g, e);
+    if (!as_is) sb_append(g->out, ")");
+}
 
 static void emit_expr(Gen *g, const Expr *e) {
     unsigned id = bound_id(e);
@@ -801,18 +816,30 @@ static void emit_expr(Gen *g, const Expr *e) {
         }
         break;
     case EXPR_BINARY: emit_binary(g, e); break;
+    case EXPR_COND:
+        sb_append(g->out, "(");
+        emit_value(g, e->as.cond.cond);
+        sb_append(g->out, " ? ");
+        emit_branch(g, e, e->as.cond.then);
+        sb_append(g->out, " : ");
+        emit_branch(g, e, e->as.cond.else_);
+        sb_append(g->out, ")");
+        break;
     case EXPR_ASSIGN:
-        if (e->as.assign.compound && impure(e->as.assign.target) && bound_len < sizeof bound / sizeof bound[0]) {
+        if (e->as.assign.compound && (e->as.assign.postfix || impure(e->as.assign.target)) &&
+            bound_len < sizeof bound / sizeof bound[0]) {
             /* list.get(next()).n += 1 evaluates its target once. It is an
              * argument, so that temporaries in it live long enough. */
             unsigned id = ++temp_count;
-            sb_printf(g->out, "%s(auto &&coil_t%u) { return coil_t%u = ", in_function ? "[&]" : "[]", id, id);
+            sb_printf(g->out, "%s(auto &&coil_t%u) { ", in_function ? "[&]" : "[]", id);
+            if (e->as.assign.postfix) sb_printf(g->out, "auto coil_old = coil_t%u; coil_t%u = ", id, id);
+            else sb_printf(g->out, "return coil_t%u = ", id);
             bound[bound_len].e = e->as.assign.target;
             bound[bound_len].id = id;
             bound_len++;
             emit_any(g, e->as.assign.value);
             bound_len--;
-            sb_append(g->out, "; }(");
+            sb_append(g->out, e->as.assign.postfix ? "; return coil_old; }(" : "; }(");
             emit_expr(g, e->as.assign.target);
             sb_append(g->out, ")");
             break;
@@ -988,6 +1015,11 @@ static void hoist_expr(Gen *g, const Expr *e, int depth) {
         hoist_expr(g, e->as.assign.value, depth);
         break;
     case EXPR_CAST: hoist_expr(g, e->as.cast.operand, depth); break;
+    case EXPR_COND:
+        hoist_expr(g, e->as.cond.cond, depth);
+        hoist_expr(g, e->as.cond.then, depth);
+        hoist_expr(g, e->as.cond.else_, depth);
+        break;
     case EXPR_INSTANCEOF:
         hoist_expr(g, e->as.instanceof_.object, depth);
         if (e->as.instanceof_.binding.len) {

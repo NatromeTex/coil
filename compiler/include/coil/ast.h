@@ -107,6 +107,7 @@ typedef enum {
     EXPR_SUPER,      /* `super` as a call's receiver or callee: super.m(), super(...) */
     EXPR_INSTANCEOF, /* x instanceof T [name] */
     EXPR_CAST,       /* (T) x */
+    EXPR_COND,       /* cond ? then : else_ */
     EXPR_LAMBDA,     /* (a, b) -> body */
     EXPR_METHOD_REF, /* X::m, x::m, X::new */
 } ExprKind;
@@ -185,7 +186,14 @@ struct Expr {
             Expr *target;
             Expr *value;
             bool compound; /* target op= x: value is the binary target op x, sharing target */
+            TokenKind step; /* TOK_INC or TOK_DEC: x++ is the compound x += 1, with ... */
+            bool postfix;   /* ... the value that x had before */
         } assign;
+        struct {
+            Expr *cond;
+            Expr *then;
+            Expr *else_;
+        } cond;
         struct {
             Expr *object;
             TypeRef *type;

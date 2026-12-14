@@ -1,0 +1,55 @@
+tests/sema/errors/conditional/src/c/Main.cl:17:18: error: condition must be 'Boolean', found 'Int'
+   17 |         Int a1 = i ? 1 : 2;
+      |                  ^
+tests/sema/errors/conditional/src/c/Main.cl:18:26: error: cannot convert 'String' to 'Int'
+   18 |         Int a2 = b ? 1 : "x";
+      |                          ^~~
+tests/sema/errors/conditional/src/c/Main.cl:19:18: error: cannot convert 'Double' to 'Int'
+   19 |         Int a3 = b ? 1 : 2.5;
+      |                  ^~~~~~~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:20:21: error: cannot convert 'Int' to 'String'
+   20 |         String a4 = b ? 1 : 2;
+      |                     ^~~~~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:21:28: error: the type of this lambda is not known here; assign it to a variable first
+   21 |         log.info("{}", b ? x -> 1 : null);
+      |                            ^~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:22:28: error: expression has no value (its type is void)
+   22 |         log.info("{}", b ? nothing() : 1);
+      |                            ^~~~~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:23:28: error: cannot find symbol 'missing'
+   23 |         log.info("{}", b ? missing : 1);
+      |                            ^~~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:25:52: error: cannot find symbol 't'
+   25 |         String a5 = o instanceof String t ? "no" : t;
+      |                                                    ^
+tests/sema/errors/conditional/src/c/Main.cl:26:32: error: cannot infer type arguments for 'of': the arguments and the target type do not agree on one type
+   26 |         List<Int> l = b ? List.of("x") : null;
+      |                                ^~
+tests/sema/errors/conditional/src/c/Main.cl:27:44: error: cannot convert 'Int' to 'Runnable'
+   27 |         Runnable r = b ? () -> nothing() : 5;
+      |                                            ^
+tests/sema/errors/conditional/src/c/Main.cl:28:9: error: operator '++' cannot be applied to 'String'
+   28 |         s++;
+      |         ^~~
+tests/sema/errors/conditional/src/c/Main.cl:29:9: error: operator '--' cannot be applied to 'Boolean'
+   29 |         --b;
+      |         ^~~
+tests/sema/errors/conditional/src/c/Main.cl:30:9: error: cannot assign to final variable 'k'
+   30 |         k++;
+      |         ^
+tests/sema/errors/conditional/src/c/Main.cl:31:11: error: cannot assign to final field 'MAX'
+   31 |         ++MAX;
+      |           ^~~
+tests/sema/errors/conditional/src/c/Main.cl:32:9: error: operator '++' cannot be applied to 'List<Int>'
+   32 |         l++;
+      |         ^~~
+tests/sema/errors/conditional/src/c/Main.cl:33:9: error: cannot find symbol 'missing'
+   33 |         missing--;
+      |         ^~~~~~~
+tests/sema/errors/conditional/src/c/Main.cl:34:28: error: cannot assign to local variable 'i': a lambda uses it, so it must be final or effectively final
+   34 |         Runnable q = () -> i++;
+      |                            ^
+tests/sema/errors/conditional/src/c/Main.cl:35:9: error: method 'nothing()' expects 0 arguments, found 1
+   35 |         nothing(b ? 1 : 2);
+      |         ^~~~~~~~~~~~~~~~~~
+coil: 18 errors

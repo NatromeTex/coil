@@ -100,7 +100,14 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         break;
     case EXPR_UNARY: fprintf(out, "Unary %s", token_kind_desc(e->as.unary.op)); break;
     case EXPR_BINARY: fprintf(out, "Binary %s", token_kind_desc(e->as.binary.op)); break;
-    case EXPR_ASSIGN: fputs("Assign", out); break;
+    case EXPR_ASSIGN:
+        if (e->as.assign.step) {
+            fprintf(out, "%s %s", e->as.assign.postfix ? "Postfix" : "Prefix", token_kind_desc(e->as.assign.step));
+        } else {
+            fputs("Assign", out);
+        }
+        break;
+    case EXPR_COND: fputs("Conditional", out); break;
     case EXPR_SUPER: fputs("Super", out); break;
     case EXPR_INSTANCEOF:
         fputs("InstanceOf ", out);
@@ -151,7 +158,16 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         dump_expr(d, e->as.binary.lhs, depth + 1);
         dump_expr(d, e->as.binary.rhs, depth + 1);
         break;
+    case EXPR_COND:
+        dump_expr(d, e->as.cond.cond, depth + 1);
+        dump_expr(d, e->as.cond.then, depth + 1);
+        dump_expr(d, e->as.cond.else_, depth + 1);
+        break;
     case EXPR_ASSIGN:
+        if (e->as.assign.step) {
+            dump_expr(d, e->as.assign.target, depth + 1);
+            break;
+        }
         if (!e->as.assign.compound) dump_expr(d, e->as.assign.target, depth + 1);
         dump_expr(d, e->as.assign.value, depth + 1);
         break;

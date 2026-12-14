@@ -362,7 +362,8 @@ static bool looks_like_cast(const Parser *p) {
     case TOK_KW_FALSE: case TOK_KW_NULL: case TOK_KW_THIS: case TOK_KW_NEW: case TOK_KW_SUPER: case TOK_LPAREN:
     case TOK_BANG:
         return true;
-    case TOK_MINUS: return i == p->pos + 2 && is_builtin_name(p, &p->toks[p->pos + 1]);
+    case TOK_MINUS: case TOK_INC: case TOK_DEC:
+        return i == p->pos + 2 && is_builtin_name(p, &p->toks[p->pos + 1]);
     default: return false;
     }
 }
@@ -573,6 +574,39 @@ static Expr *parse_postfix(Parser *p) {
     }
 }
 
+static void check_target(Parser *p, const Expr *target, const Token *op) {
+    if (target->kind != EXPR_NAME && target->kind != EXPR_MEMBER && target->kind != EXPR_INDEX &&
+        target->kind != EXPR_ERROR) {
+        error_at(p, op->offset, op->length, "invalid assignment target");
+    }
+}
+
+/* e is target op= rhs: its value is the binary target op rhs. */
+static void set_compound(Parser *p, Expr *e, Expr *target, TokenKind op, Expr *rhs) {
+    Expr *v = new_expr(p, EXPR_BINARY);
+    v->as.binary.op = op;
+    v->as.binary.lhs = target;
+    v->as.binary.rhs = rhs;
+    v->span = e->span;
+    e->as.assign.target = target;
+    e->as.assign.value = v;
+    e->as.assign.compound = true;
+}
+
+/* ++x, --x, x++ or x--, whose operator is `op`. */
+static Expr *step_expr(Parser *p, size_t start, Expr *target, const Token *op, bool postfix) {
+    check_target(p, target, op);
+    Expr *e = new_expr(p, EXPR_ASSIGN);
+    e->span = span_from(p, start);
+    Expr *one = new_expr(p, EXPR_INT);
+    one->as.literal = sv_from_cstr("1");
+    one->span = tok_span(op);
+    set_compound(p, e, target, op->kind == TOK_INC ? TOK_PLUS : TOK_MINUS, one);
+    e->as.assign.step = op->kind;
+    e->as.assign.postfix = postfix;
+    return e;
+}
+
 static Expr *parse_unary(Parser *p) {
     size_t start = p->pos;
     if (!enter(p)) return error_expr(p);
@@ -583,6 +617,10 @@ static Expr *parse_unary(Parser *p) {
         e->as.unary.op = op;
         e->as.unary.operand = parse_unary(p);
         e->span = span_from(p, start);
+    } else if (at(p, TOK_INC) || at(p, TOK_DEC)) {
+        const Token *op = advance(p);
+        Expr *target = parse_unary(p);
+        e = step_expr(p, start, target, op, false);
     } else if (at(p, TOK_LPAREN) && !looks_like_lambda(p) && looks_like_cast(p)) {
         advance(p); /* '(' */
         e = new_expr(p, EXPR_CAST);
@@ -592,6 +630,10 @@ static Expr *parse_unary(Parser *p) {
         e->span = span_from(p, start);
     } else {
         e = parse_postfix(p);
+        while (at(p, TOK_INC) || at(p, TOK_DEC)) {
+            const Token *op = advance(p);
+            e = step_expr(p, start, e, op, true);
+        }
     }
     leave(p);
     return e;
@@ -662,30 +704,37 @@ static TokenKind compound_op(TokenKind k) {
     }
 }
 
+/* cond ? a : b, which groups from the right. */
+static Expr *parse_conditional(Parser *p) {
+    size_t start = p->pos;
+    Expr *e = parse_binary(p, 1);
+    if (match(p, TOK_QUESTION)) {
+        if (!enter(p)) return error_expr(p);
+        Expr *c = new_expr(p, EXPR_COND);
+        c->as.cond.cond = e;
+        c->as.cond.then = parse_expr(p);
+        if (expect(p, TOK_COLON, "between the two values of '?:'")) c->as.cond.else_ = parse_conditional(p);
+        else c->as.cond.else_ = error_expr(p);
+        c->span = span_from(p, start);
+        e = c;
+        leave(p);
+    }
+    return e;
+}
+
 static Expr *parse_assign(Parser *p) {
     size_t start = p->pos;
     if (!enter(p)) return error_expr(p);
-    Expr *lhs = parse_binary(p, 1);
+    Expr *lhs = parse_conditional(p);
     TokenKind compound = compound_op(peek(p)->kind);
     if (at(p, TOK_ASSIGN) || compound != TOK_EOF) {
         const Token *op = advance(p);
-        if (lhs->kind != EXPR_NAME && lhs->kind != EXPR_MEMBER && lhs->kind != EXPR_INDEX &&
-            lhs->kind != EXPR_ERROR) {
-            error_at(p, op->offset, op->length, "invalid assignment target");
-        }
+        check_target(p, lhs, op);
         Expr *e = new_expr(p, EXPR_ASSIGN);
         e->as.assign.target = lhs;
         e->as.assign.value = parse_assign(p); /* right-associative */
         e->span = span_from(p, start);
-        if (compound != TOK_EOF) {
-            Expr *v = new_expr(p, EXPR_BINARY);
-            v->as.binary.op = compound;
-            v->as.binary.lhs = lhs;
-            v->as.binary.rhs = e->as.assign.value;
-            v->span = e->span;
-            e->as.assign.value = v;
-            e->as.assign.compound = true;
-        }
+        if (compound != TOK_EOF) set_compound(p, e, lhs, compound, e->as.assign.value);
         lhs = e;
     }
     leave(p);

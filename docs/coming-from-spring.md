@@ -124,10 +124,8 @@ local without an initializer starts as `null`, not `0`.
 
 | Java | Write in Coil |
 | --- | --- |
-| `i++` | `i += 1` |
 | `break outer;` | Move the loops to a method and `return` |
 | `finally` | The code after the `try` statement |
-| `a ? b : c` | `if` / `else` |
 | `switch` | `if` / `else if` |
 | `do { } while (c)` | `while` |
 | `list[0]` | `list.get(0)` |

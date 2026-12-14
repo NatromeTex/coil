@@ -43,6 +43,9 @@
     X(STAR_ASSIGN, "'*='")                      \
     X(SLASH_ASSIGN, "'/='")                     \
     X(PERCENT_ASSIGN, "'%='")                   \
+    X(INC, "'++'")                              \
+    X(DEC, "'--'")                              \
+    X(QUESTION, "'?'")                          \
     X(BANG, "'!'")                              \
     X(AND_AND, "'&&'")                          \
     X(AMP, "'&'")                               \

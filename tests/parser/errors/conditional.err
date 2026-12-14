@@ -1,0 +1,25 @@
+tests/parser/errors/conditional.cl:5:15: error: invalid assignment target
+    5 |         next()++;
+      |               ^~
+tests/parser/errors/conditional.cl:6:9: error: invalid assignment target
+    6 |         ++5;
+      |         ^~
+tests/parser/errors/conditional.cl:7:13: error: invalid assignment target
+    7 |         i++ ++;
+      |             ^~
+tests/parser/errors/conditional.cl:8:9: error: expression result is unused; not a statement
+    8 |         a ? b : c;
+      |         ^~~~~~~~~
+tests/parser/errors/conditional.cl:9:18: error: expected ':' between the two values of '?:', found ';'
+    9 |         x = a ? b;
+      |                  ^
+tests/parser/errors/conditional.cl:10:17: error: expected expression, found ':'
+   10 |         x = a ? : c;
+      |                 ^
+tests/parser/errors/conditional.cl:11:19: error: invalid assignment target
+   11 |         a ? b : c = 1;
+      |                   ^
+tests/parser/errors/conditional.cl:12:15: error: expected expression, found ';'
+   12 |         i + ++;
+      |               ^
+coil: 8 errors

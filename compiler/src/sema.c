@@ -128,7 +128,7 @@ static Type ty_generic(ClassSym *c, const Type *args, unsigned n) {
     return t;
 }
 
-static bool type_eq(Type a, Type b) {
+bool type_eq(Type a, Type b) {
     if (a.kind != b.kind) return false;
     if (a.kind == TY_PARAM) return a.cls == b.cls && a.meth == b.meth && a.param == b.param;
     if (a.kind == TY_LAMBDA) return false;
@@ -1364,7 +1364,7 @@ static Type *check_args_for(Sema *S, const ExprList *args, MethodSym **list, siz
     Type *types = xmalloc((args->count + 1) * sizeof *types);
     for (size_t i = 0; i < args->count; i++) {
         Expr *a = args->items[i];
-        bool helps = m && (a->kind == EXPR_CALL || a->kind == EXPR_NEW);
+        bool helps = m && (a->kind == EXPR_CALL || a->kind == EXPR_NEW || a->kind == EXPR_COND);
         Type p = helps ? m->params[i] : ty(TY_ERROR);
         for (unsigned k = 0; helps && k < m->tparam_count; k++) helps = !mentions(p, NULL, m, k);
         const Type *targs = helps && recv.kind == TY_OBJECT ? owner_args(recv, m->owner) : NULL;
@@ -1874,6 +1874,8 @@ static bool blank_final_init(Sema *S, const Expr *target) {
     return target->kind == EXPR_NAME || target->as.member.object->kind == EXPR_THIS;
 }
 
+static bool is_cast_numeric(Type t);
+
 static Type check_assign(Sema *S, Expr *e) {
     Expr *target = e->as.assign.target;
     Type tt = ty(TY_ERROR);
@@ -1912,10 +1914,26 @@ static Type check_assign(Sema *S, Expr *e) {
     if (e->as.assign.compound) {
         /* target = (T)(target op x): the numeric result is cast back, as in Java. */
         Expr *bin = e->as.assign.value;
-        Type r = check_value(S, bin->as.binary.rhs);
-        Type vt = binary_type(S, bin, tt, r);
+        if (bin->kind == EXPR_CAST) bin = bin->as.cast.operand; /* checked before */
+        bin->as.binary.lhs = target;
+        Type r = check_value(S, bin->as.binary.rhs), lt = tt;
+        if (e->as.assign.step && tt.kind != TY_ERROR && !is_cast_numeric(tt)) {
+            error(S, e->span, "operator %s cannot be applied to '%s'", token_kind_desc(e->as.assign.step),
+                  type_name(tt));
+            return set_type(e, ty(TY_ERROR));
+        }
+        if (tt.kind == TY_CHAR && r.kind == TY_INT) {
+            /* c += 1 and c++ count in code points. */
+            Expr *code = ZNEW(S, Expr);
+            code->kind = EXPR_CAST;
+            code->span = target->span;
+            code->as.cast.operand = target;
+            lt = set_type(code, ty(TY_INT));
+            bin->as.binary.lhs = code;
+        }
+        Type vt = binary_type(S, bin, lt, r);
         if (vt.kind == TY_ERROR) return set_type(e, tt);
-        if (is_numeric(vt) && is_numeric(tt) && vt.kind != tt.kind) {
+        if (is_numeric(vt) && is_cast_numeric(tt) && vt.kind != tt.kind) {
             Expr *cast = ZNEW(S, Expr);
             cast->kind = EXPR_CAST;
             cast->span = bin->span;
@@ -1970,6 +1988,7 @@ static bool is_cast_numeric(Type t) { return is_numeric(t) || t.kind == TY_CHAR;
 typedef Vec(Local) Bindings;
 
 static Type check_flow(Sema *S, Expr *e, Bindings *t, Bindings *f);
+static void check_cond_flow(Sema *S, Expr *cond, Bindings *t, Bindings *f);
 
 static void bind_all(Sema *S, const Bindings *b) {
     for (size_t i = 0; i < b->len; i++) vec_push(&S->locals, b->items[i]);
@@ -2021,6 +2040,66 @@ static Type check_cast(Sema *S, Expr *e) {
     }
     if (!ok) error(S, e->span, "incompatible types: cannot cast '%s' to '%s'", type_name(ot), type_name(tt));
     return set_type(e, tt);
+}
+
+/* The closest class or interface that both are, if there is one. */
+static bool common_super(Type a, Type b, Type *out) {
+    if (a.kind != TY_OBJECT) return false;
+    if (is_subtype(b, a)) {
+        *out = a;
+        return true;
+    }
+    for (size_t i = 0; i < a.cls->super_count; i++) {
+        if (common_super(subst(a.cls->supers[i], a.cls, a.args), b, out)) return true;
+    }
+    return false;
+}
+
+/* The type of c ? a : b when its context doesn't give one. */
+static Type cond_type(Type a, Type b) {
+    Type t;
+    if (a.kind == TY_ERROR || b.kind == TY_ERROR) return ty(TY_ERROR);
+    if (b.kind == TY_NULL || type_eq(a, b)) return a;
+    if (a.kind == TY_NULL) return b;
+    if (is_numeric(a) && is_numeric(b)) return numeric_rank(a) >= numeric_rank(b) ? a : b;
+    if (assignable(a, b, NULL)) return b;
+    if (assignable(b, a, NULL)) return a;
+    if (common_super(a, b, &t)) return t;
+    return object_class ? ty_cls(TY_OBJECT, object_class) : ty(TY_ERROR);
+}
+
+/* cond ? a : b. As in Java, two numbers have the wider type; other values
+ * have the type that the context expects, or else one that both are. */
+static Type check_conditional(Sema *S, Expr *e) {
+    bool targeted = S->expect_expr == e && S->expect.kind != TY_ERROR && S->expect.kind != TY_VOID;
+    Type want = S->expect;
+    Expr *a = e->as.cond.then, *b = e->as.cond.else_;
+    Bindings t = {0}, f = {0};
+    check_cond_flow(S, e->as.cond.cond, &t, &f);
+    size_t mark = S->locals.len;
+    bind_all(S, &t);
+    Type at = targeted ? check_value_to(S, a, want) : check_value(S, a);
+    S->locals.len = mark;
+    bind_all(S, &f);
+    Type bt = targeted ? check_value_to(S, b, want) : check_value(S, b);
+    S->locals.len = mark;
+    vec_free(&t);
+    vec_free(&f);
+    if (at.kind == TY_ERROR || bt.kind == TY_ERROR) return set_type(e, ty(TY_ERROR));
+    if (targeted) {
+        bool numbers = is_numeric(at) && is_numeric(bt);
+        if (!numbers || (is_numeric(want) && assignable(at, want, a) && assignable(bt, want, b))) {
+            check_assignable(S, at, want, a, "");
+            check_assignable(S, bt, want, b, "");
+            return set_type(e, want);
+        }
+    } else if (at.kind == TY_LAMBDA || bt.kind == TY_LAMBDA) {
+        const Expr *l = at.kind == TY_LAMBDA ? a : b;
+        error(S, l->span, "the type of this %s is not known here; assign it to a variable first",
+              l->kind == EXPR_METHOD_REF ? "method reference" : "lambda");
+        return set_type(e, ty(TY_ERROR));
+    }
+    return set_type(e, cond_type(at, bt));
 }
 
 static Type check_flow(Sema *S, Expr *e, Bindings *t, Bindings *f) {
@@ -2340,6 +2419,7 @@ static Type check_expr(Sema *S, Expr *e) {
     case EXPR_ASSIGN: return check_assign(S, e);
     case EXPR_INSTANCEOF: return check_instanceof(S, e, NULL);
     case EXPR_CAST: return check_cast(S, e);
+    case EXPR_COND: return check_conditional(S, e);
     case EXPR_SUPER:
         error(S, e->span, "'super' must be followed by '.' or '('");
         return set_type(e, ty(TY_ERROR));

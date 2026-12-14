@@ -1,0 +1,89 @@
+CompilationUnit tests/parser/conditional.cl
+  Entry x @1:1
+  Class Conditional @3:1
+    Method exprs : void @4:5
+      Block @4:18
+        ExprStmt @5:9
+          Postfix '++' @5:9
+            Name i @5:9
+        ExprStmt @6:9
+          Prefix '--' @6:9
+            Member c @6:11
+              Member b @6:11
+                Name a @6:11
+        ExprStmt @7:9
+          Assign @7:9
+            Name x @7:9
+            Binary '-' @7:13
+              Unary '-' @7:13
+                Postfix '++' @7:14
+                  Name i @7:14
+              Prefix '--' @7:20
+                Name j @7:22
+        ExprStmt @8:9
+          Assign @8:9
+            Name x @8:9
+            Binary '+' @8:13
+              Postfix '++' @8:13
+                Name i @8:13
+              Name j @8:17
+        ExprStmt @9:9
+          Assign @9:9
+            Name x @9:9
+            Cast Int @9:13
+              Prefix '++' @9:19
+                Name i @9:21
+        ExprStmt @10:9
+          Assign @10:9
+            Name x @10:9
+            Postfix '++' @10:13
+              Name i @10:14
+        ExprStmt @11:9
+          Assign @11:9
+            Name x @11:9
+            Conditional @11:13
+              Binary '||' @11:13
+                Name a @11:13
+                Name b @11:18
+              Binary '+' @11:22
+                Name c @11:22
+                Int 1 @11:26
+              Conditional @11:30
+                Name d @11:30
+                Name e @11:34
+                Name f @11:38
+        ExprStmt @12:9
+          Assign @12:9
+            Name x @12:9
+            Conditional @12:13
+              Name a @12:13
+              Conditional @12:17
+                Name b @12:17
+                Int 1 @12:21
+                Int 2 @12:25
+              Int 3 @12:29
+        ExprStmt @13:9
+          Assign @13:9
+            Name x @13:9
+            Conditional @13:13
+              Name a @13:13
+              Lambda (y) @13:17
+                Conditional @13:22
+                  Name y @13:22
+                  Int 1 @13:26
+                  Int 2 @13:30
+              Conditional @13:34
+                Name b @13:35
+                Name c @13:41
+                MethodRef new @13:46
+                  Name X @13:46
+        ExprStmt @14:9
+          Assign @14:9
+            Name x @14:9
+            Conditional @14:13
+              Name a @14:13
+              Cast Int @14:17
+                Name b @14:23
+              Cast Int @14:27
+                Unary '-' @14:33
+                  Name c @14:34
