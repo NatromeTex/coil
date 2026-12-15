@@ -388,8 +388,8 @@ inline String format_java(const String &f, const std::vector<FmtArg> &args) {
             body = comma ? group_thousands(mag) : mag;
         } else if (lc == 'x') {
             if (a.kind != FmtArg::INT) mismatch();
-            body = hex(a.i);
-            if (alt) body = "0x" + body;
+            body = hex(a.i); // two's complement: no sign
+            numeric = true;
         } else { // f, e
             if (a.kind != FmtArg::DBL) mismatch();
             Double v = a.d;
@@ -412,6 +412,7 @@ inline String format_java(const String &f, const std::vector<FmtArg> &args) {
         }
         if (upper) body = upper_ascii(body);
         String sign = numeric ? (negative ? "-" : plus ? "+" : space ? " " : "") : "";
+        if (lc == 'x') sign = alt ? (upper ? "0X" : "0x") : ""; // zeros go after the prefix: %#06x is 0x002a
         std::size_t len = utf32(sign + body).size();
         if (width > 0 && len < static_cast<std::size_t>(width)) {
             std::size_t pad = width - len;

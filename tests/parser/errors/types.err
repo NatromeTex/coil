@@ -1,0 +1,16 @@
+tests/parser/errors/types.cl:5:30: error: expected '{' with the elements, or a size in '[]', found '['
+    5 |         Int[][] g = new Int[][3];
+      |                              ^
+tests/parser/errors/types.cl:6:18: error: expected ';' after variable declaration, found ','
+    6 |         Int a = 1, b;
+      |                  ^
+tests/parser/errors/types.cl:9:19: error: a switch cannot mix 'case ... ->' and 'case ...:'
+    9 |             case 2:
+      |                   ^
+tests/parser/errors/types.cl:12:28: error: expected '{' with the elements, or a size in '[]', found ';'
+   12 |         Int[] h = new Int[];
+      |                            ^
+tests/parser/errors/types.cl:18:5: error: expected ',', ';' or '}' after the enum's constants, found 'void'
+   18 |     void f() {}
+      |     ^~~~
+coil: 5 errors

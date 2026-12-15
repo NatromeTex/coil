@@ -18,6 +18,8 @@ namespace data {
 //   static void read(T &e, const Row &values);
 //   static void set_id(T &e, const SqlValue &id);
 //   static SqlValue id(const T &e);
+//   static bool is_reference(const T &e);       only the id was loaded (relations.hpp)
+//   static void make_reference(T &e);
 //   static constexpr bool relations;             does it refer to other entities?
 //   static void visit(V &v);                     calls v.to_one(), one_to_many() or many_to_many() for each
 //   static void join_tables(std::vector<TableDef> &out);

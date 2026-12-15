@@ -1,0 +1,84 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot construct instance of `t.Item`, problem: an item needs a name]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `t.Size` from String "HUGE": not one of the values accepted for Enum class (through reference chain: t.Item["size"])]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentTypeMismatchException: Method parameter 's': Failed to convert value of type 'String' to required type 't.Size'; IllegalArgumentException: No enum constant t.Size.TINY]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /item
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 46
+Connection: close
+
+{"name":"box","size":"LARGE","scores":[1,2,3]}
+
+### POST /item
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 17
+Connection: close
+
+box SMALL 9 false
+
+### POST /item
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/item"}
+
+### POST /item
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/item"}
+
+### GET /sizes
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 26
+Connection: close
+
+["SMALL","MEDIUM","LARGE"]
+
+### GET /size/MEDIUM
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 8
+Connection: close
+
+"MEDIUM"
+
+### GET /size/TINY
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/size/TINY"}
+
+### GET /pick?sizes=LARGE,SMALL
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 16
+Connection: close
+
+[LARGE, SMALL] 2
+
+### POST /sizes
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+2
+
+--- stderr
+--- exit 143

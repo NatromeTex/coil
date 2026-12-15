@@ -1,0 +1,70 @@
+tests/sema/errors/statements/src/s/Main.cl:12:13: error: 'var' needs a value to take the type from: var a = ...
+   12 |         var a;
+      |             ^
+tests/sema/errors/statements/src/s/Main.cl:13:17: error: 'var' cannot take its type from 'null'
+   13 |         var b = null;
+      |                 ^~~~
+tests/sema/errors/statements/src/s/Main.cl:14:17: error: 'var' cannot take its type from '{...}'; write the array's type, or new T[]{...}
+   14 |         var c = {1, 2};
+      |                 ^~~~~~
+tests/sema/errors/statements/src/s/Main.cl:15:17: error: 'var' cannot take its type from a lambda; write the interface it implements
+   15 |         var d = x -> x;
+      |                 ^~~~~~
+tests/sema/errors/statements/src/s/Main.cl:19:17: error: a switch needs an Int, Char, String or enum value, found 'Double'
+   19 |         switch (dd) {
+      |                 ^~
+tests/sema/errors/statements/src/s/Main.cl:24:18: error: duplicate case label
+   24 |             case 1 -> i = 2;
+      |                  ^
+tests/sema/errors/statements/src/s/Main.cl:27:18: error: a case must be a constant: a literal, or a static final field
+   27 |             case i -> i = 1;
+      |                  ^
+tests/sema/errors/statements/src/s/Main.cl:29:17: error: the switch expression does not cover every value; add a 'default'
+   29 |         Int r = switch (i) {
+      |                 ^~~~~~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:40:17: error: cannot return from inside a switch expression; 'yield' gives it a value
+   40 |                 return;
+      |                 ^~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:44:9: error: 'yield' outside of a switch expression
+   44 |         yield 5;
+      |         ^~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:48:13: error: label 'outer' is already in use
+   48 |             outer:
+      |             ^~~~~~
+tests/sema/errors/statements/src/s/Main.cl:51:15: error: undefined label 'nowhere'
+   51 |         break nowhere;
+      |               ^~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:54:22: error: 'continue lbl': 'lbl' is not the label of a loop
+   54 |             continue lbl;
+      |                      ^~~
+tests/sema/errors/statements/src/s/Main.cl:57:21: error: operator '&' cannot be applied to 'Double' and 'Int'
+   57 |         Double bd = 1.5 & 2;
+      |                     ^~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:58:22: error: operator '~' cannot be applied to 'Boolean'
+   58 |         Boolean bb = ~true;
+      |                      ^~~~~
+tests/sema/errors/statements/src/s/Main.cl:59:18: error: operator '<<' cannot be applied to 'Int' and 'Double'
+   59 |         Int sh = 1 << 2.0;
+      |                  ^~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:61:14: error: 's.Main.NotCloseable' cannot be a resource: it does not implement AutoCloseable
+   61 |         try (NotCloseable n = new NotCloseable()) {
+      |              ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:63:14: error: 'String' cannot be a resource: it does not implement AutoCloseable
+   63 |         try (String t = "x") {
+      |              ^~~~~~~~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:67:20: error: cannot convert 'Int' to 'String'
+   67 |         String s = arr[0];
+      |                    ^~~~~~
+tests/sema/errors/statements/src/s/Main.cl:68:9: error: cannot assign to final field 'length'
+   68 |         arr.length = 4;
+      |         ^~~~~~~~~~
+tests/sema/errors/statements/src/s/Main.cl:70:21: error: '[ ]' needs an array, found 'List<Int>'; use get(i) for a List
+   70 |         Int first = list[0];
+      |                     ^~~~
+tests/sema/errors/statements/src/s/Main.cl:71:22: error: cannot convert 'String' to 'Int'
+   71 |         Int[] bad = {"a"};
+      |                      ^~~
+tests/sema/errors/statements/src/s/Main.cl:72:29: error: an array length must be 'Int', found 'Double'
+   72 |         Int[] neg = new Int[2.5];
+      |                             ^~~
+coil: 23 errors

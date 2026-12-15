@@ -21,10 +21,10 @@ Connection: close
 ### GET /authors/1
 HTTP/1.1 200 OK
 Content-Type: application/json
-Content-Length: 165
+Content-Length: 163
 Connection: close
 
-{"id":1,"name":"Ann","books":[{"id":1,"title":"One","author":{"id":1,"name":"Ann","books":null}},{"id":2,"title":"Two","author":{"id":1,"name":"Ann","books":null}}]}
+{"id":1,"name":"Ann","books":[{"id":1,"title":"One","author":{"id":1,"name":null,"books":null}},{"id":2,"title":"Two","author":{"id":1,"name":null,"books":null}}]}
 
 ### POST /books
 HTTP/1.1 200 OK

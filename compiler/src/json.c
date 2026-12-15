@@ -138,10 +138,13 @@ JsonProp *json_properties(const ClassSym *c, bool reading, size_t *count) {
         /* @JsonIgnore on one of them leaves out the property, unless another
          * has @JsonProperty: then only the ignored ones. */
         if ((ignored && !kept) || (reading ? read_only : write_only)) continue;
-        p.method = reading ? r->setter : r->getter;
+        /* A record's components are its properties, as Jackson has them. */
+        bool component = c->is_record && r->field && r->field->decl && r->field->decl->synthetic;
+        p.method = component ? NULL : reading ? r->setter : r->getter;
         if ((reading ? setter : getter)->ignore) p.method = NULL;
-        if (!p.method && r->field && !field->ignore && ((r->field->modifiers & MOD_PUBLIC) || field->property) &&
-            !(reading && (r->field->modifiers & MOD_FINAL))) {
+        if (!p.method && r->field && !field->ignore &&
+            ((r->field->modifiers & MOD_PUBLIC) || field->property || component) &&
+            !(reading && (r->field->modifiers & MOD_FINAL) && !component)) {
             p.field = r->field;
         }
         if (!p.method && !p.field) continue;

@@ -41,7 +41,7 @@ inline void open_database(detail::State &s, const std::vector<data::TableDef> &t
                                                            "' for 'database.ddl-auto' (expected none, validate or update)");
     }
 
-    String user = s.property_or("database.username", ""), password = s.property_or("database.password", "");
+    String user = s.property_or("database.name", ""), password = s.property_or("database.pass", "");
     auto open = [url, user, password] {
         std::unique_ptr<data::Connection> c = data::DriverManager::getConnection(url, user, password);
         // SQLite's LIKE ignores case, unlike its "=" and PostgreSQL's LIKE.

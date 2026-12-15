@@ -15,13 +15,13 @@
  INFO shop.Main : wine[][#gift]false
  INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
  INFO shop.Main : -- loading
- INFO shop.Main : Ann/Germany [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]
- INFO shop.Main : Bob/France [wine[][#gift]false]
+ INFO shop.Main : Ann/Germany [booksnullnulltrue, teanullnullfalse]
+ INFO shop.Main : Bob/France [winenullnullfalse]
  INFO shop.Main : Cid/null []
- INFO shop.Main : Bob France true
- INFO shop.Main : [books[2xnovel, 1xatlas]nulltrue, wine[]nullfalse]
- INFO shop.Main : Ann true
- INFO shop.Main : [Ann/Germany [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]]
+ INFO shop.Main : Bob null true
+ INFO shop.Main : [booksnullnulltrue, winenullnullfalse]
+ INFO shop.Main : null true
+ INFO shop.Main : [Ann/Germany [booksnullnulltrue, teanullnullfalse]]
  INFO shop.Main : -- queries
  INFO shop.Main : Ann
  INFO shop.Main : [books[2xnovel, 1xatlas][#gift, #rush]true, tea[][]false]
@@ -33,12 +33,15 @@
  INFO shop.Main : Ann books
  INFO shop.Main : Ann tea
  INFO shop.Main : -- updating
- INFO shop.Main : Ann/Germany [more books[2xnovel, 1xatlas][#rush]true, cake[][]false]
+ INFO shop.Main : Ann/Germany [more booksnullnulltrue, cakenullnullfalse]
  INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
  INFO shop.Main : 3 customers, 3 orders, 2 lines, 2 tags, 1 receipts
- INFO shop.Main : [more books[2xnovel, 1xatlas]nulltrue]
+ INFO shop.Main : null null
+ INFO shop.Main : Ann true
+ INFO shop.Main : [more booksnullnulltrue]
  INFO shop.Main : -- failures
  INFO shop.Main : object references an unsaved transient instance - save the transient instance before flushing : shop.data.Customer.country
+ INFO shop.Main : Entity 'shop.data.Country' with id FR is a reference, which holds only its id: find it by its id to change it
  INFO shop.Main : An entity 'shop.data.Customer' given to a query must be saved first
  INFO shop.Main : No property 'customer.nope' found for type 'shop.data.Order'
  INFO shop.Main : still used

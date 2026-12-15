@@ -68,6 +68,12 @@ struct FieldSym {
     bool orphan_removal;
     JsonInfo json;
     const char *join_table, *join_owner, *join_target; /* @ManyToMany without mappedBy: table and columns */
+    /* Enums: a constant, its number and declaration. */
+    bool enum_constant;
+    unsigned ordinal;
+    const EnumConstant *constant;
+    MethodSym *constant_ctor; /* the constructor that creates it */
+    bool component; /* a record's component */
 };
 
 typedef enum {
@@ -136,6 +142,11 @@ typedef enum {
     MK_HASH_CODE,    /* implicit hashCode(): identity */
     MK_BRIDGE,       /* overrides `target`'s overridden method under another C++ name */
     MK_LAMBDA,       /* the body of a lambda (lambda set) */
+    MK_ENUM_VALUES,  /* an enum's static values(): its constants in order */
+    MK_ENUM_VALUE_OF, /* an enum's static valueOf(String) */
+    MK_ENUM_NAME,    /* an enum's name() */
+    MK_ENUM_ORDINAL, /* an enum's ordinal() */
+    MK_ENUM_COMPARE, /* an enum's compareTo(E): by ordinal */
 } MethodKind;
 
 /* A lambda or method reference, as sema lowered it. */
@@ -313,7 +324,32 @@ struct ClassSym {
     bool guarded;                   /* shared by threads, with fields that change: every method locks it */
     bool has_monitor;               /* guarded, or has synchronized instance methods */
     bool has_class_monitor;         /* has static synchronized methods */
+    /* Enums, records, nested and anonymous classes. */
+    bool is_enum;
+    bool is_record;
+    FieldSym **constants;           /* an enum's constants, in order */
+    size_t constant_count;
+    ClassSym *outer;                /* a nested class: the class it is declared in */
+    const char *flat;               /* nested: its C++ name, "Outer_coiln_Inner"; NULL: c->name */
+    const char *binary;             /* nested: Java's binary name, "pkg.Outer$Inner" (toString, getName) */
+    bool is_anon;                   /* an anonymous class (new X() { ... }) */
+    const Expr *anon_expr;          /* its new expression */
+    bool anon_checked;              /* its bodies were checked where it is created */
+    struct AnonCapture *captures;   /* locals it copies from the method that creates it */
+    size_t capture_count;
+    bool uses_outer;                /* its methods use the object that creates it: coil_outer */
+    ClassSym *anon_scope;           /* the class whose method creates it */
+    unsigned anon_count;            /* anonymous classes declared in it: Outer$1, Outer$2, ... */
 };
+
+/* A local of the enclosing method that an anonymous class copies into a
+ * field, coil_cap_<name>. */
+typedef struct AnonCapture {
+    StrView name;
+    unsigned local_id; /* a pattern variable's number, else 0 */
+    Type type;
+    Expr *value; /* the local, as the creating method reads it */
+} AnonCapture;
 
 typedef struct {
     const CompilationUnit *unit;

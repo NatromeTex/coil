@@ -29,6 +29,7 @@ struct TypeRef {
     TypeRef **args; /* generic arguments: List<String> */
     size_t arg_count;
     bool diamond;   /* new List<>() */
+    unsigned dims;  /* Int[][]: 2 */
     Span span;
 };
 
@@ -110,7 +111,13 @@ typedef enum {
     EXPR_COND,       /* cond ? then : else_ */
     EXPR_LAMBDA,     /* (a, b) -> body */
     EXPR_METHOD_REF, /* X::m, x::m, X::new */
+    EXPR_SWITCH,     /* switch (x) { case A -> v; ... } as a value */
+    EXPR_NEW_ARRAY,  /* new Int[n], new Int[n][], new Int[]{...} */
+    EXPR_ARRAY_INIT, /* {a, b}: initializes an array */
 } ExprKind;
+
+typedef struct SwitchBody SwitchBody;
+typedef struct ClassDecl ClassDecl;
 
 typedef struct LambdaInfo LambdaInfo; /* sema's view of a lambda (sema.h) */
 
@@ -142,6 +149,11 @@ struct Expr {
     /* REF_LOCAL: nonzero for a pattern variable or lambda local, which codegen
      * names uniquely (x_coilp3). */
     unsigned local_id;
+    /* Inside an anonymous class: the name is a local of the method that
+     * created it (copied into a field), or a member of that method's object
+     * (`outer` levels out). */
+    bool anon_capture;
+    unsigned char outer;
     /* Calls: the inferred type arguments of a generic method; super.m() calls. */
     const Type *margs;
     bool super_call;
@@ -172,7 +184,16 @@ struct Expr {
         struct {
             TypeRef *type;
             ExprList args;
+            ClassDecl *body; /* new X(...) { ... }: an anonymous class */
         } new_obj; /* sema: sym.method is the constructor */
+        SwitchBody *switch_;
+        struct {
+            TypeRef *elem; /* the element type, without the brackets */
+            ExprList sizes; /* new Int[2][3]: 2, 3 */
+            unsigned dims;  /* all of them: new Int[2][] has 2 */
+            Expr *init;     /* new Int[]{...}: an EXPR_ARRAY_INIT, or NULL */
+        } new_array;
+        ExprList array_init;
         struct {
             TokenKind op;
             Expr *operand;
@@ -238,7 +259,33 @@ typedef enum {
     STMT_CONTINUE,
     STMT_THROW, /* throw expr */
     STMT_TRY,   /* try { } catch (A | B e) { } ... */
+    STMT_DO,      /* do body while (cond); */
+    STMT_SWITCH,  /* switch (x) { ... } */
+    STMT_LABELED, /* name: statement */
+    STMT_YIELD,   /* yield value; (in a switch expression) */
 } StmtKind;
+
+/* One `case A, B:` / `case A, B ->` / `default` of a switch. */
+typedef struct {
+    Expr **labels; /* none: default */
+    size_t label_count;
+    bool is_default; /* `default`, or `case null, default` */
+    Stmt *body;      /* arrow: the statement; colon: a STMT_BLOCK of the statements up to the next case */
+    Span span;
+} SwitchCase;
+
+struct SwitchBody {
+    Expr *selector;
+    SwitchCase *cases;
+    size_t case_count;
+    bool arrow; /* the cases use '->': no fall-through */
+    Span span;
+    /* Set by sema. */
+    Type sel;         /* the selector's type */
+    bool has_null;    /* a `case null` */
+    Type result;      /* a switch expression's type */
+    unsigned id;      /* unique number, for codegen */
+};
 
 /* catch (A | B name) { body } */
 typedef struct {
@@ -265,6 +312,7 @@ struct Stmt {
             Span name_span;
             Expr *init; /* may be NULL */
             Type resolved; /* set by sema */
+            bool inferred; /* `var x = ...`: the type comes from init */
         } var;
         Expr *expr;
         struct {
@@ -294,7 +342,27 @@ struct Stmt {
             Stmt *body;
             CatchClause *catches;
             size_t catch_count;
+            Stmt **resources; /* try (R r = ...; s): STMT_VAR with an initializer, or a STMT_EXPR naming a variable */
+            size_t resource_count;
+            MethodSym **closers; /* set by sema: each resource's close() */
         } try_;
+        struct {
+            Stmt *body;
+            Expr *cond;
+        } do_;
+        SwitchBody *switch_;
+        struct {
+            StrView name;
+            Stmt *body;
+            unsigned id; /* set by sema: unique number, for codegen */
+            bool breaks, continues; /* set by sema: break name; / continue name; use it */
+        } labeled;
+        struct {
+            StrView label; /* break name; / continue name;: empty for none */
+            Span label_span;
+            unsigned target; /* set by sema: the STMT_LABELED's id, or 0 */
+        } jump;
+        Expr *yielded;
     } as;
 };
 
@@ -345,10 +413,19 @@ typedef struct {
     Span span;
 } Param;
 
+/* RED, or RED(255, 0, 0): a constant of an enum. */
+typedef struct {
+    StrView name;
+    Span span;
+    ExprList args;
+    bool has_args;
+} EnumConstant;
+
 typedef enum {
     MEMBER_FIELD,
     MEMBER_METHOD,
     MEMBER_CONSTRUCTOR, /* type is NULL; name is the class name */
+    MEMBER_CLASS,       /* a nested class, interface, enum or record */
 } MemberKind;
 
 typedef struct {
@@ -370,14 +447,23 @@ typedef struct {
     TypeRef **throws; /* throws A, B */
     size_t throws_count;
     Stmt *body; /* STMT_BLOCK; NULL for an abstract method (declared with ';') */
+    bool compact; /* a record's compact constructor: Point { ... } */
+    /* Set by sema, which writes out what enums and records declare: */
+    const EnumConstant *constant; /* an enum constant, as a static final field */
+    bool synthetic;               /* a record's field, accessor or constructor */
+    /* MEMBER_CLASS */
+    ClassDecl *nested;
 } Member;
 
 typedef enum {
     CLASS_PLAIN,
     CLASS_INTERFACE,
+    CLASS_ENUM,
+    CLASS_RECORD,
 } ClassKind;
 
-typedef struct {
+
+struct ClassDecl {
     ClassKind kind;
     Annotation *annotations;
     size_t annotation_count;
@@ -393,7 +479,12 @@ typedef struct {
     size_t implement_count;
     Member *members;
     size_t member_count;
-} ClassDecl;
+    EnumConstant *constants; /* enums */
+    size_t constant_count;
+    Param *components; /* records: record Point(Int x, Int y) */
+    size_t component_count;
+    bool anonymous; /* the body of new X(...) { ... } */
+};
 
 typedef enum {
     HEADER_NONE,

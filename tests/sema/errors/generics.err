@@ -49,7 +49,7 @@ tests/sema/errors/generics/src/g/Main.cl:33:14: error: cannot call instance meth
 tests/sema/errors/generics/src/g/Main.cl:34:14: error: cannot convert element type 'Int' to 'String'
    34 |         for (String x : ints) {}
       |              ^~~~~~~~
-tests/sema/errors/generics/src/g/Main.cl:35:22: error: for-each needs a List, Set or other Iterable, found 'Int'
+tests/sema/errors/generics/src/g/Main.cl:35:22: error: for-each needs an array, a List, a Set or another Iterable, found 'Int'
    35 |         for (Int y : 5) {}
       |                      ^
 tests/sema/errors/generics/src/g/Main.cl:36:17: error: argument 2 of 'many(Int...)': cannot convert 'String' to 'Int'

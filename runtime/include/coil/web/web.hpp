@@ -431,6 +431,8 @@ template <class T>
 void write(JsonWriter &w, const util::Set<T> &l);
 template <class K, class V>
 void write(JsonWriter &w, const util::Map<K, V> &m);
+template <class T>
+void write(JsonWriter &w, const lang::Array<T> &a);
 
 // What the Object holds.
 inline void write(JsonWriter &w, const Any &v) {
@@ -465,6 +467,13 @@ template <class T>
 void write(JsonWriter &w, const util::List<T> &l) {
     w.begin_array();
     for (const auto &e : l.coil_items()) write(w, e);
+    w.end_array();
+}
+
+template <class T>
+void write(JsonWriter &w, const lang::Array<T> &a) {
+    w.begin_array();
+    for (const auto &e : a.coil_items()) write(w, e);
     w.end_array();
 }
 
@@ -861,6 +870,20 @@ void json_text_value(const JsonValue &v, Nullable<T> &out) {
     json_mismatch(type, v);
 }
 
+// A record's constructor threw while reading it: Jackson's
+// ValueInstantiationException, "problem:" and the exception's message.
+inline JsonError cannot_construct(const char *type, const Panic &e) {
+    String m = e.what();
+    std::size_t colon = m.find(": ");
+    String problem = colon == String::npos ? String() : m.substr(colon + 2);
+    return JsonError(String("Cannot construct instance of `") + type + "`, problem: " + problem);
+}
+
+template <class T, class = void>
+struct is_enum : std::false_type {};
+template <class T>
+struct is_enum<T, std::void_t<decltype(T::coil_enum)>> : std::true_type {};
+
 template <class T, class = void>
 struct has_json_read : std::false_type {};
 template <class T>
@@ -892,6 +915,13 @@ void read_into(const JsonValue &v, Nullable<util::List<T>> &out) {
     util::List<T> l;
     for (auto &x : xs) l.add(x);
     out = std::move(l);
+}
+
+template <class T>
+void read_into(const JsonValue &v, Nullable<lang::Array<T>> &out) {
+    std::vector<Nullable<T>> xs;
+    read_elems(v, xs, "coil.lang.Array");
+    out = lang::Array<T>(std::move(xs));
 }
 
 template <class T>
@@ -957,6 +987,18 @@ void read_into(const JsonValue &v, Nullable<T> &out) {
         detail::json_text_value(v, out);
     } else if constexpr (std::is_same_v<T, Any>) {
         read_any(v, out);
+    } else if constexpr (detail::is_enum<T>::value) {
+        // An enum: the name of one of its constants.
+        if (v.kind != JsonValue::STRING) detail::json_mismatch(detail::json_type((T *)nullptr), v);
+        auto constants = T::values(); // kept: the loop reads into it
+        for (const auto &k : constants.unchecked().coil_items()) {
+            if (v.text == k.unchecked().coil_name) {
+                out = k;
+                return;
+            }
+        }
+        throw JsonError(String("Cannot deserialize value of type `") + detail::json_type((T *)nullptr) +
+                        "` from String \"" + v.text + "\": not one of the values accepted for Enum class");
     } else if constexpr (detail::has_json_read<T>::value) {
         if (v.kind != JsonValue::OBJECT) detail::json_mismatch(detail::json_type((T *)nullptr), v);
         if constexpr (detail::has_json_new<T>::value) {

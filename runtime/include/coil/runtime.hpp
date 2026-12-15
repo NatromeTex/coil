@@ -360,6 +360,55 @@ inline Int irem(Int a, Int b) {
     return a % b;
 }
 
+// Bits: shifts use the low 6 bits of the distance, as Java's long shifts do;
+// >> keeps the sign, >>> fills with zeros.
+inline Int ishl(Int a, Int n) { return wrap(static_cast<std::uint64_t>(a) << (static_cast<std::uint64_t>(n) & 63)); }
+inline Int ishr(Int a, Int n) {
+    unsigned k = static_cast<unsigned>(static_cast<std::uint64_t>(n) & 63);
+    std::uint64_t u = static_cast<std::uint64_t>(a) >> k;
+    if (a < 0 && k) u |= ~(~std::uint64_t(0) >> k); // sign-fill, without relying on >> of negatives
+    return wrap(u);
+}
+inline Int iushr(Int a, Int n) { return wrap(static_cast<std::uint64_t>(a) >> (static_cast<std::uint64_t>(n) & 63)); }
+inline Int inot(Int a) { return wrap(~static_cast<std::uint64_t>(a)); }
+
+// An enum's constant: the object its constructor made, with its number and name.
+template <class E>
+E enum_constant(E e, Int ordinal, const char *name) {
+    e.coil_ordinal = ordinal;
+    e.coil_name = name;
+    return e;
+}
+
+// switch (x) with x null and no `case null`.
+[[noreturn]] inline void null_selector(const char *what) {
+    throw Panic(String("NullPointerException: '") + what + "' is null");
+}
+
+// try (R r = ...): closes r when the block ends. After an exception the
+// close() runs too, and what it throws is dropped so the first one goes on.
+template <class F>
+class Closer {
+public:
+    explicit Closer(F f) : f_(std::move(f)), pending_(std::uncaught_exceptions()) {}
+    Closer(const Closer &) = delete;
+    Closer &operator=(const Closer &) = delete;
+    ~Closer() noexcept(false) {
+        if (std::uncaught_exceptions() > pending_) {
+            try {
+                f_();
+            } catch (...) {
+            }
+        } else {
+            f_();
+        }
+    }
+
+private:
+    F f_;
+    int pending_;
+};
+
 // ---- String conversion (for String + x) ----------------------------------
 
 inline const String &str(const String &s) { return s; }
@@ -462,6 +511,14 @@ inline bool is_null(NullT) { return true; }
 
 template <class T> inline const T &value(const T &v) { return v; }
 template <class T> inline const T &value(const Nullable<T> &n) { return n.unchecked(); }
+
+// == on enums: the same constant.
+template <class A, class B>
+bool enum_eq(const A &a, const B &b) {
+    bool an = is_null(a), bn = is_null(b);
+    if (an || bn) return an && bn;
+    return value(a).coil_ordinal == value(b).coil_ordinal;
+}
 
 // Library handles (Class, ApplicationContext, Environment) declare
 // `static constexpr bool coil_handle = true`: copies denote the same thing.
@@ -718,6 +775,7 @@ int run_main(F &&body) {
 
 #include <coil/util/function.hpp>
 #include <coil/util/collections.hpp>
+#include <coil/lang/array.hpp>
 #include <coil/lang/any.hpp>
 #include <coil/lang/throwable.hpp>
 #include <coil/lang/builtins.hpp>

@@ -110,6 +110,7 @@ shows what that means in practice.
 | `BiConsumer<T, U>` | `void accept(T, U)` | |
 | `Predicate<T>` | `Boolean test(T)` | `negate()` |
 | `Runnable` | `void run()` | |
+| `AutoCloseable` | `void close() throws Exception` | Resources of [`try`](language.md#try-with-resources) |
 | `Comparable<T>` | `Int compareTo(T)` | |
 | `Comparator<T>` (in `coil.util`) | `Int compare(T, T)` | `reversed()`, `thenComparing(other)` |
 
@@ -175,6 +176,7 @@ A web handler that returns an empty `Optional` answers `null`.
 | `Objects` | `equals(a, b)`, `hash(...)`, `hashCode(x)`, `isNull(x)`, `nonNull(x)`, `requireNonNull(x[, message])`, `toString(x[, default])` |
 | `Random` | `new Random([seed])`, `nextInt([bound])`, `nextInt(from, to)`, `nextDouble()`, `nextBoolean()`, `setSeed(n)` |
 | `UUID` | `randomUUID()`, `fromString(s)`, `compareTo(u)` |
+| `Arrays` | `toString(a)`, `deepToString(a)`, `sort(a[, comparator])`, `fill(a, x)`, `asList(a)`, `copyOf(a, n)`, `copyOfRange(a, from, to)`, `equals(a, b)`, `hashCode(a)` |
 
 `Random` is not suitable for passwords or tokens: use [`SecureRandom`](#security). With the same
 seed it gives the same numbers as Java's.

@@ -1,0 +1,4 @@
+tests/lexer/errors/binary_literal.cl:2:16: error: a binary literal has only the digits 0 and 1
+    2 |     Int a = 0b12;
+      |                ^
+coil: 1 error

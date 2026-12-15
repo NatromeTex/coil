@@ -3,8 +3,11 @@
 //
 // Objects are values, so nothing can be loaded later, when it is first used.
 // Relations are loaded along with the entity instead, one query for all rows
-// at a time. A collection that leads back to a kind of entity that the load
-// came through isn't loaded, and is null; save() leaves such a one alone.
+// at a time, and only one level deep: the entities in them don't have their
+// own relations. Their collections are null, which save() leaves alone, and
+// each entity they refer to is a reference, an entity with only its id. save()
+// writes only the id of a reference, and refuses to save one itself, so that
+// its missing values never overwrite a row.
 #pragma once
 
 #include <coil/data/mapping.hpp>
@@ -89,11 +92,38 @@ inline Ids distinct(const ColumnDef &id, const std::vector<Row> &rows, std::size
 // The entities that a load came through, the one being loaded last.
 using Path = std::vector<const TableDef *>;
 
-inline bool on_path(const Path &path, std::size_t count, const TableDef &t) {
-    for (std::size_t i = 0; i < count; i++) {
-        if (path[i] == &t) return true;
+template <class V>
+struct ClearRelations {
+    V &entity;
+
+    template <class F, class... A>
+    void to_one(F field, A &&...) {
+        entity.*field = null;
     }
-    return false;
+    template <class F, class... A>
+    void one_to_many(F field, A &&...) {
+        entity.*field = null;
+    }
+    template <class F, class... A>
+    void many_to_many(F field, A &&...) {
+        entity.*field = null;
+    }
+};
+
+// An entity of which only the id is known.
+template <class V>
+Nullable<V> reference(const SqlValue &id) {
+    Nullable<V> e = Mapping<V>::create();
+    V &v = e.get("entity");
+    Row nothing(Mapping<V>::table().columns.size()); // the other values are null
+    Mapping<V>::read(v, nothing);
+    Mapping<V>::set_id(v, id);
+    if constexpr (Mapping<V>::relations) {
+        ClearRelations<V> clear{v};
+        Mapping<V>::visit(clear);
+    }
+    Mapping<V>::make_reference(v);
+    return e;
 }
 
 template <class T>
@@ -110,6 +140,14 @@ struct LoadRelations {
 
     template <class V>
     void to_one(Nullable<V> T::*field, std::size_t column, const char *, unsigned) {
+        if (deeper()) {
+            for (std::size_t i = 0; i < items.size(); i++) {
+                Nullable<V> &to = items[i].get("entity").*field;
+                to = null;
+                if (!rows[i][column].is_null()) to = reference<V>(rows[i][column]);
+            }
+            return;
+        }
         const ColumnDef &id = Mapping<V>::table().id();
         std::unordered_map<std::string, Nullable<V>> found = by_id<V>(distinct(id, rows, column));
         for (std::size_t i = 0; i < items.size(); i++) {
@@ -174,13 +212,14 @@ private:
         return found;
     }
 
-    // Is the collection to be loaded? If not, it becomes null. What the
-    // program asked for always has its collections.
+    // Are these entities in a relation of what the program asked for? Then
+    // their own relations aren't loaded.
+    bool deeper() const { return path.size() > 1; }
+
+    // Is the collection to be loaded? If not, it becomes null.
     template <class V, class F>
     bool wanted(F field) {
-        std::size_t before = path.size() - 1;
-        bool again = on_path(path, before, Mapping<T>::table()) || on_path(path, path.size(), Mapping<V>::table());
-        if (before == 0 || !again) return true;
+        if (!deeper()) return true;
         for (Nullable<T> &e : items) e.get("entity").*field = null;
         return false;
     }
@@ -212,7 +251,7 @@ struct SaveReferences {
     template <class V>
     void to_one(Nullable<V> T::*field, std::size_t, const char *name, unsigned cascades) {
         Nullable<V> &other = entity.*field;
-        if (other.is_null()) return;
+        if (other.is_null() || Mapping<V>::is_reference(other.get("entity"))) return; // its id is enough
         bool is_new = id_of(other).is_null();
         if ((cascades & cascade) && (is_new || cascade == CascadeMerge)) {
             other = Table<V>(db).save(other);
@@ -406,7 +445,12 @@ public:
     // An entity without an id is new. One with an id replaces its row; if
     // there is none, it is inserted, unless the database chooses the ids.
     Nullable<T> save(Nullable<T> entity) {
-        need_entity(entity);
+        if (Mapping<T>::is_reference(need_entity(entity))) {
+            throw fail("InvalidDataAccessApiUsageException",
+                       std::string("Entity '") + table().entity + "' with id " +
+                           Mapping<T>::id(entity.get("entity")).as_text() +
+                           " is a reference, which holds only its id: find it by its id to change it");
+        }
         if constexpr (!Mapping<T>::relations) {
             save_row(entity);
         } else {

@@ -21,6 +21,7 @@ typedef struct {
     bool eof_reported; /* one "found end of file" is enough */
     bool had_error;
     unsigned depth;
+    bool no_lambda; /* case labels: `case A -> x` is not a lambda */
 } Parser;
 
 typedef Vec(Expr *) ExprVec;
@@ -36,6 +37,8 @@ typedef Vec(Import) ImportVec;
 typedef Vec(TypeParam) TypeParamVec;
 typedef Vec(LambdaParam) LambdaParamVec;
 typedef Vec(CatchClause) CatchVec;
+typedef Vec(SwitchCase) CaseVec;
+typedef Vec(EnumConstant) ConstantVec;
 
 /* Moves a heap Vec into the arena. */
 #define FINISH_LIST(p, vec, items_out, count_out)                                          \
@@ -77,6 +80,8 @@ static bool match(Parser *p, TokenKind k) {
 }
 
 static TokenKind prev_kind(const Parser *p) { return p->pos ? p->toks[p->pos - 1].kind : TOK_EOF; }
+
+static bool sv_eq(StrView a, StrView b) { return a.len == b.len && memcmp(a.ptr, b.ptr, a.len) == 0; }
 
 static StrView tok_text(const Parser *p, const Token *t) {
     StrView v = {p->src->text + t->offset, t->length};
@@ -176,12 +181,14 @@ static bool starts_construct(TokenKind k, SyncLevel level) {
     switch (level) {
     case SYNC_STMT:
         return k == TOK_KW_IF || k == TOK_KW_WHILE || k == TOK_KW_FOR || k == TOK_KW_RETURN || k == TOK_KW_TRY ||
-               k == TOK_KW_THROW || k == TOK_KW_BREAK || k == TOK_KW_CONTINUE;
+               k == TOK_KW_THROW || k == TOK_KW_BREAK || k == TOK_KW_CONTINUE || k == TOK_KW_DO ||
+               k == TOK_KW_SWITCH;
     case SYNC_MEMBER:
-        return k == TOK_AT || is_modifier(k) || k == TOK_KW_VOID || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE;
+        return k == TOK_AT || is_modifier(k) || k == TOK_KW_VOID || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE ||
+               k == TOK_KW_ENUM;
     case SYNC_TOP:
         return k == TOK_AT || is_modifier(k) || k == TOK_KW_CLASS || k == TOK_KW_INTERFACE || k == TOK_KW_IMPORT ||
-               k == TOK_KW_ENTRY || k == TOK_KW_MODULE;
+               k == TOK_KW_ENTRY || k == TOK_KW_MODULE || k == TOK_KW_ENUM;
     }
     return false;
 }
@@ -247,7 +254,28 @@ static QualName parse_qualname(Parser *p, const char *what) {
     return q;
 }
 
+/* `[]` pairs after a type: Int[][] */
+static unsigned parse_dims(Parser *p) {
+    unsigned n = 0;
+    while (at(p, TOK_LBRACKET) && kind_at(p, 1) == TOK_RBRACKET) {
+        p->pos += 2;
+        n++;
+    }
+    return n;
+}
+
+static TypeRef *parse_type_base(Parser *p);
+
 static TypeRef *parse_type(Parser *p) {
+    size_t start = p->pos;
+    TypeRef *t = parse_type_base(p);
+    t->dims = parse_dims(p);
+    t->span = span_from(p, start);
+    return t;
+}
+
+/* A type without trailing []: new Int[n] has a size in them. */
+static TypeRef *parse_type_base(Parser *p) {
     size_t start = p->pos;
     TypeRef *t = NEW_NODE(p, TypeRef);
     if (!enter(p)) {
@@ -315,6 +343,7 @@ static bool skip_type(const Parser *p, size_t *i, int depth) {
         if (p->toks[*i].kind != TOK_GT) return false;
         (*i)++;
     }
+    while (p->toks[*i].kind == TOK_LBRACKET && p->toks[*i + 1].kind == TOK_RBRACKET) *i += 2;
     return true;
 }
 
@@ -372,6 +401,9 @@ static bool looks_like_cast(const Parser *p) {
 
 static Expr *parse_expr(Parser *p);
 static Stmt *parse_block(Parser *p, const char *open_context);
+static SwitchBody *parse_switch(Parser *p, bool expr);
+static ClassDecl *parse_anon_body(Parser *p);
+static Expr *parse_array_init(Parser *p);
 
 static Expr *new_expr(Parser *p, ExprKind kind) {
     Expr *e = NEW_NODE(p, Expr);
@@ -444,7 +476,7 @@ static Expr *parse_primary(Parser *p) {
     size_t start = p->pos;
     const Token *t = peek(p);
     Expr *e;
-    if (t->kind == TOK_IDENT && kind_at(p, 1) == TOK_ARROW) {
+    if (t->kind == TOK_IDENT && kind_at(p, 1) == TOK_ARROW && !p->no_lambda) {
         LambdaParamVec params = {0};
         LambdaParam lp = {0};
         lp.name = tok_text(p, advance(p));
@@ -452,7 +484,7 @@ static Expr *parse_primary(Parser *p) {
         vec_push(&params, lp);
         return finish_lambda(p, start, &params);
     }
-    if (t->kind == TOK_LPAREN && looks_like_lambda(p)) return parse_paren_lambda(p);
+    if (t->kind == TOK_LPAREN && !p->no_lambda && looks_like_lambda(p)) return parse_paren_lambda(p);
     switch (t->kind) {
     case TOK_INT:
     case TOK_FLOAT:
@@ -496,13 +528,38 @@ static Expr *parse_primary(Parser *p) {
         e = parse_expr(p);
         expect(p, TOK_RPAREN, "to close parenthesized expression");
         return e;
-    case TOK_KW_NEW:
+    case TOK_KW_NEW: {
         advance(p);
+        TypeRef *type = parse_type_base(p);
+        if (at(p, TOK_LBRACKET)) {
+            /* new Int[n][m][], new Int[]{...} */
+            e = new_expr(p, EXPR_NEW_ARRAY);
+            e->as.new_array.elem = type;
+            ExprVec sizes = {0};
+            while (at(p, TOK_LBRACKET) && kind_at(p, 1) != TOK_RBRACKET) {
+                advance(p);
+                vec_push(&sizes, parse_expr(p));
+                expect(p, TOK_RBRACKET, "after array size");
+            }
+            FINISH_LIST(p, sizes, e->as.new_array.sizes.items, e->as.new_array.sizes.count);
+            e->as.new_array.dims = (unsigned)e->as.new_array.sizes.count + parse_dims(p);
+            if (!e->as.new_array.sizes.count) {
+                if (at(p, TOK_LBRACE)) e->as.new_array.init = parse_array_init(p);
+                else error_expected(p, "'{' with the elements, or a size in '[]'");
+            }
+            break;
+        }
         e = new_expr(p, EXPR_NEW);
-        e->as.new_obj.type = parse_type(p);
+        e->as.new_obj.type = type;
         if (expect(p, TOK_LPAREN, "after type in 'new' expression")) {
             parse_args(p, &e->as.new_obj.args);
+            if (at(p, TOK_LBRACE)) e->as.new_obj.body = parse_anon_body(p);
         }
+        break;
+    }
+    case TOK_KW_SWITCH:
+        e = new_expr(p, EXPR_SWITCH);
+        e->as.switch_ = parse_switch(p, true);
         break;
     default:
         error_expected(p, "expression");
@@ -611,7 +668,7 @@ static Expr *parse_unary(Parser *p) {
     size_t start = p->pos;
     if (!enter(p)) return error_expr(p);
     Expr *e;
-    if (at(p, TOK_BANG) || at(p, TOK_MINUS)) {
+    if (at(p, TOK_BANG) || at(p, TOK_MINUS) || at(p, TOK_TILDE)) {
         TokenKind op = advance(p)->kind;
         e = new_expr(p, EXPR_UNARY);
         e->as.unary.op = op;
@@ -644,29 +701,62 @@ static int binary_prec(TokenKind k) {
     switch (k) {
     case TOK_OR_OR: return 1;
     case TOK_AND_AND: return 2;
+    case TOK_PIPE: return 3;
+    case TOK_CARET: return 4;
+    case TOK_AMP: return 5;
     case TOK_EQ:
-    case TOK_NE: return 3;
+    case TOK_NE: return 6;
     case TOK_LT:
     case TOK_GT:
     case TOK_LE:
     case TOK_GE:
-    case TOK_KW_INSTANCEOF: return 4;
+    case TOK_KW_INSTANCEOF: return 7;
+    case TOK_SHL:
+    case TOK_SHR:
+    case TOK_USHR: return 8;
     case TOK_PLUS:
-    case TOK_MINUS: return 5;
+    case TOK_MINUS: return 9;
     case TOK_STAR:
     case TOK_SLASH:
-    case TOK_PERCENT: return 6;
+    case TOK_PERCENT: return 10;
     default: return 0;
     }
+}
+
+/* Do tokens i and i + 1 touch, as the '>'s of '>>' do? */
+static bool touching(const Parser *p, size_t ahead) {
+    size_t i = p->pos + ahead;
+    if (i + 1 >= p->count) return false;
+    return p->toks[i].offset + p->toks[i].length == p->toks[i + 1].offset;
+}
+
+/* The operator here, with '>>' and '>>>' made of adjacent '>'s; `*len` is
+ * how many tokens it has. '>>=' and '>>>=' are assignments: TOK_EOF. */
+static TokenKind peek_operator(const Parser *p, size_t *len) {
+    *len = 1;
+    TokenKind k = peek(p)->kind;
+    if (k != TOK_GT || !touching(p, 0)) return k;
+    TokenKind k1 = kind_at(p, 1);
+    if (k1 == TOK_GE) return TOK_EOF; /* >>= */
+    if (k1 != TOK_GT) return k;
+    if (touching(p, 1) && kind_at(p, 2) == TOK_GE) return TOK_EOF; /* >>>= */
+    if (touching(p, 1) && kind_at(p, 2) == TOK_GT) {
+        *len = 3;
+        return TOK_USHR;
+    }
+    *len = 2;
+    return TOK_SHR;
 }
 
 static Expr *parse_binary(Parser *p, int min_prec) {
     size_t start = p->pos;
     Expr *lhs = parse_unary(p);
     for (;;) {
-        int prec = binary_prec(peek(p)->kind);
+        size_t len;
+        TokenKind op = peek_operator(p, &len);
+        int prec = binary_prec(op);
         if (prec == 0 || prec < min_prec) return lhs;
-        TokenKind op = advance(p)->kind;
+        p->pos += len;
         if (op == TOK_KW_INSTANCEOF) {
             /* x instanceof Type, or with a pattern variable: x instanceof Type name */
             Expr *e = new_expr(p, EXPR_INSTANCEOF);
@@ -700,8 +790,26 @@ static TokenKind compound_op(TokenKind k) {
     case TOK_STAR_ASSIGN: return TOK_STAR;
     case TOK_SLASH_ASSIGN: return TOK_SLASH;
     case TOK_PERCENT_ASSIGN: return TOK_PERCENT;
+    case TOK_AMP_ASSIGN: return TOK_AMP;
+    case TOK_PIPE_ASSIGN: return TOK_PIPE;
+    case TOK_CARET_ASSIGN: return TOK_CARET;
+    case TOK_SHL_ASSIGN: return TOK_SHL;
     default: return TOK_EOF;
     }
+}
+
+/* At '>': the shift of '>>=' or '>>>=', and how many tokens it has. */
+static TokenKind shift_assign(const Parser *p, size_t *len) {
+    if (!at(p, TOK_GT) || !touching(p, 0)) return TOK_EOF;
+    if (kind_at(p, 1) == TOK_GE) {
+        *len = 2;
+        return TOK_SHR;
+    }
+    if (kind_at(p, 1) == TOK_GT && touching(p, 1) && kind_at(p, 2) == TOK_GE) {
+        *len = 3;
+        return TOK_USHR;
+    }
+    return TOK_EOF;
 }
 
 /* cond ? a : b, which groups from the right. */
@@ -727,8 +835,11 @@ static Expr *parse_assign(Parser *p) {
     if (!enter(p)) return error_expr(p);
     Expr *lhs = parse_conditional(p);
     TokenKind compound = compound_op(peek(p)->kind);
+    size_t len = 1;
+    if (compound == TOK_EOF) compound = shift_assign(p, &len);
     if (at(p, TOK_ASSIGN) || compound != TOK_EOF) {
-        const Token *op = advance(p);
+        const Token *op = peek(p);
+        p->pos += len;
         check_target(p, lhs, op);
         Expr *e = new_expr(p, EXPR_ASSIGN);
         e->as.assign.target = lhs;
@@ -782,7 +893,7 @@ static Stmt *parse_var_decl(Parser *p) {
         const Token *name = advance(p);
         s->as.var.name = tok_text(p, name);
         s->as.var.name_span = tok_span(name);
-        if (match(p, TOK_ASSIGN)) s->as.var.init = parse_expr(p);
+        if (match(p, TOK_ASSIGN)) s->as.var.init = at(p, TOK_LBRACE) ? parse_array_init(p) : parse_expr(p);
     } else {
         error_expected(p, "variable name");
     }
@@ -809,10 +920,154 @@ static bool at_finally(const Parser *p) {
     return at(p, TOK_IDENT) && sv_eq_cstr(tok_text(p, peek(p)), "finally") && kind_at(p, 1) == TOK_LBRACE;
 }
 
-/* try { } catch (A | B e) { } ...: at 'try'. */
+/* {a, b, {c}}: at '{'. */
+static Expr *parse_array_init(Parser *p) {
+    size_t start = p->pos;
+    advance(p);
+    Expr *e = new_expr(p, EXPR_ARRAY_INIT);
+    ExprVec items = {0};
+    while (!at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
+        vec_push(&items, at(p, TOK_LBRACE) ? parse_array_init(p) : parse_expr(p));
+        if (!match(p, TOK_COMMA)) break;
+    }
+    expect(p, TOK_RBRACE, "to close the array's elements");
+    FINISH_LIST(p, items, e->as.array_init.items, e->as.array_init.count);
+    e->span = span_from(p, start);
+    return e;
+}
+
+static bool is_ident(const Parser *p, size_t ahead, const char *text) {
+    const Token *t = &p->toks[p->pos + ahead < p->count ? p->pos + ahead : p->count - 1];
+    return t->kind == TOK_IDENT && sv_eq_cstr(tok_text(p, t), text);
+}
+
+/* `yield v;` in a switch expression: `yield` followed by something that
+ * doesn't use a variable named yield (yield = 1, yield.m(), ...). */
+static bool at_yield(const Parser *p) {
+    if (!is_ident(p, 0, "yield")) return false;
+    switch (kind_at(p, 1)) {
+    case TOK_ASSIGN: case TOK_DOT: case TOK_LBRACKET: case TOK_INC: case TOK_DEC: case TOK_COLONCOLON:
+    case TOK_SEMI: case TOK_COLON: case TOK_GT:
+        return false;
+    default: return compound_op(kind_at(p, 1)) == TOK_EOF;
+    }
+}
+
+/* The cases of a switch, after the selector: at '{'. In a switch
+ * expression, `case A -> value;` yields the value. */
+static SwitchBody *parse_switch(Parser *p, bool expr) {
+    size_t start = p->pos;
+    advance(p); /* 'switch' */
+    SwitchBody *sw = NEW_NODE(p, SwitchBody);
+    expect(p, TOK_LPAREN, "after 'switch'");
+    sw->selector = parse_expr(p);
+    expect(p, TOK_RPAREN, "after the 'switch' value");
+    expect(p, TOK_LBRACE, "to begin the 'switch' body");
+    CaseVec cases = {0};
+    bool decided = false;
+    while ((at(p, TOK_KW_CASE) || at(p, TOK_KW_DEFAULT)) && !p->panic) {
+        size_t cstart = p->pos;
+        SwitchCase c = {0};
+        ExprVec labels = {0};
+        if (match(p, TOK_KW_DEFAULT)) {
+            c.is_default = true;
+        } else {
+            advance(p); /* 'case' */
+            bool saved = p->no_lambda;
+            p->no_lambda = true;
+            do {
+                if (match(p, TOK_KW_DEFAULT)) {
+                    c.is_default = true; /* case null, default */
+                } else {
+                    vec_push(&labels, parse_conditional(p));
+                }
+            } while (match(p, TOK_COMMA));
+            p->no_lambda = saved;
+        }
+        FINISH_LIST(p, labels, c.labels, c.label_count);
+        bool arrow = at(p, TOK_ARROW);
+        if (!arrow && !at(p, TOK_COLON)) {
+            error_expected(p, "':' or '->' after the case");
+            vec_free(&cases);
+            break;
+        }
+        if (decided && arrow != sw->arrow) {
+            error_at(p, peek(p)->offset, peek(p)->length, "a switch cannot mix 'case ... ->' and 'case ...:'");
+        }
+        decided = true;
+        sw->arrow = arrow;
+        advance(p);
+        if (arrow) {
+            size_t bstart = p->pos;
+            if (at(p, TOK_LBRACE)) {
+                c.body = parse_block(p, "to begin the case");
+            } else if (at(p, TOK_KW_THROW)) {
+                c.body = parse_stmt(p);
+            } else if (expr) {
+                c.body = new_stmt(p, STMT_YIELD);
+                c.body->as.yielded = parse_expr(p);
+                expect(p, TOK_SEMI, "after the case's value");
+                c.body->span = span_from(p, bstart);
+            } else {
+                c.body = parse_expr_stmt(p);
+                expect(p, TOK_SEMI, "after the case's statement");
+                c.body->span = span_from(p, bstart);
+            }
+        } else {
+            /* The statements up to the next case. */
+            size_t bstart = p->pos;
+            Stmt *b = new_stmt(p, STMT_BLOCK);
+            StmtVec items = {0};
+            while (!at(p, TOK_KW_CASE) && !at(p, TOK_KW_DEFAULT) && !at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
+                size_t before = p->pos;
+                vec_push(&items, parse_stmt(p));
+                sync(p, before, SYNC_STMT);
+            }
+            FINISH_LIST(p, items, b->as.block.items, b->as.block.count);
+            b->span = span_from(p, bstart);
+            c.body = b;
+        }
+        c.span = span_from(p, cstart);
+        vec_push(&cases, c);
+    }
+    if (!at(p, TOK_RBRACE)) error_expected(p, "'case', 'default' or '}' in the switch");
+    for (size_t depth = 0; !at(p, TOK_EOF) && (depth || !at(p, TOK_RBRACE));) {
+        TokenKind k = advance(p)->kind;
+        if (k == TOK_LBRACE) depth++;
+        if (k == TOK_RBRACE) depth--;
+    }
+    expect(p, TOK_RBRACE, "to close the 'switch' body");
+    FINISH_LIST(p, cases, sw->cases, sw->case_count);
+    sw->span = span_from(p, start);
+    return sw;
+}
+
+/* try { } catch (A | B e) { } ...: at 'try'. With resources:
+ * try (R r = ...; S s = ...; t) { } */
 static Stmt *parse_try(Parser *p) {
     advance(p);
     Stmt *s = new_stmt(p, STMT_TRY);
+    if (match(p, TOK_LPAREN)) {
+        StmtVec res = {0};
+        while (!at(p, TOK_RPAREN) && !at(p, TOK_EOF)) {
+            size_t rstart = p->pos;
+            Stmt *r;
+            if (looks_like_var_decl(p)) {
+                r = parse_var_decl(p);
+                if (!r->as.var.init && !p->panic) {
+                    error_at(p, r->span.offset, r->span.length, "a resource needs a value: R r = ...");
+                }
+            } else {
+                r = new_stmt(p, STMT_EXPR);
+                r->as.expr = parse_expr(p);
+                r->span = span_from(p, rstart);
+            }
+            vec_push(&res, r);
+            if (!match(p, TOK_SEMI)) break;
+        }
+        expect(p, TOK_RPAREN, "to close the resources");
+        FINISH_LIST(p, res, s->as.try_.resources, s->as.try_.resource_count);
+    }
     s->as.try_.body = parse_block(p, "after 'try'");
     CatchVec list = {0};
     while (at(p, TOK_KW_CATCH)) {
@@ -841,7 +1096,7 @@ static Stmt *parse_try(Parser *p) {
     if (at_finally(p)) {
         const Token *t = advance(p);
         error_at(p, t->offset, t->length, "Coil has no 'finally'; put the code after the try statement");
-    } else if (!list.len) {
+    } else if (!list.len && !s->as.try_.resource_count) {
         error_expected(p, "'catch' after 'try' block");
     }
     FINISH_LIST(p, list, s->as.try_.catches, s->as.try_.catch_count);
@@ -910,13 +1165,28 @@ static Stmt *parse_stmt(Parser *p) {
     case TOK_KW_CONTINUE: {
         bool brk = advance(p)->kind == TOK_KW_BREAK;
         s = new_stmt(p, brk ? STMT_BREAK : STMT_CONTINUE);
-        if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_SEMI) {
-            error_at(p, peek(p)->offset, peek(p)->length, "labels are not supported; '%s' acts on the innermost loop",
-                     brk ? "break" : "continue");
+        if (at(p, TOK_IDENT)) {
+            const Token *t = advance(p);
+            s->as.jump.label = tok_text(p, t);
+            s->as.jump.label_span = tok_span(t);
         }
         expect(p, TOK_SEMI, brk ? "after 'break'" : "after 'continue'");
         break;
     }
+    case TOK_KW_DO:
+        advance(p);
+        s = new_stmt(p, STMT_DO);
+        s->as.do_.body = parse_stmt(p);
+        expect(p, TOK_KW_WHILE, "after the body of 'do'");
+        expect(p, TOK_LPAREN, "after 'while'");
+        s->as.do_.cond = parse_expr(p);
+        expect(p, TOK_RPAREN, "after 'while' condition");
+        expect(p, TOK_SEMI, "after 'do ... while (...)'");
+        break;
+    case TOK_KW_SWITCH:
+        s = new_stmt(p, STMT_SWITCH);
+        s->as.switch_ = parse_switch(p, false);
+        break;
     case TOK_KW_THROW:
         advance(p);
         s = new_stmt(p, STMT_THROW);
@@ -938,7 +1208,18 @@ static Stmt *parse_stmt(Parser *p) {
         s = new_stmt(p, STMT_BLOCK);
         break;
     default:
-        if (looks_like_var_decl(p)) {
+        if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_COLON) {
+            const Token *t = advance(p);
+            advance(p); /* ':' */
+            s = new_stmt(p, STMT_LABELED);
+            s->as.labeled.name = tok_text(p, t);
+            s->as.labeled.body = parse_stmt(p);
+        } else if (at_yield(p)) {
+            advance(p);
+            s = new_stmt(p, STMT_YIELD);
+            s->as.yielded = parse_expr(p);
+            expect(p, TOK_SEMI, "after the value of 'yield'");
+        } else if (looks_like_var_decl(p)) {
             s = parse_var_decl(p);
             expect(p, TOK_SEMI, "after variable declaration");
         } else {
@@ -1084,18 +1365,45 @@ static void parse_type_list(Parser *p, TypeRef ***out, size_t *count) {
     FINISH_LIST(p, list, *out, *count);
 }
 
+/* Does a class, interface, enum or record declaration start here? */
+static bool at_type_decl(const Parser *p) {
+    if (at(p, TOK_KW_CLASS) || at(p, TOK_KW_INTERFACE) || at(p, TOK_KW_ENUM)) return true;
+    return is_ident(p, 0, "record") && kind_at(p, 1) == TOK_IDENT && (kind_at(p, 2) == TOK_LPAREN || kind_at(p, 2) == TOK_LT);
+}
+
+static void parse_class(Parser *p, ClassDecl *c, size_t start);
+
 /* Returns false if no member could be built. */
 static bool parse_member(Parser *p, Member *m, StrView class_name) {
     size_t start = p->pos;
     memset(m, 0, sizeof *m);
     parse_prefix(p, &m->annotations, &m->annotation_count, &m->modifiers);
 
-    if (at(p, TOK_KW_CLASS) || at(p, TOK_KW_INTERFACE)) {
-        error_at(p, peek(p)->offset, peek(p)->length, "nested %s are not supported",
-                 at(p, TOK_KW_CLASS) ? "classes" : "interfaces");
-        return false;
+    if (at_type_decl(p)) {
+        m->kind = MEMBER_CLASS;
+        ClassDecl *c = NEW_NODE(p, ClassDecl);
+        c->annotations = m->annotations;
+        c->annotation_count = m->annotation_count;
+        c->modifiers = m->modifiers;
+        parse_class(p, c, start);
+        m->nested = c;
+        m->name = c->name;
+        m->name_span = c->name_span;
+        m->span = span_from(p, start);
+        return true;
     }
     if (at(p, TOK_LT)) parse_type_params(p, &m->tparams, &m->tparam_count);
+    if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_LBRACE && sv_eq(tok_text(p, peek(p)), class_name)) {
+        /* A record's compact constructor: Point { ... } */
+        const Token *name = advance(p);
+        m->kind = MEMBER_CONSTRUCTOR;
+        m->compact = true;
+        m->name = tok_text(p, name);
+        m->name_span = tok_span(name);
+        m->body = parse_block(p, "to begin the constructor's body");
+        m->span = span_from(p, start);
+        return true;
+    }
     bool is_ctor = false;
     if (at(p, TOK_IDENT) && kind_at(p, 1) == TOK_LPAREN) {
         const Token *t = peek(p);
@@ -1159,25 +1467,101 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
             error_at(p, name->offset, name->length, "field '%.*s' cannot have type 'void'",
                      (int)name->length, p->src->text + name->offset);
         }
-        if (match(p, TOK_ASSIGN)) m->init = parse_expr(p);
+        if (match(p, TOK_ASSIGN)) m->init = at(p, TOK_LBRACE) ? parse_array_init(p) : parse_expr(p);
         expect(p, TOK_SEMI, "after field declaration");
     }
     m->span = span_from(p, start);
     return true;
 }
 
-/* After the annotations/modifiers prefix, at 'class' or 'interface'. */
+/* The members of a class body, after '{', up to and including '}'. */
+static void parse_members(Parser *p, ClassDecl *c, const char *close) {
+    MemberVec members = {0};
+    while (!at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
+        size_t before = p->pos;
+        Member m;
+        if (parse_member(p, &m, c->name)) vec_push(&members, m);
+        sync(p, before, SYNC_MEMBER);
+    }
+    expect(p, TOK_RBRACE, close);
+    FINISH_LIST(p, members, c->members, c->member_count);
+}
+
+/* new X(...) { ... }: at '{'. */
+static ClassDecl *parse_anon_body(Parser *p) {
+    size_t start = p->pos;
+    ClassDecl *c = NEW_NODE(p, ClassDecl);
+    c->anonymous = true;
+    c->name_span = tok_span(peek(p));
+    advance(p);
+    parse_members(p, c, "to close the anonymous class");
+    c->span = span_from(p, start);
+    return c;
+}
+
+/* An enum's constants, after '{': RED, GREEN(1), BLUE; */
+static void parse_enum_constants(Parser *p, ClassDecl *c) {
+    ConstantVec list = {0};
+    while (at(p, TOK_IDENT) || at(p, TOK_AT)) {
+        size_t start = p->pos;
+        EnumConstant k = {0};
+        while (at(p, TOK_AT)) parse_annotation(p); /* @JsonProperty("red") RED: not used */
+        if (!at(p, TOK_IDENT)) {
+            error_expected(p, "enum constant");
+            break;
+        }
+        k.name = tok_text(p, advance(p));
+        if (match(p, TOK_LPAREN)) {
+            k.has_args = true;
+            parse_args(p, &k.args);
+        }
+        if (at(p, TOK_LBRACE)) {
+            error_at(p, peek(p)->offset, peek(p)->length,
+                     "an enum constant cannot have a body of its own; give the enum a field or method instead");
+            skip_balanced_braces(p);
+        }
+        k.span = span_from(p, start);
+        vec_push(&list, k);
+        if (!match(p, TOK_COMMA)) break;
+    }
+    FINISH_LIST(p, list, c->constants, c->constant_count);
+    if (!match(p, TOK_SEMI) && !at(p, TOK_RBRACE)) error_expected(p, "',', ';' or '}' after the enum's constants");
+}
+
+/* After the annotations/modifiers prefix, at 'class', 'interface', 'enum'
+ * or 'record'. */
 static void parse_class(Parser *p, ClassDecl *c, size_t start) {
-    bool iface = advance(p)->kind == TOK_KW_INTERFACE;
-    c->kind = iface ? CLASS_INTERFACE : CLASS_PLAIN;
+    TokenKind kw = advance(p)->kind;
+    bool iface = kw == TOK_KW_INTERFACE;
+    c->kind = iface ? CLASS_INTERFACE : kw == TOK_KW_ENUM ? CLASS_ENUM : kw == TOK_IDENT ? CLASS_RECORD : CLASS_PLAIN;
+    const char *what = iface ? "interface" : c->kind == CLASS_ENUM ? "enum" : c->kind == CLASS_RECORD ? "record" : "class";
     if (at(p, TOK_IDENT)) {
         const Token *name = advance(p);
         c->name = tok_text(p, name);
         c->name_span = tok_span(name);
     } else {
-        error_expected(p, iface ? "interface name" : "class name");
+        char want[32];
+        snprintf(want, sizeof want, "%s name", what);
+        error_expected(p, want);
     }
     if (at(p, TOK_LT)) parse_type_params(p, &c->tparams, &c->tparam_count);
+    if (c->kind == CLASS_RECORD) {
+        ParamVec comps = {0};
+        if (expect(p, TOK_LPAREN, "after the record's name")) {
+            if (!at(p, TOK_RPAREN)) {
+                do {
+                    vec_push(&comps, parse_param(p));
+                } while (match(p, TOK_COMMA));
+            }
+            expect(p, TOK_RPAREN, "to close the record's components");
+        }
+        FINISH_LIST(p, comps, c->components, c->component_count);
+    }
+    if (at(p, TOK_KW_EXTENDS) && (c->kind == CLASS_ENUM || c->kind == CLASS_RECORD)) {
+        const Token *t = advance(p);
+        error_at(p, t->offset, t->length, "%s %s cannot extend a class; it can implement interfaces",
+                 c->kind == CLASS_ENUM ? "an" : "a", what);
+    }
     if (match(p, TOK_KW_EXTENDS)) {
         if (iface) {
             parse_type_list(p, &c->implements, &c->implement_count); /* interface I extends A, B */
@@ -1193,19 +1577,15 @@ static void parse_class(Parser *p, ClassDecl *c, size_t start) {
             parse_type_list(p, &c->implements, &c->implement_count);
         }
     }
-    if (!expect(p, TOK_LBRACE, iface ? "to begin interface body" : "to begin class body")) {
+    char ctx[40];
+    snprintf(ctx, sizeof ctx, "to begin %s body", what);
+    if (!expect(p, TOK_LBRACE, ctx)) {
         c->span = span_from(p, start);
         return;
     }
-    MemberVec members = {0};
-    while (!at(p, TOK_RBRACE) && !at(p, TOK_EOF)) {
-        size_t before = p->pos;
-        Member m;
-        if (parse_member(p, &m, c->name)) vec_push(&members, m);
-        sync(p, before, SYNC_MEMBER);
-    }
-    expect(p, TOK_RBRACE, iface ? "to close interface body" : "to close class body");
-    FINISH_LIST(p, members, c->members, c->member_count);
+    if (c->kind == CLASS_ENUM) parse_enum_constants(p, c);
+    snprintf(ctx, sizeof ctx, "to close %s body", what);
+    parse_members(p, c, ctx);
     c->span = span_from(p, start);
 }
 
@@ -1263,11 +1643,11 @@ bool parse_unit(const SourceFile *src, const TokenList *tokens, Arena *arena, Di
         } else {
             ClassDecl c = {0};
             parse_prefix(&p, &c.annotations, &c.annotation_count, &c.modifiers);
-            if (at(&p, TOK_KW_CLASS) || at(&p, TOK_KW_INTERFACE)) {
+            if (at_type_decl(&p)) {
                 parse_class(&p, &c, before);
                 vec_push(&classes, c);
             } else {
-                error_expected(&p, "class or interface declaration");
+                error_expected(&p, "class, interface, enum or record declaration");
             }
         }
         sync(&p, before, SYNC_TOP);

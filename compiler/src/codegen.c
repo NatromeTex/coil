@@ -81,9 +81,19 @@ static void emit_namespace(Gen *g, const char *package) {
     }
 }
 
+/* A project class's C++ name: a nested class is flattened into its
+ * package's namespace (Outer_coiln_Inner). */
+static void emit_cls_ident(Gen *g, const ClassSym *c) {
+    if (c->flat) {
+        sb_append(g->out, c->flat);
+    } else {
+        emit_ident(g, c->name);
+    }
+}
+
 /* A class's name at run time (toString(), messages): coil.lang's exception
  * classes go by their simple name, as the runtime's own messages do. */
-static const char *shown_name(const ClassSym *c) { return c->prelude ? c->display : c->qualified; }
+static const char *shown_name(const ClassSym *c) { return c->prelude ? c->display : c->binary ? c->binary : c->qualified; }
 
 static void emit_class_name(Gen *g, const ClassSym *c) {
     if (c->cpp_name) {
@@ -92,7 +102,7 @@ static void emit_class_name(Gen *g, const ClassSym *c) {
     }
     emit_namespace(g, c->package);
     sb_append(g->out, "::");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
 }
 
 /* Opens "namespace coil_user::a::b {" (C++17 nested namespace). */
@@ -162,7 +172,7 @@ static void emit_method_template(Gen *g, const MethodSym *m) {
 
 /* Box<coil_tp_T>: a class as named inside its namespace. */
 static void emit_self_type(Gen *g, const ClassSym *c) {
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     if (!c->tparam_count) return;
     sb_append(g->out, "<");
     for (unsigned i = 0; i < c->tparam_count; i++) sb_printf(g->out, "%scoil_tp_%s", i ? ", " : "", c->tparams[i]);
@@ -235,9 +245,11 @@ static bool is_stored(const Expr *e) {
         const MethodSym *m = e->as.call.callee->sym.method;
         return m->owner->library != LIB_LOGGER && m->ret.kind != TY_VOID && m->kind != MK_EQUALS;
     }
-    case EXPR_ASSIGN: return true;
+    case EXPR_ASSIGN:
+    case EXPR_INDEX: return true;
     case EXPR_CAST: return !is_numeric_cast(e);
-    case EXPR_COND: return e->type.kind != TY_NULL;
+    case EXPR_COND:
+    case EXPR_SWITCH: return e->type.kind != TY_NULL;
     default: return false;
     }
 }
@@ -305,7 +317,7 @@ static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
     if (!is_member) {
         emit_class_name(g, f->owner);
         sb_append(g->out, "::");
-    } else if (object && object->kind == EXPR_THIS) {
+    } else if (object && object->kind == EXPR_THIS && !object->outer) {
         sb_printf(g->out, "%s->", self_of(g));
     } else if (object) {
         emit_value(g, object);
@@ -436,7 +448,7 @@ static void emit_call_plain(Gen *g, const Expr *e) {
             if (sv_eq_cstr(m->name, "toString")) {
                 sb_printf(g->out, "::coil::Nullable<::coil::String>(::coil::rt::concat(::coil::String(\"%s@\"), "
                                   "::coil::rt::hex(static_cast<::coil::Int>(%s->identity()))))",
-                          g->cls->qualified, self_of(g));
+                          shown_name(g->cls), self_of(g));
             } else if (sv_eq_cstr(m->name, "hashCode")) {
                 sb_printf(g->out, "::coil::Nullable<::coil::Int>(static_cast<::coil::Int>(%s->identity()))", self_of(g));
             } else {
@@ -523,6 +535,9 @@ static const char *int_helper(TokenKind op) {
     case TOK_STAR: return "::coil::rt::imul";
     case TOK_SLASH: return "::coil::rt::idiv";
     case TOK_PERCENT: return "::coil::rt::irem";
+    case TOK_SHL: return "::coil::rt::ishl";
+    case TOK_SHR: return "::coil::rt::ishr";
+    case TOK_USHR: return "::coil::rt::iushr";
     default: return NULL;
     }
 }
@@ -543,6 +558,9 @@ static const char *op_text(TokenKind op) {
     case TOK_AND_AND: return "&&";
     case TOK_OR_OR: return "||";
     case TOK_BANG: return "!";
+    case TOK_AMP: return "&";
+    case TOK_PIPE: return "|";
+    case TOK_CARET: return "^";
     default: return "?";
     }
 }
@@ -550,6 +568,16 @@ static const char *op_text(TokenKind op) {
 static void emit_binary_plain(Gen *g, const Expr *e) {
     TokenKind op = e->as.binary.op;
     const Expr *l = e->as.binary.lhs, *r = e->as.binary.rhs;
+    if ((op == TOK_EQ || op == TOK_NE) && l->type.kind == TY_OBJECT && l->type.cls->is_enum &&
+        r->type.kind == TY_OBJECT && r->type.cls->is_enum) {
+        /* The same constant (a copy of one is that constant). */
+        sb_append(g->out, op == TOK_NE ? "!::coil::rt::enum_eq(" : "::coil::rt::enum_eq(");
+        emit_any(g, l);
+        sb_append(g->out, ", ");
+        emit_any(g, r);
+        sb_append(g->out, ")");
+        return;
+    }
     if (op == TOK_EQ || op == TOK_NE) {
         sb_append(g->out, op == TOK_NE ? "!::coil::rt::eq(" : "::coil::rt::eq(");
         emit_any(g, l);
@@ -563,6 +591,15 @@ static void emit_binary_plain(Gen *g, const Expr *e) {
         emit_any(g, l);
         sb_append(g->out, ", ");
         emit_any(g, r);
+        sb_append(g->out, ")");
+        return;
+    }
+    if (e->type.kind == TY_BOOL && (op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET)) {
+        /* Both sides are evaluated (emit_binary orders them). */
+        sb_append(g->out, "::coil::Boolean(");
+        emit_value(g, l);
+        sb_printf(g->out, " %s ", op_text(op));
+        emit_value(g, r);
         sb_append(g->out, ")");
         return;
     }
@@ -615,8 +652,12 @@ static bool impure(const Expr *e) {
     switch (e->kind) {
     case EXPR_CALL:
     case EXPR_ASSIGN:
-    case EXPR_NEW: return true;
+    case EXPR_NEW:
+    case EXPR_NEW_ARRAY:
+    case EXPR_ARRAY_INIT:
+    case EXPR_SWITCH: return true;
     case EXPR_MEMBER: return impure(e->as.member.object);
+    case EXPR_INDEX: return impure(e->as.index.object) || impure(e->as.index.index);
     case EXPR_UNARY: return impure(e->as.unary.operand);
     case EXPR_BINARY: return impure(e->as.binary.lhs) || impure(e->as.binary.rhs);
     case EXPR_CAST: return impure(e->as.cast.operand);
@@ -645,6 +686,21 @@ static bool is_constant(const Expr *e) {
 
 typedef void (*EmitFn)(Gen *, const Expr *);
 
+/* Emitting the target of an assignment: a[i] must stay the element itself. */
+static bool lvalue_mode, ordered_ref;
+
+/* A variable, field or element of one: something that outlives the
+ * expression, so a reference into it may be returned. */
+static bool is_lvalue(const Expr *e) {
+    switch (e->kind) {
+    case EXPR_THIS: return true;
+    case EXPR_NAME: return e->ref == REF_LOCAL || e->ref == REF_FIELD;
+    case EXPR_MEMBER: return e->ref == REF_FIELD && ((e->sym.field->modifiers & MOD_STATIC) || is_lvalue(e->as.member.object));
+    case EXPR_INDEX: return is_lvalue(e->as.index.object);
+    default: return false;
+    }
+}
+
 /* Emits e with `plain`, first binding ops (in order) if their order matters. */
 static void emit_ordered(Gen *g, const Expr *e, const Expr **ops, const bool *by_ref, size_t n, EmitFn plain) {
     size_t impure_n = 0, varying = 0;
@@ -657,7 +713,9 @@ static void emit_ordered(Gen *g, const Expr *e, const Expr **ops, const bool *by
         return;
     }
     size_t mark = bound_len;
-    sb_append(g->out, in_function ? "[&]() { " : "[]() { ");
+    sb_append(g->out, in_function ? "[&]() " : "[]() ");
+    if (ordered_ref) sb_append(g->out, "-> decltype(auto) "); /* an element to assign: the element itself */
+    sb_append(g->out, "{ ");
     for (size_t i = 0; i < n; i++) {
         if (is_constant(ops[i])) continue;
         unsigned id = ++temp_count;
@@ -712,7 +770,41 @@ static void emit_with_operands(Gen *g, const Expr *e, EmitFn plain) {
 }
 
 static void emit_call(Gen *g, const Expr *e) { emit_with_operands(g, e, emit_call_plain); }
-static void emit_new(Gen *g, const Expr *e) { emit_with_operands(g, e, emit_new_plain); }
+
+/* new X(args) { ... }: the anonymous object gets the creator's object and
+ * the locals it uses, then runs X's constructor and its field initializers. */
+static void emit_new_anon(Gen *g, const Expr *e) {
+    const ClassSym *c = e->type.cls;
+    sb_append(g->out, in_function ? "[&]() { " : "[]() { ");
+    emit_cls_ident(g, c);
+    sb_append(g->out, " coil_o; ");
+    if (c->uses_outer) sb_printf(g->out, "coil_o.coil_outer = %s; ", self_of(g));
+    for (size_t i = 0; i < c->capture_count; i++) {
+        const AnonCapture *k = &c->captures[i];
+        sb_append(g->out, "coil_o.coil_cap_");
+        emit_ident(g, k->name);
+        if (k->local_id) sb_printf(g->out, "_coilp%u", k->local_id);
+        sb_append(g->out, " = ");
+        emit_expr(g, k->value);
+        sb_append(g->out, "; ");
+    }
+    if (c->superclass && e->sym.method) {
+        sb_append(g->out, "coil_o.");
+        emit_type(g, *c->superclass);
+        sb_printf(g->out, "::coil_init%u", e->sym.method->overload);
+        emit_args(g, e, &e->as.new_obj.args);
+        sb_append(g->out, "; ");
+    }
+    sb_append(g->out, "coil_o.coil_fields(); return coil_o; }()");
+}
+
+static void emit_new(Gen *g, const Expr *e) {
+    if (e->as.new_obj.body) {
+        emit_new_anon(g, e);
+        return;
+    }
+    emit_with_operands(g, e, emit_new_plain);
+}
 
 static void emit_binary(Gen *g, const Expr *e) {
     TokenKind op = e->as.binary.op;
@@ -742,6 +834,84 @@ static void emit_branch(Gen *g, const Expr *cond, const Expr *e) {
     if (!as_is) sb_append(g->out, ")");
 }
 
+/* a[i]: the element itself (array_at checks the index). The array of an
+ * element being assigned is itself kept as is (a[i][j] = v). */
+static void emit_index_plain(Gen *g, const Expr *e) {
+    bool lv = lvalue_mode, saved_ref = ordered_ref;
+    ordered_ref = false;
+    sb_append(g->out, "::coil::rt::array_at(");
+    emit_value(g, e->as.index.object);
+    sb_append(g->out, ", ");
+    lvalue_mode = false;
+    emit_any(g, e->as.index.index);
+    lvalue_mode = lv;
+    ordered_ref = saved_ref;
+    sb_append(g->out, ")");
+}
+
+/* new T[n][m]: ::coil::rt::new_array_n<T[]>(n, m) creates the outer array
+ * of arrays and the inner ones. */
+static void emit_new_array_plain(Gen *g, const Expr *e) {
+    sb_append(g->out, "::coil::rt::new_array_n<");
+    emit_type(g, e->type.args[0]);
+    sb_append(g->out, ">(");
+    for (size_t i = 0; i < e->as.new_array.sizes.count; i++) {
+        if (i) sb_append(g->out, ", ");
+        sb_append(g->out, "::coil::Nullable<::coil::Int>(");
+        emit_any(g, e->as.new_array.sizes.items[i]);
+        sb_append(g->out, ")");
+    }
+    sb_append(g->out, ")");
+}
+
+/* {a, b, c}: a braced list evaluates its elements in order. */
+static void emit_array_init(Gen *g, const Expr *e) {
+    Type elem = e->type.args[0];
+    emit_type(g, e->type);
+    sb_append(g->out, "(std::vector<");
+    emit_storage_type(g, elem);
+    sb_append(g->out, ">{");
+    for (size_t i = 0; i < e->as.array_init.count; i++) {
+        if (i) sb_append(g->out, ", ");
+        const Expr *item = e->as.array_init.items[i];
+        emit_storage_type(g, elem);
+        sb_append(g->out, "(");
+        emit_any(g, item);
+        sb_append(g->out, ")");
+    }
+    sb_append(g->out, "})");
+}
+
+static void emit_switch(Gen *g, const SwitchBody *sw, int depth);
+static void hoist_expr(Gen *g, const Expr *e, int depth);
+static int expr_depth; /* indentation of the statement being emitted */
+
+/* A switch expression: an immediately invoked lambda whose `yield`s return. */
+static void emit_switch_expr(Gen *g, const Expr *e) {
+    const SwitchBody *sw = e->as.switch_;
+    int depth = expr_depth + 1;
+    sb_append(g->out, in_function ? "[&]() -> " : "[]() -> ");
+    emit_storage_type(g, sw->result);
+    sb_append(g->out, " {\n");
+    indent(g, depth);
+    emit_switch(g, sw, depth);
+    sb_append(g->out, "\n");
+    indent(g, depth);
+    sb_append(g->out, "throw ::coil::Panic(\"MatchException\");\n");
+    indent(g, depth - 1);
+    sb_append(g->out, "}()");
+}
+
+static void emit_expr(Gen *g, const Expr *e);
+
+/* The variable, field or element an assignment changes. */
+static void emit_target(Gen *g, const Expr *e) {
+    bool saved = lvalue_mode;
+    lvalue_mode = true;
+    emit_expr(g, e);
+    lvalue_mode = saved;
+}
+
 static void emit_expr(Gen *g, const Expr *e) {
     unsigned id = bound_id(e);
     if (id) {
@@ -761,12 +931,16 @@ static void emit_expr(Gen *g, const Expr *e) {
         } else if (e->ref == REF_CLASS) {
             emit_class_name(g, e->sym.cls);
         } else {
+            if (e->anon_capture) sb_printf(g->out, "%s->coil_cap_", self_of(g)); /* a copy the anonymous class keeps */
             emit_ident(g, e->as.name);
             if (e->local_id) sb_printf(g->out, "_coilp%u", e->local_id); /* a pattern variable */
         }
         break;
     case EXPR_MEMBER: emit_field_ref(g, e->sym.field, e->as.member.object); break;
-    case EXPR_THIS: sb_printf(g->out, "(*%s)", self_of(g)); break;
+    case EXPR_THIS:
+        if (e->outer) sb_printf(g->out, "(*%s->coil_outer)", self_of(g)); /* the object that created this one */
+        else sb_printf(g->out, "(*%s)", self_of(g));
+        break;
     case EXPR_SUPER: sb_printf(g->out, "(*%s)", self_of(g)); break;
     case EXPR_INSTANCEOF:
         if (e->as.instanceof_.binding.len) {
@@ -805,7 +979,11 @@ static void emit_expr(Gen *g, const Expr *e) {
     case EXPR_NEW: emit_new(g, e); break;
     case EXPR_CALL: emit_call(g, e); break;
     case EXPR_UNARY:
-        if (e->as.unary.op == TOK_MINUS && e->type.kind == TY_INT) {
+        if (e->as.unary.op == TOK_TILDE) {
+            sb_append(g->out, "::coil::rt::inot(");
+            emit_value(g, e->as.unary.operand);
+            sb_append(g->out, ")");
+        } else if (e->as.unary.op == TOK_MINUS && e->type.kind == TY_INT) {
             sb_append(g->out, "::coil::rt::ineg(");
             emit_value(g, e->as.unary.operand);
             sb_append(g->out, ")");
@@ -840,12 +1018,25 @@ static void emit_expr(Gen *g, const Expr *e) {
             emit_any(g, e->as.assign.value);
             bound_len--;
             sb_append(g->out, e->as.assign.postfix ? "; return coil_old; }(" : "; }(");
-            emit_expr(g, e->as.assign.target);
+            emit_target(g, e->as.assign.target);
+            sb_append(g->out, ")");
+            break;
+        }
+        if (e->as.assign.target->kind == EXPR_INDEX && !e->as.assign.compound &&
+            (impure(e->as.assign.value) || impure(e->as.assign.target)) &&
+            bound_len < sizeof bound / sizeof bound[0]) {
+            /* a[i] = v: Java finds the element before computing v (C++17 computes v first). */
+            unsigned id = ++temp_count;
+            sb_printf(g->out, "%s(auto &&coil_t%u) -> decltype(auto) { return coil_t%u = ", in_function ? "[&]" : "[]",
+                      id, id);
+            emit_any(g, e->as.assign.value);
+            sb_append(g->out, "; }(");
+            emit_target(g, e->as.assign.target);
             sb_append(g->out, ")");
             break;
         }
         sb_append(g->out, "(");
-        emit_expr(g, e->as.assign.target);
+        emit_target(g, e->as.assign.target);
         sb_append(g->out, " = ");
         emit_any(g, e->as.assign.value);
         sb_append(g->out, ")");
@@ -854,8 +1045,35 @@ static void emit_expr(Gen *g, const Expr *e) {
         emit_type(g, e->type); /* ::coil::lang::Class<X>() */
         sb_append(g->out, "()");
         break;
+    case EXPR_INDEX: {
+        const Expr *ops[2] = {e->as.index.object, e->as.index.index};
+        bool by_ref[2] = {true, false};
+        bool lv = lvalue_mode;
+        if (lv && !is_lvalue(e->as.index.object)) {
+            /* f()[i] = v changes a copy anyway; keep the element in this expression. */
+            emit_index_plain(g, e);
+            break;
+        }
+        bool saved = ordered_ref;
+        ordered_ref = lv;
+        emit_ordered(g, e, ops, by_ref, 2, emit_index_plain);
+        ordered_ref = saved;
+        break;
+    }
+    case EXPR_NEW_ARRAY:
+        if (e->as.new_array.init) {
+            emit_array_init(g, e->as.new_array.init);
+        } else {
+            const Expr *ops[16];
+            bool by_ref[16] = {0};
+            size_t n = e->as.new_array.sizes.count < 16 ? e->as.new_array.sizes.count : 16;
+            for (size_t i = 0; i < n; i++) ops[i] = e->as.new_array.sizes.items[i];
+            emit_ordered(g, e, ops, by_ref, n, emit_new_array_plain);
+        }
+        break;
+    case EXPR_ARRAY_INIT: emit_array_init(g, e); break;
+    case EXPR_SWITCH: emit_switch_expr(g, e); break;
     case EXPR_ERROR:
-    case EXPR_INDEX:
         /* Rejected by sema. */
         sb_append(g->out, "/*unsupported*/");
         break;
@@ -914,7 +1132,11 @@ static unsigned foreach_count;
 /* for (T x : xs) walks xs itself through a Cursor: changing xs inside the
  * loop throws ConcurrentModificationException at the next element, as in
  * Java. A null xs throws NullPointerException. */
+static unsigned pending_continue; /* `continue name;` targets the loop being emitted */
+
 static void emit_foreach(Gen *g, const Stmt *s, int depth) {
+    unsigned cont = pending_continue;
+    pending_continue = 0;
     unsigned n = ++foreach_count;
     const Stmt *var = s->as.foreach.var;
     sb_append(g->out, "{\n");
@@ -938,13 +1160,62 @@ static void emit_foreach(Gen *g, const Stmt *s, int depth) {
     emit_ident(g, var->as.var.name);
     sb_printf(g->out, " = coil_cur%u.get();\n", n);
     const Stmt *body = s->as.foreach.body;
-    if (body->kind == STMT_BLOCK) {
+    if (cont) {
+        indent(g, depth + 2);
+        emit_body(g, body, depth + 2);
+        sb_append(g->out, "\n");
+        indent(g, depth + 2);
+        sb_printf(g->out, "coil_cont%u:;\n", cont);
+    } else if (body->kind == STMT_BLOCK) {
         for (size_t i = 0; i < body->as.block.count; i++) emit_stmt(g, body->as.block.items[i], depth + 2);
     } else {
         emit_stmt(g, body, depth + 2);
     }
     indent(g, depth + 1);
     sb_append(g->out, "}\n");
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
+/* try (R r = ...) { body }: a Closer closes each resource when the block
+ * ends, in reverse order; after an exception it closes them and drops what
+ * close() throws, so the first exception goes on. */
+static void emit_resources(Gen *g, const Stmt *s, int depth) {
+    static unsigned closer_count;
+    sb_append(g->out, "{\n");
+    for (size_t i = 0; i < s->as.try_.resource_count; i++) {
+        const Stmt *r = s->as.try_.resources[i];
+        const MethodSym *close = s->as.try_.closers ? s->as.try_.closers[i] : NULL;
+        if (r->kind == STMT_VAR) {
+            hoist_expr(g, r->as.var.init, depth + 1);
+            indent(g, depth + 1);
+            emit_var(g, r);
+            sb_append(g->out, ";\n");
+        }
+        if (!close) continue;
+        indent(g, depth + 1);
+        sb_printf(g->out, "::coil::rt::Closer coil_close%u([&] { ", ++closer_count);
+        if (r->kind == STMT_VAR) {
+            sb_append(g->out, "if (!");
+            emit_ident(g, r->as.var.name);
+            sb_append(g->out, ".is_null()) ");
+            emit_ident(g, r->as.var.name);
+            sb_append(g->out, ".get(\"");
+            sb_append_sv(g->out, r->as.var.name);
+            sb_append(g->out, "\").");
+        } else {
+            sb_append(g->out, "if (!::coil::rt::is_null(");
+            emit_expr(g, r->as.expr);
+            sb_append(g->out, ")) ");
+            emit_value(g, r->as.expr);
+            sb_append(g->out, ".");
+        }
+        emit_method_name(g, close);
+        sb_append(g->out, "(); });\n");
+    }
+    indent(g, depth + 1);
+    emit_body(g, s->as.try_.body, depth + 1);
+    sb_append(g->out, "\n");
     indent(g, depth);
     sb_append(g->out, "}");
 }
@@ -957,7 +1228,11 @@ static void emit_try(Gen *g, const Stmt *s, int depth) {
     static unsigned try_count; /* for unique names */
     unsigned n = ++try_count;
     sb_append(g->out, "try ");
-    emit_body(g, s->as.try_.body, depth);
+    if (s->as.try_.resource_count) {
+        emit_resources(g, s, depth);
+    } else {
+        emit_body(g, s->as.try_.body, depth);
+    }
     sb_append(g->out, " catch (...) {\n");
     indent(g, depth + 1);
     sb_printf(g->out, "const ::coil::rt::Caught coil_caught%u;\n", n);
@@ -1015,6 +1290,18 @@ static void hoist_expr(Gen *g, const Expr *e, int depth) {
         hoist_expr(g, e->as.assign.value, depth);
         break;
     case EXPR_CAST: hoist_expr(g, e->as.cast.operand, depth); break;
+    case EXPR_INDEX:
+        hoist_expr(g, e->as.index.object, depth);
+        hoist_expr(g, e->as.index.index, depth);
+        break;
+    case EXPR_NEW_ARRAY:
+        for (size_t i = 0; i < e->as.new_array.sizes.count; i++) hoist_expr(g, e->as.new_array.sizes.items[i], depth);
+        hoist_expr(g, e->as.new_array.init, depth);
+        break;
+    case EXPR_ARRAY_INIT:
+        for (size_t i = 0; i < e->as.array_init.count; i++) hoist_expr(g, e->as.array_init.items[i], depth);
+        break;
+    case EXPR_SWITCH: hoist_expr(g, e->as.switch_->selector, depth); break; /* its cases are statements */
     case EXPR_COND:
         hoist_expr(g, e->as.cond.cond, depth);
         hoist_expr(g, e->as.cond.then, depth);
@@ -1049,6 +1336,10 @@ static void hoist_stmt(Gen *g, const Stmt *s, int depth) {
         hoist_expr(g, s->as.for_.update, depth);
         break;
     case STMT_FOREACH: hoist_expr(g, s->as.foreach.iterable, depth); break;
+    case STMT_DO: hoist_expr(g, s->as.do_.cond, depth); break;
+    case STMT_SWITCH: hoist_expr(g, s->as.switch_->selector, depth); break;
+    case STMT_YIELD: hoist_expr(g, s->as.yielded, depth); break;
+    case STMT_LABELED: break; /* its statement hoists its own, inside the label's block */
     case STMT_RETURN: hoist_expr(g, s->as.ret, depth); break;
     case STMT_THROW: hoist_expr(g, s->as.thrown, depth); break;
     case STMT_BREAK:
@@ -1058,7 +1349,108 @@ static void hoist_stmt(Gen *g, const Stmt *s, int depth) {
     }
 }
 
+/* A loop's body; `continue name;` jumps to the label at its end. */
+static void emit_loop_body(Gen *g, const Stmt *body, int depth, unsigned cont) {
+    if (!cont) {
+        emit_body(g, body, depth);
+        return;
+    }
+    sb_append(g->out, "{\n");
+    indent(g, depth + 1);
+    emit_body(g, body, depth + 1);
+    sb_append(g->out, "\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "coil_cont%u:;\n", cont);
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
+/* A switch on Int, Char, String or an enum: the selector picks a case by
+ * number, and a C++ switch runs from there. */
+static void emit_switch(Gen *g, const SwitchBody *sw, int depth) {
+    unsigned n = sw->id;
+    bool is_enum = sw->sel.kind == TY_OBJECT && sw->sel.cls->is_enum;
+    sb_append(g->out, "{\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "auto &&coil_sw%u = ", n);
+    emit_any(g, sw->selector);
+    sb_append(g->out, ";\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "int coil_case%u = -1;\n", n);
+    indent(g, depth + 1);
+    sb_printf(g->out, "if (::coil::rt::is_null(coil_sw%u)) {\n", n);
+    indent(g, depth + 2);
+    int null_case = -1, default_case = -1;
+    for (size_t i = 0; i < sw->case_count; i++) {
+        if (sw->cases[i].is_default) default_case = (int)i;
+        for (size_t k = 0; k < sw->cases[i].label_count; k++) {
+            if (sw->cases[i].labels[k]->kind == EXPR_NULL) null_case = (int)i;
+        }
+    }
+    if (null_case >= 0) {
+        sb_printf(g->out, "coil_case%u = %d;\n", n, null_case);
+    } else {
+        sb_append(g->out, "::coil::rt::null_selector(");
+        emit_source_text(g, sw->selector->span);
+        sb_append(g->out, ");\n");
+    }
+    indent(g, depth + 1);
+    sb_append(g->out, "} else {\n");
+    indent(g, depth + 2);
+    sb_printf(g->out, "[[maybe_unused]] const auto &coil_sv%u = ::coil::rt::value(coil_sw%u);\n", n, n);
+    indent(g, depth + 2);
+    for (size_t i = 0; i < sw->case_count; i++) {
+        const SwitchCase *c = &sw->cases[i];
+        bool any = false;
+        for (size_t k = 0; k < c->label_count; k++) {
+            const Expr *l = c->labels[k];
+            if (l->kind == EXPR_NULL) continue;
+            sb_append(g->out, any ? " || " : "if (");
+            any = true;
+            if (is_enum) {
+                sb_printf(g->out, "coil_sv%u.coil_ordinal == %u", n, l->sym.field->ordinal);
+            } else {
+                sb_printf(g->out, "coil_sv%u == ", n);
+                emit_value(g, l);
+            }
+        }
+        if (any) sb_printf(g->out, ") coil_case%u = %zu;\n", n, i);
+        if (any) indent(g, depth + 2);
+        if (any) sb_append(g->out, "else ");
+    }
+    if (default_case >= 0) sb_printf(g->out, "coil_case%u = %d;\n", n, default_case);
+    else sb_append(g->out, "{}\n");
+    indent(g, depth + 1);
+    sb_append(g->out, "}\n");
+    indent(g, depth + 1);
+    sb_printf(g->out, "switch (coil_case%u) {\n", n);
+    for (size_t i = 0; i < sw->case_count; i++) {
+        indent(g, depth + 1);
+        sb_printf(g->out, "case %zu:%s {\n", i, (int)i == default_case ? " default:" : "");
+        emit_stmt(g, sw->cases[i].body, depth + 2);
+        if (sw->arrow) {
+            indent(g, depth + 2);
+            sb_append(g->out, "break;\n");
+        }
+        indent(g, depth + 1);
+        sb_append(g->out, "}\n");
+    }
+    if (default_case < 0) {
+        indent(g, depth + 1);
+        sb_append(g->out, "default: break;\n");
+    }
+    indent(g, depth + 1);
+    sb_append(g->out, "}\n");
+    indent(g, depth);
+    sb_append(g->out, "}");
+}
+
+static bool is_loop_stmt(const Stmt *s) {
+    return s->kind == STMT_WHILE || s->kind == STMT_FOR || s->kind == STMT_FOREACH || s->kind == STMT_DO;
+}
+
 static void emit_stmt(Gen *g, const Stmt *s, int depth) {
+    expr_depth = depth;
     hoist_stmt(g, s, depth);
     indent(g, depth);
     switch (s->kind) {
@@ -1074,13 +1466,45 @@ static void emit_stmt(Gen *g, const Stmt *s, int depth) {
         sb_append(g->out, ";");
         break;
     case STMT_IF: emit_if(g, s, depth); break;
-    case STMT_WHILE:
+    case STMT_WHILE: {
+        unsigned cont = pending_continue;
+        pending_continue = 0;
         sb_append(g->out, "while (");
         emit_value(g, s->as.while_.cond);
         sb_append(g->out, ") ");
-        emit_body(g, s->as.while_.body, depth);
+        emit_loop_body(g, s->as.while_.body, depth, cont);
         break;
-    case STMT_FOR:
+    }
+    case STMT_DO: {
+        unsigned cont = pending_continue;
+        pending_continue = 0;
+        sb_append(g->out, "do ");
+        emit_loop_body(g, s->as.do_.body, depth, cont);
+        sb_append(g->out, " while (");
+        emit_value(g, s->as.do_.cond);
+        sb_append(g->out, ");");
+        break;
+    }
+    case STMT_SWITCH: emit_switch(g, s->as.switch_, depth); break;
+    case STMT_YIELD:
+        sb_append(g->out, "return ");
+        emit_any(g, s->as.yielded);
+        sb_append(g->out, ";");
+        break;
+    case STMT_LABELED: {
+        const Stmt *body = s->as.labeled.body;
+        sb_append(g->out, "{\n");
+        if (s->as.labeled.continues && is_loop_stmt(body)) pending_continue = s->as.labeled.id;
+        emit_stmt(g, body, depth + 1);
+        pending_continue = 0;
+        indent(g, depth);
+        sb_append(g->out, "}");
+        if (s->as.labeled.breaks) sb_printf(g->out, " coil_brk%u:;", s->as.labeled.id);
+        break;
+    }
+    case STMT_FOR: {
+        unsigned cont = pending_continue;
+        pending_continue = 0;
         sb_append(g->out, "for (");
         if (s->as.for_.init) {
             if (s->as.for_.init->kind == STMT_VAR) {
@@ -1094,11 +1518,18 @@ static void emit_stmt(Gen *g, const Stmt *s, int depth) {
         sb_append(g->out, "; ");
         if (s->as.for_.update) emit_expr(g, s->as.for_.update);
         sb_append(g->out, ") ");
-        emit_body(g, s->as.for_.body, depth);
+        emit_loop_body(g, s->as.for_.body, depth, cont);
         break;
+    }
     case STMT_FOREACH: emit_foreach(g, s, depth); break;
-    case STMT_BREAK: sb_append(g->out, "break;"); break;
-    case STMT_CONTINUE: sb_append(g->out, "continue;"); break;
+    case STMT_BREAK:
+        if (s->as.jump.target) sb_printf(g->out, "goto coil_brk%u;", s->as.jump.target);
+        else sb_append(g->out, "break;");
+        break;
+    case STMT_CONTINUE:
+        if (s->as.jump.target) sb_printf(g->out, "goto coil_cont%u;", s->as.jump.target);
+        else sb_append(g->out, "continue;");
+        break;
     case STMT_THROW:
         sb_append(g->out, "throw ::coil::rt::thrown(");
         emit_any(g, s->as.thrown);
@@ -1106,7 +1537,10 @@ static void emit_stmt(Gen *g, const Stmt *s, int depth) {
         emit_source_text(g, s->as.thrown->span);
         sb_append(g->out, ");");
         break;
-    case STMT_TRY: emit_try(g, s, depth); break;
+    case STMT_TRY:
+        if (s->as.try_.catch_count) emit_try(g, s, depth);
+        else emit_resources(g, s, depth);
+        break;
     case STMT_RETURN:
         sb_append(g->out, "return");
         if (s->as.ret) {
@@ -1312,9 +1746,9 @@ static void emit_lambda_adapter(Gen *g, const ClassSym *c) {
     const char *n = iface.data;
     sb_append(g->out, head.data);
     sb_append(g->out, "class ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_printf(g->out, "_coil_fn final : public ::coil::rt::LambdaBase<%s> {\npublic:\n    ", n);
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_printf(g->out, "_coil_fn(const char *owner, L f) : ::coil::rt::LambdaBase<%s>(owner), f_(std::move(f)) {}\n    ", n);
     Type ret = type_in_class(sam->ret, sam->owner, c);
     emit_storage_type(g, ret);
@@ -1329,16 +1763,16 @@ static void emit_lambda_adapter(Gen *g, const ClassSym *c) {
     sb_append(g->out, ") override { return f_(");
     for (size_t k = 0; k < sam->param_count; k++) sb_printf(g->out, "%sstd::move(coil_b%zu)", k ? ", " : "", k);
     sb_append(g->out, "); }\n    ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_append(g->out, "_coil_fn *coil_clone() const override { return new ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_append(g->out, "_coil_fn(*this); }\n\nprivate:\n    L f_;\n};\n");
     sb_append(g->out, head.data);
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_printf(g->out, "_coil_fn<%s> ", targs.data);
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_append(g->out, "_coil_lambda(const char *owner, L f) {\n    return ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_printf(g->out, "_coil_fn<%s>(owner, std::move(f));\n}\n", targs.data);
     sb_free(&iface);
     sb_free(&head);
@@ -1356,7 +1790,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     emit_class_template(g, c);
     sb_append(g->out, "class ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     /* Hierarchy classes derive Poly virtually (interfaces share it), and are
      * held on the heap when a variable may hold a subclass. */
     size_t first_iface = 0;
@@ -1391,12 +1825,12 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     sb_printf(g->out, "    static constexpr const char *coil_simple = \"" SV_FMT "\";\n", SV_ARG(c->name));
     if (c->in_hierarchy) {
         sb_append(g->out, "    ");
-        emit_ident(g, c->name);
+        emit_cls_ident(g, c);
         if (c->is_abstract) {
             sb_append(g->out, " *coil_clone() const override = 0;\n");
         } else {
             sb_append(g->out, " *coil_clone() const override { return new ");
-            emit_ident(g, c->name);
+            emit_cls_ident(g, c);
             sb_append(g->out, "(*this); }\n");
         }
         if (c->prelude) {
@@ -1408,13 +1842,39 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         if (is_root(c)) sb_append(g->out, "    const ::coil::Object &coil_obj() const override { return *this; }\n");
     }
     if (has_ready(c)) sb_append(g->out, "    bool coil_ready = false;\n");
+    if (c->table) sb_append(g->out, "    bool coil_reference = false; // only the id was loaded\n");
+    if (c->is_anon) {
+        /* What it was created with: the creator's object and copies of its locals. */
+        if (c->uses_outer) {
+            sb_append(g->out, "    ");
+            emit_cls_ident(g, c->outer);
+            sb_append(g->out, " *coil_outer = nullptr;\n");
+        }
+        for (size_t i = 0; i < c->capture_count; i++) {
+            const AnonCapture *k = &c->captures[i];
+            sb_append(g->out, "    ");
+            emit_storage_type(g, k->type);
+            sb_append(g->out, " coil_cap_");
+            emit_ident(g, k->name);
+            if (k->local_id) sb_printf(g->out, "_coilp%u", k->local_id);
+            sb_append(g->out, ";\n");
+        }
+    }
+    if (c->is_enum) {
+        /* Which constant this is: equals, ==, switch and compareTo go by it. */
+        sb_append(g->out, "    static constexpr bool coil_enum = true;\n"
+                          "    ::coil::Int coil_ordinal = 0;\n"
+                          "    const char *coil_name = \"\";\n    ::coil::Int coil_cmp(const ");
+        emit_cls_ident(g, c);
+        sb_append(g->out, " &o) const { return this->coil_ordinal - o.coil_ordinal; }\n");
+    }
     if (c->prelude && !c->superclass) {
         sb_append(g->out, "    ::coil::String coil_trace() override;\n"
                           "    const char *coil_alias = nullptr; // a runtime error's class, if it is not emitted\n");
     }
     if (is_bean(c)) {
         sb_append(g->out, "    static ");
-        emit_ident(g, c->name);
+        emit_cls_ident(g, c);
         sb_append(g->out, " coil_boot_new();\n"
                           "    void coil_boot_inject(::coil::boot::Injector &coil_inject);\n"
                           "    void coil_boot_init(const ::coil::String &coil_bean);\n"
@@ -1427,7 +1887,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     for (size_t i = 0; i < c->method_count; i++) {
         if (!c->methods[i]->route_path) continue;
         sb_printf(g->out, "    static void coil_route%u(", c->methods[i]->route_index);
-        emit_ident(g, c->name);
+        emit_cls_ident(g, c);
         sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x);\n");
     }
     if (g->web) sb_append(g->out, "    void coil_json(::coil::web::JsonWriter &coil_w);\n");
@@ -1437,9 +1897,9 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     }
     if (g->web) {
         sb_append(g->out, "    void coil_json_read(const ::coil::web::JsonValue &coil_v);\n");
-        if (json_ctor(c) && !c->is_abstract) {
+        if ((json_ctor(c) || c->is_record) && !c->is_abstract) {
             sb_append(g->out, "    static ");
-            emit_ident(g, c->name);
+            emit_cls_ident(g, c);
             sb_append(g->out, " coil_json_new();\n");
         }
     }
@@ -1465,7 +1925,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         const MethodSym *m = c->ctors[i];
         if (!c->is_abstract) {
             sb_append(g->out, "    static ");
-            emit_ident(g, c->name);
+            emit_cls_ident(g, c);
             sb_printf(g->out, " coil_new%u", m->overload);
             emit_params(g, m);
             sb_append(g->out, ";\n");
@@ -1481,7 +1941,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     }
     if (!c->in_hierarchy) {
         sb_append(g->out, "    bool coil_eq(const ");
-        emit_ident(g, c->name);
+        emit_cls_ident(g, c);
         sb_append(g->out, " &o);\n");
     }
     if (defines_coil_equals(c)) sb_printf(g->out, "    bool coil_equals(const ::coil::ObjView &o)%s;\n", ov);
@@ -1520,10 +1980,16 @@ static void emit_static_field_def(Gen *g, const FieldSym *f) {
     if (is_const_field(f)) sb_append(g->out, "const ");
     emit_storage_type(g, f->type);
     sb_append(g->out, " ");
-    emit_ident(g, f->owner->name);
+    emit_cls_ident(g, f->owner);
     sb_append(g->out, "::");
     emit_field_name(g, f);
     g->cls = f->owner;
+    if (f->enum_constant) {
+        sb_append(g->out, " = ::coil::rt::enum_constant(");
+        emit_any(g, f->decl->init);
+        sb_printf(g->out, ", %u, \"" SV_FMT "\");\n}\n", f->ordinal, SV_ARG(f->name));
+        return;
+    }
     if (f->decl->init) {
         sb_append(g->out, " = ");
         StrBuf decls = {0};
@@ -1650,10 +2116,27 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
             sb_append(g->out, ">();\n    return p && (this->");
             emit_method_name(g, eq);
             sb_append(g->out, "(*p)).get(\"equals()\");\n}\n\n");
+        } else if (c->is_enum || c->is_record) {
+            /* A constant is equal to its copies; a record, to one with equal components. */
+            sb_append(g->out, "    const auto *p = o.template as<");
+            emit_self_type(g, c);
+            sb_append(g->out, ">();\n    return p");
+            if (c->is_enum) sb_append(g->out, " && p->coil_ordinal == this->coil_ordinal");
+            for (size_t i = 0; c->is_record && i < c->field_count; i++) {
+                const FieldSym *f = c->fields[i];
+                if (f->modifiers & MOD_STATIC) continue;
+                sb_append(g->out, " && ::coil::rt::jeq(this->");
+                emit_field_name(g, f);
+                sb_append(g->out, ", p->");
+                emit_field_name(g, f);
+                sb_append(g->out, ")");
+            }
+            sb_append(g->out, ";\n}\n\n");
         } else {
             sb_append(g->out, "    return o.object() == static_cast<const void *>(static_cast<const ::coil::Object *>(this));\n}\n\n");
         }
     }
+
     if (!c->in_hierarchy) {
         /* Equality for Set elements and Map keys. */
         emit_def_head(g, c, "bool", "coil_eq", NULL);
@@ -1739,14 +2222,14 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     StrBuf cls = {0};
     Gen cg = {&cls, NULL, false, NULL, NULL};
-    emit_ident(&cg, c->name);
+    emit_cls_ident(&cg, c);
 
     emit_def_head(g, c, cls.data, "coil_boot_new", NULL);
     sb_printf(g->out, "{\n    return %s::coil_new%u();\n}\n\n", cls.data, c->boot_ctor->overload);
     sb_free(&cls);
 
     sb_append(g->out, "void ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_append(g->out, "::coil_boot_inject([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
     if (database_holder(c)) sb_append(g->out, "    this->coil_db = ::coil::boot::database_of(coil_inject.state());\n");
     if (monitor_holder(c) && uses_data && reaches_database(c)) {
@@ -1771,7 +2254,7 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
 
     for (int pass = 0; pass < 2; pass++) {
         sb_append(g->out, "void ");
-        emit_ident(g, c->name);
+        emit_cls_ident(g, c);
         sb_printf(g->out, "::coil_boot_%s([[maybe_unused]] const ::coil::String &coil_bean) {\n",
                   pass ? "destroy" : "init");
         for (size_t i = 0; i < c->method_count; i++) {
@@ -1907,6 +2390,8 @@ static void emit_mapping(Gen *g, const ClassSym *c) {
         if (c->fields[k]->id_ann) emit_field_name(g, c->fields[k]);
     }
     sb_append(g->out, "); }\n");
+    sb_printf(g->out, "    static bool is_reference(const %s &e) { return e.coil_reference; }\n"
+                      "    static void make_reference(%s &e) { e.coil_reference = true; }\n", n, n);
     emit_relations(g, c, n);
     sb_append(g->out, "};\n}\n\n");
     sb_free(&name);
@@ -1986,7 +2471,7 @@ static void emit_repository(Gen *g, const ClassSym *c) {
     StrBuf name = {0}, base = {0};
     Gen ng = *g;
     ng.out = &name;
-    emit_ident(&ng, c->name);
+    emit_cls_ident(&ng, c);
     sb_append(&name, "_coil_impl");
     ng.out = &base;
     emit_class_name(&ng, c);
@@ -2084,9 +2569,9 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
  * it on the controller bean and writes what it returns. */
 static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
     sb_printf(g->out, "void ");
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_printf(g->out, "::coil_route%u([[maybe_unused]] ", m->route_index);
-    emit_ident(g, c->name);
+    emit_cls_ident(g, c);
     sb_append(g->out, " &coil_bean, [[maybe_unused]] ::coil::web::Exchange &coil_x) {\n");
     for (size_t k = 0; k < m->param_count; k++) {
         const HandlerParam *hp = &m->hparams[k];
@@ -2168,6 +2653,12 @@ static void emit_json(Gen *g, const ClassSym *c) {
     emit_class_template(g, c);
     sb_append(g->out, "void ");
     emit_self_type(g, c);
+    if (c->is_enum) {
+        /* The constant's name, as Jackson writes it. */
+        sb_append(g->out, "::coil_json(::coil::web::JsonWriter &coil_w) {\n"
+                          "    coil_w.string(::coil::String(this->coil_name));\n}\n}\n\n");
+        return;
+    }
     sb_append(g->out, "::coil_json([[maybe_unused]] ::coil::web::JsonWriter &coil_w) {\n    coil_w.begin_object();\n");
     size_t count;
     JsonProp *props = json_properties(c, false, &count);
@@ -2215,7 +2706,87 @@ static void emit_json_setter_branch(Gen *g, const ClassSym *c, const JsonProp *p
 
 /* coil_json_read: a request body's properties, as Jackson reads them:
  * through public setters, else into public fields; unknown ones are ignored. */
+/* A record's canonical constructor: its components, in order. */
+static const MethodSym *canonical_ctor(const ClassSym *c) {
+    size_t n = 0;
+    for (size_t i = 0; i < c->field_count; i++) n += !(c->fields[i]->modifiers & MOD_STATIC);
+    for (size_t i = 0; i < c->ctor_count; i++) {
+        const MethodSym *m = c->ctors[i];
+        if (m->param_count != n) continue;
+        bool same = true;
+        for (size_t k = 0, f = 0; k < m->param_count && same; k++, f++) {
+            while (c->fields[f]->modifiers & MOD_STATIC) f++;
+            same = type_eq(m->params[k], c->fields[f]->type);
+        }
+        if (same) return m;
+    }
+    return NULL;
+}
+
+/* A record from JSON: its components, then its canonical constructor (with
+ * its checks), as Jackson creates records. */
+static void emit_record_json_read(Gen *g, const ClassSym *c) {
+    open_namespace(g, c->package);
+    emit_cls_ident(g, c);
+    sb_append(g->out, " ");
+    emit_cls_ident(g, c);
+    sb_append(g->out, "::coil_json_new() {\n    return ");
+    emit_cls_ident(g, c);
+    sb_append(g->out, "();\n}\n\nvoid ");
+    emit_cls_ident(g, c);
+    sb_append(g->out, "::coil_json_read([[maybe_unused]] const ::coil::web::JsonValue &coil_v) {\n");
+    for (size_t i = 0; i < c->field_count; i++) {
+        const FieldSym *f = c->fields[i];
+        if (f->modifiers & MOD_STATIC) continue;
+        sb_append(g->out, "    ");
+        emit_storage_type(g, f->type);
+        sb_printf(g->out, " coil_c%zu;\n", i);
+    }
+    sb_append(g->out, "    for ([[maybe_unused]] const auto &coil_p : coil_v.members) {\n");
+    size_t count;
+    JsonProp *props = json_properties(c, true, &count);
+    for (size_t i = 0; i < count; i++) {
+        if (!props[i].field) continue;
+        emit_json_branch(g, &props[i]);
+        sb_printf(g->out, "::coil::web::read_property(coil_p.second, coil_c%zu, \"%s\", ", props[i].field->index,
+                  c->qualified);
+        emit_c_string(g, props[i].name);
+        sb_append(g->out, ");\n            continue;\n        }\n");
+    }
+    json_free(props, count);
+    sb_append(g->out, "    }\n");
+    const MethodSym *ctor = canonical_ctor(c);
+    if (ctor) {
+        /* What the constructor throws is a bad request, as Jackson's
+         * ValueInstantiationException is. */
+        sb_append(g->out, "    try {\n        *this = ");
+        emit_cls_ident(g, c);
+        sb_printf(g->out, "::coil_new%u(", ctor->overload);
+        bool first = true;
+        for (size_t i = 0; i < c->field_count; i++) {
+            if (c->fields[i]->modifiers & MOD_STATIC) continue;
+            sb_printf(g->out, "%sstd::move(coil_c%zu)", first ? "" : ", ", i);
+            first = false;
+        }
+        sb_printf(g->out, ");\n    } catch (const ::coil::web::JsonError &) {\n        throw;\n    } catch (const ::coil::Panic &coil_e) {\n"
+                  "        throw ::coil::web::detail::cannot_construct(\"%s\", coil_e);\n    }\n", c->qualified);
+    }
+    sb_append(g->out, "}\n}\n\n");
+}
+
 static void emit_json_read(Gen *g, const ClassSym *c) {
+    if (c->is_record) {
+        emit_record_json_read(g, c);
+        return;
+    }
+    if (c->is_enum) {
+        /* Enums are read by name (runtime/include/coil/web/web.hpp). */
+        open_namespace(g, c->package);
+        sb_append(g->out, "void ");
+        emit_cls_ident(g, c);
+        sb_append(g->out, "::coil_json_read(const ::coil::web::JsonValue &) {}\n}\n\n");
+        return;
+    }
     open_namespace(g, c->package);
     const MethodSym *ctor = json_ctor(c);
     if (ctor && !c->is_abstract) {
@@ -2290,19 +2861,87 @@ static void emit_synthetic_body(Gen *g, const MethodSym *m) {
         sb_append(g->out, " = ");
         emit_ident(g, m->field->name);
         break;
+    case MK_ENUM_VALUES: {
+        const ClassSym *c = m->owner;
+        sb_append(g->out, "return ::coil::lang::Array<");
+        emit_cls_ident(g, c);
+        sb_append(g->out, ">(std::vector<::coil::Nullable<");
+        emit_cls_ident(g, c);
+        sb_append(g->out, ">>{");
+        for (size_t i = 0; i < c->constant_count; i++) {
+            if (i) sb_append(g->out, ", ");
+            emit_field_ref(g, c->constants[i], NULL);
+        }
+        sb_append(g->out, "})");
+        break;
+    }
+    case MK_ENUM_VALUE_OF: {
+        const ClassSym *c = m->owner;
+        sb_append(g->out, "const ::coil::String &coil_n = coil_b0.get(\"name\");\n");
+        for (size_t i = 0; i < c->constant_count; i++) {
+            sb_printf(g->out, "    if (coil_n == \"" SV_FMT "\") return ", SV_ARG(c->constants[i]->name));
+            emit_field_ref(g, c->constants[i], NULL);
+            sb_append(g->out, ";\n");
+        }
+        sb_printf(g->out, "    throw ::coil::Panic(\"IllegalArgumentException: No enum constant %s.\" + coil_n)",
+                  c->qualified);
+        break;
+    }
+    case MK_ENUM_NAME: sb_append(g->out, "return ::coil::String(this->coil_name)"); break;
+    case MK_ENUM_ORDINAL: sb_append(g->out, "return this->coil_ordinal"); break;
+    case MK_ENUM_COMPARE:
+        sb_append(g->out, "return this->coil_ordinal - coil_b0.get(\"compareTo() argument\").coil_ordinal");
+        break;
     case MK_TO_STRING:
+        if (m->owner->is_enum) {
+            sb_append(g->out, "return ::coil::String(this->coil_name)");
+            break;
+        }
+        if (m->owner->is_record) {
+            /* Point[x=1, y=2] */
+            const ClassSym *c = m->owner;
+            sb_printf(g->out, "::coil::String s = \"" SV_FMT "[\";\n", SV_ARG(c->name));
+            bool first = true;
+            for (size_t i = 0; i < c->field_count; i++) {
+                const FieldSym *f = c->fields[i];
+                if (f->modifiers & MOD_STATIC) continue;
+                sb_printf(g->out, "    s += \"%s" SV_FMT "=\";\n    s += ::coil::rt::str(this->", first ? "" : ", ",
+                          SV_ARG(f->name));
+                emit_field_name(g, f);
+                sb_append(g->out, ");\n");
+                first = false;
+            }
+            sb_append(g->out, "    return s + \"]\"");
+            break;
+        }
         /* Java: getClass().getName() + "@" + Integer.toHexString(hashCode()) */
         if (m->owner->in_hierarchy) {
             sb_append(g->out, "return ::coil::rt::concat(::coil::String(this->coil_class_name()) + \"@\", "
                               "::coil::rt::hex((this->");
         } else {
             sb_printf(g->out, "return ::coil::rt::concat(::coil::String(\"%s@\"), ::coil::rt::hex((this->",
-                      m->owner->qualified);
+                      shown_name(m->owner));
         }
         emit_method_name(g, m->owner->hash_code);
         sb_append(g->out, "()).get(\"hashCode()\")))");
         break;
-    case MK_HASH_CODE: sb_append(g->out, "return static_cast<::coil::Int>(this->identity())"); break;
+    case MK_HASH_CODE:
+        if (m->owner->is_enum) {
+            sb_append(g->out, "return ::coil::Int(::coil::rt::jhash(::coil::String(this->coil_name)))");
+        } else if (m->owner->is_record) {
+            sb_append(g->out, "std::uint32_t h = 0;\n");
+            for (size_t i = 0; i < m->owner->field_count; i++) {
+                const FieldSym *f = m->owner->fields[i];
+                if (f->modifiers & MOD_STATIC) continue;
+                sb_append(g->out, "    h = 31 * h + static_cast<std::uint32_t>(::coil::rt::jhash(this->");
+                emit_field_name(g, f);
+                sb_append(g->out, "));\n");
+            }
+            sb_append(g->out, "    return ::coil::Int(static_cast<std::int32_t>(h))");
+        } else {
+            sb_append(g->out, "return static_cast<::coil::Int>(this->identity())");
+        }
+        break;
     default: sb_append(g->out, "/*unreachable*/"); break;
     }
     sb_append(g->out, ";\n}");
@@ -2503,7 +3142,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         open_namespace(&g, prog->classes[i]->package);
         emit_class_template(&g, prog->classes[i]);
         sb_append(out, "class ");
-        emit_ident(&g, prog->classes[i]->name);
+        emit_cls_ident(&g, prog->classes[i]);
         sb_append(out, ";\n}\n");
     }
     sb_append(out, "\n");

@@ -43,6 +43,10 @@
     X(STAR_ASSIGN, "'*='")                      \
     X(SLASH_ASSIGN, "'/='")                     \
     X(PERCENT_ASSIGN, "'%='")                   \
+    X(AMP_ASSIGN, "'&='")                       \
+    X(PIPE_ASSIGN, "'|='")                      \
+    X(CARET_ASSIGN, "'^='")                     \
+    X(SHL_ASSIGN, "'<<='")                      \
     X(INC, "'++'")                              \
     X(DEC, "'--'")                              \
     X(QUESTION, "'?'")                          \
@@ -50,7 +54,13 @@
     X(AND_AND, "'&&'")                          \
     X(AMP, "'&'")                               \
     X(PIPE, "'|'")                              \
-    X(OR_OR, "'||'")
+    X(OR_OR, "'||'")                            \
+    X(CARET, "'^'")                             \
+    X(TILDE, "'~'")                             \
+    X(SHL, "'<<'")                              \
+    /* The parser makes these of adjacent '>' tokens: */ \
+    X(SHR, "'>>'")                              \
+    X(USHR, "'>>>'")
 
 /* K(NAME, spelling) — NAME becomes TOK_KW_NAME. */
 #define COIL_KEYWORDS(K)        \
@@ -87,7 +97,11 @@
     K(CATCH, "catch")           \
     K(THROW, "throw")           \
     K(THROWS, "throws")         \
-    K(SYNCHRONIZED, "synchronized")
+    K(SYNCHRONIZED, "synchronized") \
+    K(DO, "do")                     \
+    K(SWITCH, "switch")             \
+    K(CASE, "case")                 \
+    K(ENUM, "enum")
 
 #define COIL_TOK_ENUM_(name, desc) TOK_##name,
 #define COIL_KW_ENUM_(name, spelling) TOK_KW_##name,

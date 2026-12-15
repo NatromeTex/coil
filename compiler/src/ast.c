@@ -36,6 +36,7 @@ static void print_type(Dumper *d, const TypeRef *t) {
         }
         fputc('>', d->out);
     }
+    for (unsigned i = 0; i < t->dims; i++) fputs("[]", d->out);
 }
 
 static void print_modifiers(Dumper *d, unsigned mods) {
@@ -61,6 +62,8 @@ static void print_modifiers(Dumper *d, unsigned mods) {
 
 static void dump_expr(Dumper *d, const Expr *e, int depth);
 static void dump_stmt(Dumper *d, const Stmt *s, int depth);
+static void dump_class(Dumper *d, const ClassDecl *c, int depth);
+static void dump_switch(Dumper *d, const SwitchBody *sw, int depth);
 
 static void label(Dumper *d, const char *text, Span span, int depth) {
     indent(d, depth);
@@ -138,6 +141,13 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
             fputs("MethodRef new", out);
         }
         break;
+    case EXPR_SWITCH: fputs("SwitchExpr", out); break;
+    case EXPR_NEW_ARRAY:
+        fputs("NewArray ", out);
+        print_type(d, e->as.new_array.elem);
+        fprintf(out, " dims %u", e->as.new_array.dims);
+        break;
+    case EXPR_ARRAY_INIT: fputs("ArrayInit", out); break;
     }
     end_line(d, e->span);
 
@@ -152,7 +162,16 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         dump_expr(d, e->as.index.object, depth + 1);
         dump_expr(d, e->as.index.index, depth + 1);
         break;
-    case EXPR_NEW: dump_exprs(d, &e->as.new_obj.args, depth + 1); break;
+    case EXPR_NEW:
+        dump_exprs(d, &e->as.new_obj.args, depth + 1);
+        if (e->as.new_obj.body) dump_class(d, e->as.new_obj.body, depth + 1);
+        break;
+    case EXPR_SWITCH: dump_switch(d, e->as.switch_, depth + 1); break;
+    case EXPR_NEW_ARRAY:
+        dump_exprs(d, &e->as.new_array.sizes, depth + 1);
+        if (e->as.new_array.init) dump_expr(d, e->as.new_array.init, depth + 1);
+        break;
+    case EXPR_ARRAY_INIT: dump_exprs(d, &e->as.array_init, depth + 1); break;
     case EXPR_UNARY: dump_expr(d, e->as.unary.operand, depth + 1); break;
     case EXPR_BINARY:
         dump_expr(d, e->as.binary.lhs, depth + 1);
@@ -182,6 +201,20 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         if (e->as.super_.qual) dump_expr(d, e->as.super_.qual, depth + 1);
         break;
     default: break;
+    }
+}
+
+static void dump_switch(Dumper *d, const SwitchBody *sw, int depth) {
+    dump_expr(d, sw->selector, depth);
+    for (size_t i = 0; i < sw->case_count; i++) {
+        const SwitchCase *c = &sw->cases[i];
+        indent(d, depth);
+        fputs(c->label_count ? "Case" : "Default", d->out);
+        if (c->label_count && c->is_default) fputs(" default", d->out);
+        fputs(sw->arrow ? " ->" : " :", d->out);
+        end_line(d, c->span);
+        for (size_t k = 0; k < c->label_count; k++) dump_expr(d, c->labels[k], depth + 1);
+        dump_stmt(d, c->body, depth + 1);
     }
 }
 
@@ -251,14 +284,40 @@ static void dump_stmt(Dumper *d, const Stmt *s, int depth) {
         end_line(d, s->span);
         if (s->as.ret) dump_expr(d, s->as.ret, depth + 1);
         break;
-    case STMT_BREAK: label_end(d, "Break", s->span); break;
-    case STMT_CONTINUE: label_end(d, "Continue", s->span); break;
+    case STMT_BREAK:
+    case STMT_CONTINUE:
+        fputs(s->kind == STMT_BREAK ? "Break" : "Continue", out);
+        if (s->as.jump.label.len) fprintf(out, " " SV_FMT, SV_ARG(s->as.jump.label));
+        end_line(d, s->span);
+        break;
+    case STMT_DO:
+        label_end(d, "Do", s->span);
+        dump_stmt(d, s->as.do_.body, depth + 1);
+        dump_expr(d, s->as.do_.cond, depth + 1);
+        break;
+    case STMT_SWITCH:
+        label_end(d, "Switch", s->span);
+        dump_switch(d, s->as.switch_, depth + 1);
+        break;
+    case STMT_LABELED:
+        fprintf(out, "Labeled " SV_FMT, SV_ARG(s->as.labeled.name));
+        end_line(d, s->span);
+        dump_stmt(d, s->as.labeled.body, depth + 1);
+        break;
+    case STMT_YIELD:
+        label_end(d, "Yield", s->span);
+        dump_expr(d, s->as.yielded, depth + 1);
+        break;
     case STMT_THROW:
         label_end(d, "Throw", s->span);
         dump_expr(d, s->as.thrown, depth + 1);
         break;
     case STMT_TRY:
         label_end(d, "Try", s->span);
+        for (size_t i = 0; i < s->as.try_.resource_count; i++) {
+            label(d, "Resource", s->as.try_.resources[i]->span, depth + 1);
+            dump_stmt(d, s->as.try_.resources[i], depth + 2);
+        }
         dump_stmt(d, s->as.try_.body, depth + 1);
         for (size_t i = 0; i < s->as.try_.catch_count; i++) {
             const CatchClause *c = &s->as.try_.catches[i];
@@ -307,9 +366,13 @@ static void dump_type_params(Dumper *d, const TypeParam *tp, size_t n) {
 }
 
 static void dump_member(Dumper *d, const Member *m, int depth) {
+    if (m->kind == MEMBER_CLASS) {
+        dump_class(d, m->nested, depth);
+        return;
+    }
     indent(d, depth);
     if (m->kind == MEMBER_CONSTRUCTOR) {
-        fprintf(d->out, "Constructor " SV_FMT, SV_ARG(m->name));
+        fprintf(d->out, "Constructor " SV_FMT "%s", SV_ARG(m->name), m->compact ? " (compact)" : "");
     } else {
         fprintf(d->out, "%s " SV_FMT " : ", m->kind == MEMBER_METHOD ? "Method" : "Field",
                 SV_ARG(m->name));
@@ -356,22 +419,43 @@ void ast_dump(FILE *out, const CompilationUnit *unit) {
         print_qualname(&d, &unit->imports[i].name);
         end_line(&d, unit->imports[i].span);
     }
-    for (size_t i = 0; i < unit->class_count; i++) {
-        const ClassDecl *c = &unit->classes[i];
-        indent(&d, 1);
-        fprintf(out, "%s " SV_FMT, c->kind == CLASS_INTERFACE ? "Interface" : "Class", SV_ARG(c->name));
-        dump_type_params(&d, c->tparams, c->tparam_count);
-        for (size_t k = 0; k < c->extend_count; k++) {
-            fputs(k ? ", " : " extends ", out);
-            print_type(&d, c->extends[k]);
-        }
-        for (size_t k = 0; k < c->implement_count; k++) {
-            fputs(k ? ", " : c->kind == CLASS_INTERFACE ? " extends " : " implements ", out);
-            print_type(&d, c->implements[k]);
-        }
-        print_modifiers(&d, c->modifiers);
-        end_line(&d, c->span);
-        dump_annotations(&d, c->annotations, c->annotation_count, 2);
-        for (size_t j = 0; j < c->member_count; j++) dump_member(&d, &c->members[j], 2);
+    for (size_t i = 0; i < unit->class_count; i++) dump_class(&d, &unit->classes[i], 1);
+}
+
+static void dump_class(Dumper *d, const ClassDecl *c, int depth) {
+    static const char *const kinds[] = {"Class", "Interface", "Enum", "Record"};
+    FILE *out = d->out;
+    indent(d, depth);
+    if (c->anonymous) {
+        fputs("AnonymousClass", out);
+    } else {
+        fprintf(out, "%s " SV_FMT, kinds[c->kind], SV_ARG(c->name));
     }
+    dump_type_params(d, c->tparams, c->tparam_count);
+    for (size_t k = 0; k < c->extend_count; k++) {
+        fputs(k ? ", " : " extends ", out);
+        print_type(d, c->extends[k]);
+    }
+    for (size_t k = 0; k < c->implement_count; k++) {
+        fputs(k ? ", " : c->kind == CLASS_INTERFACE ? " extends " : " implements ", out);
+        print_type(d, c->implements[k]);
+    }
+    print_modifiers(d, c->modifiers);
+    end_line(d, c->span);
+    dump_annotations(d, c->annotations, c->annotation_count, depth + 1);
+    for (size_t k = 0; k < c->component_count; k++) {
+        const Param *prm = &c->components[k];
+        indent(d, depth + 1);
+        fprintf(out, "Component " SV_FMT " : ", SV_ARG(prm->name));
+        print_type(d, prm->type);
+        end_line(d, prm->span);
+    }
+    for (size_t k = 0; k < c->constant_count; k++) {
+        const EnumConstant *ec = &c->constants[k];
+        indent(d, depth + 1);
+        fprintf(out, "Constant " SV_FMT, SV_ARG(ec->name));
+        end_line(d, ec->span);
+        dump_exprs(d, &ec->args, depth + 2);
+    }
+    for (size_t j = 0; j < c->member_count; j++) dump_member(d, &c->members[j], depth + 1);
 }

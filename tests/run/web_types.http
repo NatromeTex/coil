@@ -1,0 +1,31 @@
+wait started on port
+GET /item
+###
+POST /item
+Content-Type: application/json
+
+{"name": "box", "size": "SMALL", "scores": [4, 5]}
+###
+POST /item
+Content-Type: application/json
+
+{"size": "SMALL", "scores": []}
+###
+POST /item
+Content-Type: application/json
+
+{"name": "box", "size": "HUGE", "scores": []}
+###
+GET /sizes
+###
+GET /size/MEDIUM
+###
+GET /size/TINY
+###
+GET /pick?sizes=LARGE,SMALL
+###
+POST /sizes
+Content-Type: application/json
+
+["SMALL", "LARGE"]
+###

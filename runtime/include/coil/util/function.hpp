@@ -59,6 +59,13 @@ public:
     Comparable *coil_clone() const override = 0;
 };
 
+// try (R r = ...): r.close() runs when the block ends.
+class AutoCloseable : public virtual Poly {
+public:
+    virtual void close() = 0;
+    AutoCloseable *coil_clone() const override = 0;
+};
+
 } // namespace lang
 
 // ---- java.util.Comparator / java.util.function ---------------------------------
@@ -180,6 +187,20 @@ private:
 template <class L>
 Runnable_coil_fn<L> Runnable_coil_lambda(const char *owner, L f) {
     return Runnable_coil_fn<L>(owner, std::move(f));
+}
+template <class L>
+class AutoCloseable_coil_fn final : public rt::LambdaBase<AutoCloseable> {
+public:
+    AutoCloseable_coil_fn(const char *owner, L f) : rt::LambdaBase<AutoCloseable>(owner), f_(std::move(f)) {}
+    void close() override { f_(); }
+    AutoCloseable_coil_fn *coil_clone() const override { return new AutoCloseable_coil_fn(*this); }
+
+private:
+    L f_;
+};
+template <class L>
+AutoCloseable_coil_fn<L> AutoCloseable_coil_lambda(const char *owner, L f) {
+    return AutoCloseable_coil_fn<L>(owner, std::move(f));
 }
 } // namespace lang
 

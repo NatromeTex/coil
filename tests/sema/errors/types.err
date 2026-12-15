@@ -1,0 +1,49 @@
+tests/sema/errors/types/src/t/Main.cl:26:11: error: inner classes are not supported; make it 'static class Inner' (it then has no outer object: pass one to its constructor if it needs it)
+   26 |     class Inner {}
+      |           ^~~~~
+tests/sema/errors/types/src/t/Main.cl:34:30: error: cannot extend final class 't.Main.Color'
+   34 |     static class Ext extends Color {}
+      |                              ^~~~~
+tests/sema/errors/types/src/t/Main.cl:43:31: error: '<>' cannot be used with an anonymous class; write the type arguments
+   43 |         Supplier<Int> s = new Supplier<>() {
+      |                               ^~~~~~~~~~
+tests/sema/errors/types/src/t/Main.cl:9:16: error: an enum's constructor is private: only its constants create objects
+    9 |         public Color() {}
+      |                ^~~~~
+tests/sema/errors/types/src/t/Main.cl:11:29: error: an enum already has the method 'valueOf(String)'; it cannot declare it
+   11 |         public static Color valueOf(String s) { return RED; }
+      |                             ^~~~~~~
+tests/sema/errors/types/src/t/Main.cl:15:13: error: a record cannot declare instance fields; add 'z' to its components
+   15 |         Int z;
+      |             ^
+tests/sema/errors/types/src/t/Main.cl:29:9: error: only a record has a compact constructor
+   29 |         Holder {}
+      |         ^~~~~~
+tests/sema/errors/types/src/t/Main.cl:54:43: error: class 't.Main$4' must be declared abstract or implement 'run()' of 'Runnable'
+   54 |         Runnable missing = new Runnable() {
+      |                                           ^
+tests/sema/errors/types/src/t/Main.cl:39:23: error: enum 't.Main.Color' cannot be instantiated; use one of its constants
+   39 |         Color c = new Color();
+      |                       ^~~~~
+tests/sema/errors/types/src/t/Main.cl:40:17: error: cannot convert 't.Main.Color' to 'Int'
+   40 |         Int n = Color.RED;
+      |                 ^~~~~~~~~
+tests/sema/errors/types/src/t/Main.cl:41:23: error: constructor 'Point(Int, Int)' expects 2 arguments, found 1
+   41 |         Point p = new Point(1);
+      |                       ^~~~~
+tests/sema/errors/types/src/t/Main.cl:42:35: error: 't.Main.Color' has no field 'BLUE'
+   42 |         Main.Color g = Main.Color.BLUE;
+      |                                   ^~~~
+tests/sema/errors/types/src/t/Main.cl:49:41: error: local variable 'local' is assigned after its declaration, so a lambda cannot use it (variables a lambda uses must be final or effectively final)
+   49 |             public void run() { Int q = local + count; }
+      |                                         ^~~~~
+tests/sema/errors/types/src/t/Main.cl:49:49: error: 't.Main$2' is created in a static context, so it has no 't.Main' object to use
+   49 |             public void run() { Int q = local + count; }
+      |                                                 ^~~~~
+tests/sema/errors/types/src/t/Main.cl:51:36: error: an anonymous class implementing interface Runnable takes no arguments
+   51 |         Runnable r2 = new Runnable(5) {
+      |                                    ^
+tests/sema/errors/types/src/t/Main.cl:23:28: error: cannot assign to final field 'x'
+   23 |         void setX(Int v) { x = v; }
+      |                            ^
+coil: 16 errors

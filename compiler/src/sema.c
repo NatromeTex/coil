@@ -84,7 +84,16 @@ typedef struct {
     MethodSym *method; /* NULL while checking a field initializer */
     FieldSym *field;   /* field whose initializer is being checked */
     bool is_static;
-    unsigned loop_depth;        /* > 0: break and continue are allowed */
+    unsigned loop_depth;        /* > 0: continue is allowed */
+    unsigned break_depth;       /* > 0: break is allowed (loops and switch statements) */
+    Vec(Stmt *) labels;         /* labeled statements around the code being checked */
+    size_t label_base;          /* labels below this are outside a lambda or switch expression */
+    unsigned next_label_id;
+    unsigned next_switch_id;
+    struct YieldCtx *yield;     /* the switch expression being checked */
+    ClassSym *autocloseable_cls; /* coil.lang.AutoCloseable */
+    struct AnonCtx *anon;       /* the anonymous class whose bodies are being checked */
+    size_t local_base;          /* locals below this belong to the method creating an anonymous class */
     Vec(ThrowSite) thrown;      /* checked exceptions not caught so far */
     ClassSym *throwable_cls, *exception_cls, *runtime_exc_cls, *error_cls;
     bool prelude_used;          /* the project names an exception class */
@@ -106,6 +115,16 @@ static Arena *type_arena;
 /* coil.lang.Object, for assignability (every value converts to it). */
 static ClassSym *object_class;
 static ClassSym *comparable_class; /* builtins are Comparable<themselves> */
+static ClassSym *array_class;      /* T[] */
+
+static bool is_array_type(Type t) { return t.kind == TY_OBJECT && t.cls == array_class && array_class; }
+
+/* For-each over an array: its element type as an Iterable's would be. */
+static bool as_array(Type t, Type *out) {
+    if (!is_array_type(t)) return false;
+    *out = t;
+    return true;
+}
 
 static Type ty(TypeKind k) {
     Type t;
@@ -315,6 +334,11 @@ static void type_text(StrBuf *b, Type t) {
     case TY_LAMBDA: sb_append(b, "lambda"); return;
     case TY_OBJECT:
     case TY_CLASS:
+        if (t.cls == array_class && t.nargs == 1) {
+            type_text(b, t.args[0]);
+            sb_append(b, "[]");
+            return;
+        }
         sb_append(b, t.cls->display ? t.cls->display : t.cls->qualified);
         if (t.nargs) {
             sb_append(b, "<");
@@ -376,18 +400,37 @@ static ClassSym *find_class(Sema *S, const char *qualified) {
     return NULL;
 }
 
-/* A simple class name in file f: imports first, then the file's own package. */
+/* The class named `name` declared inside class o. */
+static ClassSym *nested_named(Sema *S, const ClassSym *o, StrView name) {
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (c->outer == o && !c->is_anon && sv_eq(c->name, name)) return c;
+    }
+    return NULL;
+}
+
+static ClassSym *top_class(ClassSym *c) {
+    while (c->outer) c = c->outer;
+    return c;
+}
+
+/* A simple class name in file f: classes declared in the current class and
+ * those around it, imports, then the file's own package. */
 static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
+    for (ClassSym *o = S->cls && S->cls->file == f ? S->cls : NULL; o; o = o->outer) {
+        ClassSym *n = nested_named(S, o, name);
+        if (n) return n;
+    }
     for (size_t i = 0; i < f->import_count; i++) {
         if (sv_eq(f->imports[i].name, name)) return note_class(S, f->imports[i].cls);
     }
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
-        if (strcmp(c->package, f->package) == 0 && sv_eq(c->name, name)) return c;
+        if (!c->outer && strcmp(c->package, f->package) == 0 && sv_eq(c->name, name)) return c;
     }
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
-        if (c->prelude && sv_eq(c->name, name)) return note_class(S, c);
+        if (!c->outer && c->prelude && sv_eq(c->name, name)) return note_class(S, c);
     }
     /* java.lang's classes: visible everywhere, like the builtin types. */
     for (size_t i = 0; i < S->libs.len; i++) {
@@ -485,8 +528,9 @@ static void error(Sema *S, Span sp, const char *fmt, ...);
  * must be effectively final, as in Java. */
 static bool capture_ok(Sema *S, Local *l, Span sp) {
     if (l->reassigned) {
-        error(S, sp, "local variable '" SV_FMT "' is assigned after its declaration, so a lambda cannot use it "
-              "(variables a lambda uses must be final or effectively final)", SV_ARG(l->name));
+        const char *who = S->anon && !S->lambda ? "an anonymous class" : "a lambda";
+        error(S, sp, "local variable '" SV_FMT "' is assigned after its declaration, so %s cannot use it "
+              "(variables %s uses must be final or effectively final)", SV_ARG(l->name), who, who);
         return false;
     }
     l->captured = true;
@@ -553,7 +597,19 @@ static bool check_bounds(Sema *S, ClassSym *c, const Type *args, const TypeRef *
     return true;
 }
 
+static Type resolve_type_base(Sema *S, const TypeRef *t);
+
+static Type array_of(Type elem) { return ty_generic(array_class, &elem, 1); }
+
+/* A type, with its [] (Int[][] is an array of Int[]). */
 static Type resolve_type(Sema *S, const TypeRef *t) {
+    Type out = resolve_type_base(S, t);
+    if (out.kind == TY_ERROR || out.kind == TY_VOID) return out;
+    for (unsigned i = 0; i < t->dims; i++) out = array_of(out);
+    return out;
+}
+
+static Type resolve_type_base(Sema *S, const TypeRef *t) {
     Type out;
     if (t->name.count == 1 && lookup_tparam(S, t->name.parts[0], &out)) {
         if (t->arg_count) {
@@ -645,6 +701,7 @@ static Type resolve_type(Sema *S, const TypeRef *t) {
 /* Can code in the current class use a member of `owner` with `mods`? */
 static bool check_access(Sema *S, ClassSym *owner, unsigned mods, StrView name, Span sp) {
     if (owner == S->cls || owner->library != LIB_NONE || (mods & MOD_PUBLIC)) return true;
+    if (owner->library == LIB_NONE && top_class(owner) == top_class(S->cls)) return true; /* nested classes share */
     if (mods & MOD_PRIVATE) {
         error(S, sp, "'" SV_FMT "' has private access in '%s'", SV_ARG(name), owner->qualified);
         return false;
@@ -751,21 +808,32 @@ static Type check_int_literal(Sema *S, Expr *e) {
     StrView t = e->as.literal;
     uint64_t v = 0;
     bool overflow = false;
-    if (t.len > 2 && t.ptr[0] == '0' && (t.ptr[1] == 'x' || t.ptr[1] == 'X')) {
+    bool bits = false; /* hex and binary: all 64 bits, as Java's long literals (0xFFFFFFFFFFFFFFFFL is -1) */
+    if (t.len > 2 && t.ptr[0] == '0' && (t.ptr[1] | 0x20) == 'x') {
+        bits = true;
         for (size_t i = 2; i < t.len; i++) {
             char c = t.ptr[i];
+            if (c == '_') continue;
             unsigned d = c <= '9' ? (unsigned)(c - '0') : (unsigned)((c | 0x20) - 'a' + 10);
             if (v > (UINT64_MAX >> 4)) overflow = true;
             v = v * 16 + d;
         }
+    } else if (t.len > 2 && t.ptr[0] == '0' && (t.ptr[1] | 0x20) == 'b') {
+        bits = true;
+        for (size_t i = 2; i < t.len; i++) {
+            if (t.ptr[i] == '_') continue;
+            if (v > (UINT64_MAX >> 1)) overflow = true;
+            v = v * 2 + (unsigned)(t.ptr[i] - '0');
+        }
     } else {
         for (size_t i = 0; i < t.len; i++) {
+            if (t.ptr[i] == '_') continue;
             unsigned d = (unsigned)(t.ptr[i] - '0');
             if (v > (UINT64_MAX - d) / 10) overflow = true;
             v = v * 10 + d;
         }
     }
-    if (overflow || v > (uint64_t)INT64_MAX) {
+    if (overflow || (!bits && v > (uint64_t)INT64_MAX)) {
         error(S, e->span, "integer literal is too large for Int");
         return set_type(e, ty(TY_ERROR));
     }
@@ -812,6 +880,78 @@ static Type check_char_literal(Expr *e) {
     return set_type(e, ty(TY_CHAR));
 }
 
+/* The anonymous class whose bodies are being checked, inside the method
+ * (or field initializer) that creates it. */
+typedef struct AnonCtx {
+    ClassSym *cls;
+    unsigned depth;       /* lambda_depth of its bodies: locals below are the creator's */
+    bool static_ctx;      /* created in a static context: no object around it */
+    struct AnonCtx *prev; /* an anonymous class around this one */
+} AnonCtx;
+
+/* `this` of the object that created the anonymous class being checked. */
+static Expr *outer_this(Sema *S, Span sp) {
+    Expr *t = ZNEW(S, Expr);
+    t->kind = EXPR_THIS;
+    t->span = sp;
+    t->outer = 1;
+    AnonCtx *a = S->anon;
+    if (a->static_ctx) {
+        error(S, sp, "'%s' is created in a static context, so it has no '%s' object to use", a->cls->qualified,
+              a->cls->outer->qualified);
+        set_type(t, ty(TY_ERROR));
+        return t;
+    }
+    a->cls->uses_outer = true;
+    if (S->lambda) S->lambda->uses_this = true; /* the lambda reaches it through the anonymous object */
+    set_type(t, self_type(a->cls->outer));
+    return t;
+}
+
+/* A local of the method creating an anonymous class, used inside it: the
+ * class copies it into a field (and so does each anonymous class around it,
+ * which creates this one). */
+static bool mentions_param(Type t) {
+    if (t.kind == TY_PARAM) return true;
+    for (unsigned i = 0; (t.kind == TY_OBJECT || t.kind == TY_CLASS) && i < t.nargs; i++) {
+        if (mentions_param(t.args[i])) return true;
+    }
+    return false;
+}
+
+static void note_anon_capture(Sema *S, Expr *e, const Local *l) {
+    if (mentions_param(l->type)) {
+        error(S, e->span, "an anonymous class cannot use '" SV_FMT "', whose type '%s' is a type parameter; use a "
+              "lambda, or a nested class with a field for it", SV_ARG(l->name), type_name(l->type));
+        return;
+    }
+    e->anon_capture = true;
+    if (S->lambda) S->lambda->uses_this = true;
+    for (AnonCtx *a = S->anon; a && l->lambda < a->depth; a = a->prev) {
+        ClassSym *c = a->cls;
+        bool have = false;
+        for (size_t i = 0; i < c->capture_count && !have; i++) {
+            have = sv_eq(c->captures[i].name, l->name) && c->captures[i].local_id == l->id;
+        }
+        if (have) continue;
+        Expr *v = ZNEW(S, Expr);
+        v->kind = EXPR_NAME;
+        v->span = e->span;
+        v->as.name = l->name;
+        v->ref = REF_LOCAL;
+        v->local_id = l->id;
+        v->anon_capture = a->prev && l->lambda < a->prev->depth;
+        set_type(v, l->type);
+        AnonCapture cap = {l->name, l->id, l->type, v};
+        AnonCapture *grown = arena_alloc(S->arena, (c->capture_count + 1) * sizeof *grown);
+        if (c->capture_count) memcpy(grown, c->captures, c->capture_count * sizeof *grown);
+        grown[c->capture_count++] = cap;
+        c->captures = grown;
+    }
+}
+
+static Type check_member(Sema *S, Expr *e);
+
 static Type check_name(Sema *S, Expr *e) {
     StrView name = e->as.name;
     Local *l = find_local(S, name);
@@ -821,9 +961,22 @@ static Type check_name(Sema *S, Expr *e) {
         }
         e->ref = REF_LOCAL;
         e->local_id = l->id;
+        if (S->anon && l->lambda < S->anon->depth) note_anon_capture(S, e, l);
         return set_type(e, l->type);
     }
     FieldSym *f = find_field(S->cls, name);
+    if (!f && S->anon && S->cls == S->anon->cls && S->cls->outer) {
+        FieldSym *of = find_field(S->cls->outer, name);
+        if (of && !is_static_field(of)) {
+            /* A field of the object that created this one: coil_outer->x */
+            Span sp = e->span;
+            e->kind = EXPR_MEMBER;
+            e->as.member.object = outer_this(S, sp);
+            e->as.member.name = name;
+            e->as.member.name_span = sp;
+            return check_member(S, e);
+        }
+    }
     if (f) {
         if (!is_static_field(f) && S->is_static) {
             error(S, e->span, "cannot use instance field '" SV_FMT "' in a static context",
@@ -843,6 +996,28 @@ static Type check_name(Sema *S, Expr *e) {
         error(S, e->span, "method '" SV_FMT "' must be called: " SV_FMT "(...)", SV_ARG(name),
               SV_ARG(name));
         return set_type(e, ty(TY_ERROR));
+    }
+    for (ClassSym *o = S->cls->outer; o; o = o->outer) {
+        FieldSym *of = find_field(o, name);
+        if (!of) continue;
+        if (!is_static_field(of)) {
+            error(S, e->span, "'" SV_FMT "' is an instance field of '%s'; a nested class has no '%s' object",
+                  SV_ARG(name), o->qualified, o->qualified);
+            return set_type(e, ty(TY_ERROR));
+        }
+        /* Outer.x */
+        Expr *owner = ZNEW(S, Expr);
+        owner->kind = EXPR_NAME;
+        owner->span = e->span;
+        owner->as.name = o->name;
+        owner->ref = REF_CLASS;
+        owner->sym.cls = o;
+        set_type(owner, ty_cls(TY_CLASS, o));
+        e->kind = EXPR_MEMBER;
+        e->as.member.object = owner;
+        e->as.member.name = name;
+        e->as.member.name_span = e->span;
+        return check_member(S, e);
     }
     Type tp;
     if (lookup_tparam(S, name, &tp)) {
@@ -881,6 +1056,14 @@ static Type check_member(Sema *S, Expr *e) {
     }
     ClassSym *c = ot.cls;
     FieldSym *f = find_field(c, name);
+    if (!f && ot.kind == TY_CLASS && c->library == LIB_NONE) {
+        ClassSym *n = nested_named(S, c, name); /* Outer.Inner */
+        if (n) {
+            e->ref = REF_CLASS;
+            e->sym.cls = n;
+            return set_type(e, ty_cls(TY_CLASS, n));
+        }
+    }
     if (!f) {
         if (find_method(c, name)) {
             error(S, nsp, "method '" SV_FMT "' must be called: " SV_FMT "(...)", SV_ARG(name),
@@ -1550,7 +1733,159 @@ static Type check_class_lit(Sema *S, Expr *e) {
 }
 
 /* new C(args) */
+static void check_thrown(Sema *S, size_t mark, const Type *declared, size_t declared_count, const char *fix);
+static void check_stmt(Sema *S, Stmt *s);
+static bool always_returns(const Stmt *s);
+
+static Type check_array_init(Sema *S, Expr *e, Type t);
+static void declare_local(Sema *S, StrView name, Span sp, Type type, bool is_final);
+
+static ClassSym *anon_class_of(Sema *S, const Expr *e) {
+    for (size_t i = S->classes.len; i-- > 0;) {
+        if (S->classes.items[i]->anon_expr == e) return S->classes.items[i];
+    }
+    return NULL;
+}
+
+/* The bodies of an anonymous class, where it is created: its methods see
+ * the creator's locals (copies, so they must be effectively final) and the
+ * creator's object. */
+static void check_anon_bodies(Sema *S, ClassSym *c) {
+    AnonCtx ctx = {c, S->lambda_depth + 1, S->is_static, S->anon};
+    ClassSym *saved_cls = S->cls;
+    MethodSym *saved_m = S->method, *saved_tp = S->tp_method;
+    FieldSym *saved_f = S->field;
+    LambdaInfo *saved_l = S->lambda;
+    bool saved_static = S->is_static;
+    unsigned saved_loop = S->loop_depth, saved_break = S->break_depth;
+    size_t saved_labels = S->labels.len, saved_label_base = S->label_base, saved_local_base = S->local_base;
+    struct YieldCtx *saved_yield = S->yield;
+    const Expr *saved_ee = S->expect_expr;
+    Type saved_et = S->expect;
+    size_t locals = S->locals.len, thrown = S->thrown.len;
+    S->anon = &ctx;
+    S->lambda_depth++;
+    S->cls = c;
+    S->lambda = NULL;
+    S->yield = NULL;
+    S->loop_depth = S->break_depth = 0;
+    S->label_base = S->labels.len;
+    S->local_base = S->locals.len;
+    S->expect_expr = NULL;
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        if (is_static_field(f)) {
+            error(S, f->decl->name_span, "an anonymous class cannot have static fields");
+            continue;
+        }
+        if (!f->decl->init) continue;
+        S->method = NULL;
+        S->field = f;
+        S->is_static = false;
+        size_t mark = S->thrown.len;
+        if (f->decl->init->kind == EXPR_ARRAY_INIT) {
+            check_array_init(S, f->decl->init, f->type);
+        } else {
+            Type t = check_value_to(S, f->decl->init, f->type);
+            check_assignable(S, t, f->type, f->decl->init, "");
+        }
+        check_thrown(S, mark, NULL, 0, "a field initializer cannot throw it; assign the field in a method");
+        S->thrown.len = mark;
+    }
+    S->field = NULL;
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        if (m->kind != MK_USER || !m->decl->body) continue;
+        if (is_static_method(m)) {
+            error(S, m->decl->name_span, "an anonymous class cannot have static methods");
+            continue;
+        }
+        size_t mark = S->locals.len, tmark = S->thrown.len;
+        S->method = m;
+        S->tp_method = m;
+        S->is_static = false;
+        S->loop_depth = S->break_depth = 0;
+        for (size_t k = 0; k < m->param_count; k++) {
+            const Param *p = &m->decl->params[k];
+            declare_local(S, p->name, p->span, m->params[k], p->is_final);
+        }
+        check_stmt(S, m->decl->body);
+        check_thrown(S, tmark, m->throws, m->throws_count, "catch it, or declare it with 'throws' on the method");
+        if (m->ret.kind != TY_VOID && m->ret.kind != TY_ERROR && !always_returns(m->decl->body)) {
+            error(S, m->decl->name_span, "missing return statement in method '" SV_FMT "'", SV_ARG(m->name));
+        }
+        S->locals.len = mark;
+        S->thrown.len = tmark;
+    }
+    c->anon_checked = true;
+    S->anon = ctx.prev;
+    S->lambda_depth--;
+    S->cls = saved_cls;
+    S->method = saved_m;
+    S->tp_method = saved_tp;
+    S->field = saved_f;
+    S->lambda = saved_l;
+    S->is_static = saved_static;
+    S->loop_depth = saved_loop;
+    S->break_depth = saved_break;
+    S->labels.len = saved_labels;
+    S->label_base = saved_label_base;
+    S->local_base = saved_local_base;
+    S->yield = saved_yield;
+    S->expect_expr = saved_ee;
+    S->expect = saved_et;
+    S->locals.len = locals;
+    S->thrown.len = thrown;
+}
+
+/* new X(args) { ... } */
+static Type check_anon_new(Sema *S, Expr *e) {
+    ClassSym *c = anon_class_of(S, e);
+    ExprList *args = &e->as.new_obj.args;
+    if (!c || (!c->super_count && !c->decl->extend_count && !c->decl->implement_count)) {
+        Type *types = check_args(S, args);
+        free(types);
+        return set_type(e, ty(TY_ERROR)); /* reported with its header */
+    }
+    if (c->superclass) {
+        /* The arguments go to the superclass's constructor. */
+        Type st = *c->superclass;
+        ClassSym *sc = st.cls;
+        Type *types = check_args_for(S, args, sc->ctors, sc->ctor_count, sc->name, st);
+        Resolved r = {0};
+        bool found = resolve_in(S, sc->ctors, sc->ctor_count, sc->name, e->as.new_obj.type->span, st, NULL, types,
+                                args->items, args->count, &r);
+        free(types);
+        if (found && (r.m->modifiers & MOD_PRIVATE) && top_class(sc) != top_class(c)) {
+            error(S, e->as.new_obj.type->span, "constructor '%s' is not accessible here", signature(S, r.m));
+            found = false;
+        }
+        if (!found) return set_type(e, ty(TY_ERROR));
+        note_packing(e, &r);
+        note_throws(S, r.m, e->span);
+        e->sym.method = r.m;
+    } else {
+        Type *types = check_args(S, args);
+        free(types);
+        if (args->count) {
+            error(S, args->items[0]->span, "an anonymous class %s%s takes no arguments",
+                  c->super_count ? "implementing interface " : "extending Object",
+                  c->super_count ? class_label(c->supers[0].cls) : "");
+            return set_type(e, ty(TY_ERROR));
+        }
+        e->sym.method = NULL;
+    }
+    check_anon_bodies(S, c);
+    bool reaches_self = c->uses_outer;
+    for (size_t i = 0; i < c->capture_count; i++) reaches_self = reaches_self || c->captures[i].value->anon_capture;
+    if (reaches_self && S->lambda) S->lambda->uses_this = true;
+    return set_type(e, ty_cls(TY_OBJECT, c));
+}
+
+static Type check_anon_new(Sema *S, Expr *e);
+
 static Type check_new(Sema *S, Expr *e) {
+    if (e->as.new_obj.body) return check_anon_new(S, e);
     const TypeRef *t = e->as.new_obj.type;
     ExprList *args = &e->as.new_obj.args;
     Type ct = ty(TY_ERROR);
@@ -1562,6 +1897,8 @@ static Type check_new(Sema *S, Expr *e) {
         ClassSym *c = lookup_qualname_class(S, &t->name);
         if (c && c->library != LIB_NONE && c->library != LIB_UTIL) {
             error(S, t->span, "'%s' cannot be instantiated", c->qualified);
+        } else if (c && c->is_enum && !(S->field && S->field->enum_constant && S->field->decl->init == e)) {
+            error(S, t->span, "enum '%s' cannot be instantiated; use one of its constants", c->qualified);
         } else if (c && c->is_abstract) {
             error(S, t->span, "'%s' is %s; cannot be instantiated", class_label(c),
                   c->is_interface ? "an interface" : "abstract");
@@ -1636,6 +1973,7 @@ static bool has_natural_order(Sema *S, Type t) {
         return false;
     }
     if (t.kind != TY_OBJECT) return true;
+    if (t.cls->is_enum) return true; /* in the order of their constants */
     if (t.cls->library == LIB_UTIL && has_method(t.cls, sv_from_cstr("compareTo"))) return true;
     Type up;
     return S->comparable_cls && as_super(t, S->comparable_cls, &up);
@@ -1670,6 +2008,10 @@ static ClassSym *receiver_class(Sema *S, Type t, StrView name, Type *recv) {
 static void note_change(Sema *S, const Expr *e) {
     bool setup = S->method && !S->lambda && (S->method->kind == MK_CTOR || S->method->post_construct);
     while (e) {
+        if (e->kind == EXPR_INDEX) {
+            e = e->as.index.object; /* a[i] = v changes a */
+            continue;
+        }
         if (e->kind == EXPR_CALL) {
             const Expr *callee = e->as.call.callee;
             e = callee->kind == EXPR_MEMBER ? callee->as.member.object : NULL;
@@ -1726,6 +2068,35 @@ static Type check_call(Sema *S, Expr *e) {
     bool through_class = false, via_super = false;
     StrView name = {NULL, 0};
     Span nsp = callee->span;
+    if (callee->kind == EXPR_NAME && !has_method(S->cls, name = callee->as.name) && !find_local(S, name) &&
+        !find_field(S->cls, name)) {
+        for (ClassSym *o = S->cls->outer; o; o = o->outer) {
+            if (!has_method(o, name)) continue;
+            if (S->anon && S->cls == S->anon->cls && o == S->cls->outer && !has_static_method(o, name)) {
+                /* A method of the object that created this one. */
+                Span sp = callee->span;
+                callee->kind = EXPR_MEMBER;
+                callee->as.member.object = outer_this(S, sp);
+                callee->as.member.name = name;
+                callee->as.member.name_span = sp;
+                break;
+            }
+            /* A method of a class around this one: Outer.m(...) */
+            Expr *owner = ZNEW(S, Expr);
+            owner->kind = EXPR_NAME;
+            owner->span = callee->span;
+            owner->as.name = o->name;
+            owner->ref = REF_CLASS;
+            owner->sym.cls = o;
+            set_type(owner, ty_cls(TY_CLASS, o));
+            Span sp = callee->span;
+            callee->kind = EXPR_MEMBER;
+            callee->as.member.object = owner;
+            callee->as.member.name = name;
+            callee->as.member.name_span = sp;
+            break;
+        }
+    }
     if (callee->kind == EXPR_NAME) {
         name = callee->as.name;
         if (has_method(S->cls, name)) {
@@ -1825,7 +2196,8 @@ static Type check_call(Sema *S, Expr *e) {
     if (callee->kind == EXPR_MEMBER && !check_access(S, m->owner, m->modifiers, name, nsp)) {
         return set_type(e, ty(TY_ERROR));
     }
-    if (target->library == LIB_UTIL && sv_eq_cstr(name, "sort") && r.targs && m->param_count == 0) {
+    if (target->library == LIB_UTIL && sv_eq_cstr(name, "sort") && r.targs &&
+        (m->param_count == 0 || (m->param_count == 1 && is_static_method(m)))) {
         Type el = r.targs[0];
         if ((el.kind == TY_OBJECT || el.kind == TY_PARAM) && !has_natural_order(S, el)) {
             error(S, nsp, "sort() needs elements with a natural order (Int, Double, String, Date, ...); "
@@ -1913,6 +2285,17 @@ static Type binary_type(Sema *S, Expr *e, Type l, Type r) {
     case TOK_OR_OR:
         if (l.kind == TY_BOOL && r.kind == TY_BOOL) result = ty(TY_BOOL);
         break;
+    case TOK_AMP:
+    case TOK_PIPE:
+    case TOK_CARET:
+        /* Bits of Ints, or Booleans without short-circuiting. */
+        if ((l.kind == TY_INT && r.kind == TY_INT) || (l.kind == TY_BOOL && r.kind == TY_BOOL)) result = l;
+        break;
+    case TOK_SHL:
+    case TOK_SHR:
+    case TOK_USHR:
+        if (l.kind == TY_INT && r.kind == TY_INT) result = l;
+        break;
     default: break;
     }
     if (result.kind == TY_ERROR) {
@@ -1946,8 +2329,8 @@ static Type check_assign(Sema *S, Expr *e) {
                     error(S, target->span, "cannot assign to final variable '" SV_FMT "'",
                           SV_ARG(l->name));
                 } else if (l && (l->captured || (S->lambda_depth && l->lambda < S->lambda_depth))) {
-                    error(S, target->span, "cannot assign to local variable '" SV_FMT "': a lambda uses it, so it "
-                          "must be final or effectively final", SV_ARG(l->name));
+                    error(S, target->span, "cannot assign to local variable '" SV_FMT "': a lambda or anonymous "
+                          "class uses it, so it must be final or effectively final", SV_ARG(l->name));
                 } else if (l) {
                     l->reassigned = true;
                 }
@@ -1966,6 +2349,9 @@ static Type check_assign(Sema *S, Expr *e) {
                 tt = ty(TY_ERROR);
             }
         }
+    } else if (target->kind == EXPR_INDEX) {
+        tt = check_expr(S, target);
+        if (tt.kind != TY_ERROR) note_change(S, target->as.index.object);
     } else {
         check_expr(S, target);
         error(S, target->span, "cannot assign to this expression");
@@ -2380,14 +2766,18 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
     MethodSym *saved_m = S->method;
     LambdaInfo *saved_l = S->lambda;
     FieldSym *saved_f = S->field;
-    unsigned saved_loop = S->loop_depth;
+    unsigned saved_loop = S->loop_depth, saved_break = S->break_depth;
+    size_t saved_label_base = S->label_base;
+    struct YieldCtx *saved_yield = S->yield;
     size_t thrown_mark = S->thrown.len;
     const Expr *saved_ee = S->expect_expr;
     Type saved_et = S->expect;
     S->method = ms;
     S->lambda = li;
     S->field = NULL;
-    S->loop_depth = 0;
+    S->loop_depth = S->break_depth = 0;
+    S->label_base = S->labels.len;
+    S->yield = NULL;
     S->expect_expr = NULL;
     S->lambda_depth++;
     Type result = ty(TY_VOID);
@@ -2423,6 +2813,9 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
     S->lambda = saved_l;
     S->field = saved_f;
     S->loop_depth = saved_loop;
+    S->break_depth = saved_break;
+    S->label_base = saved_label_base;
+    S->yield = saved_yield;
     S->expect_expr = saved_ee;
     S->expect = saved_et;
     S->locals.len = mark;
@@ -2439,6 +2832,77 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
     return infer_ret ? result : target;
 }
 
+static Type check_switch(Sema *S, SwitchBody *sw, Expr *as_expr);
+
+/* a[i] */
+static Type check_index(Sema *S, Expr *e) {
+    Type at = check_value(S, e->as.index.object);
+    Type it = check_value(S, e->as.index.index);
+    if (at.kind == TY_ERROR || it.kind == TY_ERROR) return set_type(e, ty(TY_ERROR));
+    if (!is_array_type(at)) {
+        error(S, e->as.index.object->span, "'[ ]' needs an array, found '%s'%s", type_name(at),
+              at.kind == TY_OBJECT && at.cls == S->list_cls   ? "; use get(i) for a List"
+              : at.kind == TY_OBJECT && at.cls == S->map_cls  ? "; use get(key) for a Map"
+              : at.kind == TY_STRING                          ? "; use charAt(i) for a String"
+                                                              : "");
+        return set_type(e, ty(TY_ERROR));
+    }
+    if (it.kind != TY_INT) {
+        error(S, e->as.index.index->span, "an array index must be 'Int', found '%s'", type_name(it));
+        return set_type(e, ty(TY_ERROR));
+    }
+    return set_type(e, at.args[0]);
+}
+
+/* {a, b, c} for an array of type t. */
+static Type check_array_init(Sema *S, Expr *e, Type t) {
+    if (t.kind == TY_ERROR) return set_type(e, t);
+    if (!is_array_type(t)) {
+        error(S, e->span, "'{...}' creates an array, but the type here is '%s'", type_name(t));
+        return set_type(e, ty(TY_ERROR));
+    }
+    Type elem = t.args[0];
+    for (size_t i = 0; i < e->as.array_init.count; i++) {
+        Expr *item = e->as.array_init.items[i];
+        if (item->kind == EXPR_ARRAY_INIT) {
+            check_array_init(S, item, elem);
+        } else {
+            Type vt = check_value_to(S, item, elem);
+            check_assignable(S, vt, elem, item, "");
+        }
+    }
+    return set_type(e, t);
+}
+
+/* new T[n], new T[n][m], new T[n][], new T[]{...} */
+static Type check_new_array(Sema *S, Expr *e) {
+    Type elem = resolve_type(S, e->as.new_array.elem);
+    bool ok = elem.kind != TY_ERROR;
+    if (ok && elem.kind == TY_VOID) {
+        error(S, e->as.new_array.elem->span, "cannot create an array of 'void'");
+        ok = false;
+    }
+    if (ok && e->as.new_array.elem->arg_count) {
+        /* Java refuses generic arrays; Coil's arrays are values, so they are fine. */
+    }
+    for (size_t i = 0; i < e->as.new_array.sizes.count; i++) {
+        Expr *n = e->as.new_array.sizes.items[i];
+        Type nt = check_value(S, n);
+        if (nt.kind != TY_ERROR && nt.kind != TY_INT) {
+            error(S, n->span, "an array length must be 'Int', found '%s'", type_name(nt));
+            ok = false;
+        }
+    }
+    if (!ok) {
+        if (e->as.new_array.init) set_type(e->as.new_array.init, ty(TY_ERROR));
+        return set_type(e, ty(TY_ERROR));
+    }
+    Type t = elem;
+    for (unsigned i = 0; i < e->as.new_array.dims; i++) t = array_of(t);
+    if (e->as.new_array.init) check_array_init(S, e->as.new_array.init, t);
+    return set_type(e, t);
+}
+
 static Type check_expr(Sema *S, Expr *e) {
     switch (e->kind) {
     case EXPR_ERROR: return set_type(e, ty(TY_ERROR));
@@ -2449,6 +2913,7 @@ static Type check_expr(Sema *S, Expr *e) {
     case EXPR_BOOL: return set_type(e, ty(TY_BOOL));
     case EXPR_NULL: return set_type(e, ty(TY_NULL));
     case EXPR_THIS:
+        if (e->outer) return set_type(e, self_type(S->cls->outer)); /* outer_this() checked it */
         if (S->is_static) {
             error(S, e->span, "cannot use 'this' in a static context");
             return set_type(e, ty(TY_ERROR));
@@ -2459,15 +2924,22 @@ static Type check_expr(Sema *S, Expr *e) {
     case EXPR_MEMBER: return check_member(S, e);
     case EXPR_CALL: return check_call(S, e);
     case EXPR_CLASS_LIT: return check_class_lit(S, e);
-    case EXPR_INDEX:
-        error(S, e->span, "indexing is not supported yet");
+    case EXPR_INDEX: return check_index(S, e);
+    case EXPR_NEW_ARRAY: return check_new_array(S, e);
+    case EXPR_ARRAY_INIT:
+        error(S, e->span, "'{...}' creates an array only where it is declared (Int[] a = {...}); "
+              "elsewhere write new T[]{...}");
+        for (size_t i = 0; i < e->as.array_init.count; i++) {
+            if (e->as.array_init.items[i]->kind != EXPR_ARRAY_INIT) check_expr(S, e->as.array_init.items[i]);
+        }
         return set_type(e, ty(TY_ERROR));
+    case EXPR_SWITCH: return check_switch(S, e->as.switch_, e);
     case EXPR_NEW: return check_new(S, e);
     case EXPR_UNARY: {
         if (e->as.unary.op == TOK_BANG) return check_flow(S, e, NULL, NULL);
         Type t = check_value(S, e->as.unary.operand);
         if (t.kind == TY_ERROR) return set_type(e, t);
-        if (e->as.unary.op == TOK_BANG ? t.kind == TY_BOOL : is_numeric(t)) return set_type(e, t);
+        if (e->as.unary.op == TOK_TILDE ? t.kind == TY_INT : is_numeric(t)) return set_type(e, t);
         error(S, e->span, "operator %s cannot be applied to '%s'", token_kind_desc(e->as.unary.op),
               type_name(t));
         return set_type(e, ty(TY_ERROR));
@@ -2515,7 +2987,8 @@ static void check_cond_flow(Sema *S, Expr *cond, Bindings *t, Bindings *f) {
 }
 
 static void declare_local(Sema *S, StrView name, Span sp, Type type, bool is_final) {
-    if (find_local(S, name)) {
+    Local *prev = find_local(S, name);
+    if (prev && (size_t)(prev - S->locals.items) >= S->local_base) {
         error(S, sp, "variable '" SV_FMT "' is already defined in this method", SV_ARG(name));
     }
     Local l = {0};
@@ -2526,13 +2999,53 @@ static void declare_local(Sema *S, StrView name, Span sp, Type type, bool is_fin
     vec_push(&S->locals, l);
 }
 
-static void check_var(Sema *S, Stmt *s) {
-    Type t = resolve_type(S, s->as.var.type);
-    s->as.var.resolved = t;
-    if (s->as.var.init) {
-        Type it = check_value_to(S, s->as.var.init, t);
-        check_assignable(S, it, t, s->as.var.init, "");
+/* `var` in `var x = ...`: the type of the value. */
+static bool is_var_type(const TypeRef *t) {
+    return t->name.count == 1 && sv_eq_cstr(t->name.parts[0], "var") && !t->arg_count && !t->dims;
+}
+
+/* The type `var x = init` gets. */
+static Type infer_var(Sema *S, Stmt *s) {
+    Expr *init = s->as.var.init;
+    s->as.var.inferred = true;
+    if (!init) {
+        error(S, s->as.var.name_span, "'var' needs a value to take the type from: var " SV_FMT " = ...",
+              SV_ARG(s->as.var.name));
+        return ty(TY_ERROR);
     }
+    if (init->kind == EXPR_ARRAY_INIT) {
+        error(S, init->span, "'var' cannot take its type from '{...}'; write the array's type, or new T[]{...}");
+        return ty(TY_ERROR);
+    }
+    Type t = check_value(S, init);
+    if (t.kind == TY_NULL) {
+        error(S, init->span, "'var' cannot take its type from 'null'");
+        return ty(TY_ERROR);
+    }
+    if (t.kind == TY_LAMBDA) {
+        error(S, init->span, "'var' cannot take its type from a %s; write the interface it implements",
+              init->kind == EXPR_METHOD_REF ? "method reference" : "lambda");
+        return ty(TY_ERROR);
+    }
+    return t;
+}
+
+static Type check_array_init(Sema *S, Expr *e, Type t);
+
+static void check_var(Sema *S, Stmt *s) {
+    Type t;
+    if (is_var_type(s->as.var.type)) {
+        t = infer_var(S, s);
+    } else {
+        t = resolve_type(S, s->as.var.type);
+        if (s->as.var.init && s->as.var.init->kind == EXPR_ARRAY_INIT) {
+            check_array_init(S, s->as.var.init, t);
+        } else if (s->as.var.init) {
+            Type it = check_value_to(S, s->as.var.init, t);
+            check_assignable(S, it, t, s->as.var.init, "");
+        }
+    }
+    s->as.var.resolved = t;
     declare_local(S, s->as.var.name, s->as.var.name_span, t, s->as.var.is_final);
 }
 
@@ -2540,26 +3053,276 @@ static void check_var(Sema *S, Stmt *s) {
 static void check_foreach(Sema *S, Stmt *s) {
     Stmt *var = s->as.foreach.var;
     Type it = check_value(S, s->as.foreach.iterable);
-    Type t = resolve_type(S, var->as.var.type);
-    var->as.var.resolved = t;
+    bool infer = is_var_type(var->as.var.type);
+    Type t = infer ? ty(TY_ERROR) : resolve_type(S, var->as.var.type);
     Type up;
     s->as.foreach.elem = ty(TY_ERROR);
     if (it.kind == TY_ERROR) {
         /* reported */
-    } else if (!as_super(it, S->iterable_cls, &up)) {
-        error(S, s->as.foreach.iterable->span, "for-each needs a List, Set or other Iterable, found '%s'",
+    } else if (!as_super(it, S->iterable_cls, &up) && !as_array(it, &up)) {
+        error(S, s->as.foreach.iterable->span, "for-each needs an array, a List, a Set or another Iterable, found '%s'",
               type_name(it));
     } else {
         s->as.foreach.elem = up.args[0];
-        if (!assignable(up.args[0], t, NULL)) {
+        if (infer) {
+            t = up.args[0];
+            var->as.var.inferred = true;
+        } else if (!assignable(up.args[0], t, NULL)) {
             error(S, var->span, "cannot convert element type '%s' to '%s'", type_name(up.args[0]),
                   type_name(t));
         }
     }
+    var->as.var.resolved = t;
     declare_local(S, var->as.var.name, var->as.var.name_span, t, var->as.var.is_final);
     S->loop_depth++;
+    S->break_depth++;
     check_stmt(S, s->as.foreach.body);
     S->loop_depth--;
+    S->break_depth--;
+}
+
+/* ---- switch -------------------------------------------------------------------- */
+
+/* The switch expression whose `yield`s are being checked. */
+typedef struct YieldCtx {
+    bool targeted; /* its context gives its type: want */
+    Type want;
+    Vec(Expr *) values;
+} YieldCtx;
+
+static bool is_enum_type(Type t) { return t.kind == TY_OBJECT && t.cls->is_enum; }
+
+/* An enum's constant named n, or NULL. */
+static FieldSym *enum_constant_named(const ClassSym *c, StrView n) {
+    for (size_t i = 0; i < c->constant_count; i++) {
+        if (sv_eq(c->constants[i]->name, n)) return c->constants[i];
+    }
+    return NULL;
+}
+
+/* A case label's value, to find duplicates: "i42", "c65", "s<text>", "e3". */
+static const char *label_key(Sema *S, const Expr *l) {
+    StrBuf b = {0};
+    const Expr *v = l->kind == EXPR_UNARY && l->as.unary.op == TOK_MINUS ? l->as.unary.operand : l;
+    switch (v->kind) {
+    case EXPR_INT: sb_printf(&b, "i%" PRId64, v == l ? v->value.i : -v->value.i); break;
+    case EXPR_CHAR: sb_printf(&b, "c%" PRIu32, v->value.c); break;
+    case EXPR_STRING: sb_append(&b, "s"); sb_append_sv(&b, v->as.literal); break;
+    case EXPR_NULL: sb_append(&b, "null"); break;
+    default:
+        if (l->ref == REF_FIELD && l->sym.field->enum_constant) sb_printf(&b, "e%u", l->sym.field->ordinal);
+        else if (l->ref == REF_FIELD) sb_printf(&b, "f%p", (void *)l->sym.field);
+        else return NULL;
+    }
+    const char *k = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+    return k;
+}
+
+/* Can this case label be compared with the selector? Constants only: a
+ * literal, or a static final field of a builtin type. */
+static void check_case_label(Sema *S, SwitchBody *sw, Expr *l) {
+    if (l->kind == EXPR_NULL) {
+        set_type(l, ty(TY_NULL));
+        sw->has_null = true;
+        return;
+    }
+    Type sel = sw->sel;
+    if (is_enum_type(sel)) {
+        /* case RED, or case Color.RED */
+        FieldSym *f = NULL;
+        if (l->kind == EXPR_NAME) {
+            f = enum_constant_named(sel.cls, l->as.name);
+        } else if (l->kind == EXPR_MEMBER) {
+            Type t = check_expr(S, l);
+            if (t.kind == TY_ERROR) return;
+            f = l->ref == REF_FIELD && l->sym.field->enum_constant ? l->sym.field : NULL;
+            if (f && f->owner != sel.cls) f = NULL;
+        }
+        if (!f) {
+            error(S, l->span, "a case of a switch on '%s' must be one of its constants", type_name(sel));
+            set_type(l, ty(TY_ERROR));
+            return;
+        }
+        l->ref = REF_FIELD;
+        l->sym.field = f;
+        set_type(l, sel);
+        return;
+    }
+    Type t = check_value(S, l);
+    if (t.kind == TY_ERROR || sel.kind == TY_ERROR) return;
+    const Expr *v = l->kind == EXPR_UNARY && l->as.unary.op == TOK_MINUS ? l->as.unary.operand : l;
+    bool constant = v->kind == EXPR_INT || v->kind == EXPR_CHAR || (v->kind == EXPR_STRING && v == l) ||
+                    (l->ref == REF_FIELD && is_static_field(l->sym.field) && (l->sym.field->modifiers & MOD_FINAL) &&
+                     is_builtin_kind(l->sym.field->type));
+    if (!constant) {
+        error(S, l->span, "a case must be a constant: a literal, or a static final field");
+    } else if (!type_eq(t, sel)) {
+        error(S, l->span, "a case of a switch on '%s' cannot be '%s'", type_name(sel), type_name(t));
+    }
+}
+
+/* Can a statement reach the end of a case of a switch expression? Then it
+ * would neither yield a value nor throw. */
+static bool completes(const Stmt *s) { return !always_returns(s); }
+
+static Type check_switch(Sema *S, SwitchBody *sw, Expr *as_expr) {
+    sw->id = ++S->next_switch_id;
+    bool targeted = as_expr && S->expect_expr == as_expr && S->expect.kind != TY_ERROR && S->expect.kind != TY_VOID;
+    Type want = S->expect;
+    Type sel = sw->sel = check_value(S, sw->selector);
+    if (sel.kind != TY_ERROR && sel.kind != TY_INT && sel.kind != TY_CHAR && sel.kind != TY_STRING &&
+        !is_enum_type(sel)) {
+        error(S, sw->selector->span, "a switch needs an Int, Char, String or enum value, found '%s'", type_name(sel));
+        sel = sw->sel = ty(TY_ERROR);
+    }
+    YieldCtx y = {0};
+    YieldCtx *saved_yield = S->yield;
+    unsigned saved_loop = S->loop_depth, saved_break = S->break_depth;
+    size_t saved_base = S->label_base;
+    if (as_expr) {
+        /* break and continue cannot leave a switch expression, nor can return. */
+        y.targeted = targeted;
+        y.want = want;
+        S->yield = &y;
+        S->loop_depth = S->break_depth = 0;
+        S->label_base = S->labels.len;
+    } else {
+        S->break_depth++;
+    }
+    S->expect_expr = NULL;
+    Vec(const char *) seen = {0};
+    bool has_default = false;
+    size_t enum_seen = 0;
+    for (size_t i = 0; i < sw->case_count; i++) {
+        SwitchCase *c = &sw->cases[i];
+        if (c->is_default) {
+            if (has_default) error(S, c->span, "the switch already has a 'default'");
+            has_default = true;
+        }
+        for (size_t k = 0; k < c->label_count; k++) {
+            Expr *l = c->labels[k];
+            check_case_label(S, sw, l);
+            if (l->type.kind == TY_ERROR) continue;
+            const char *key = label_key(S, l);
+            bool dup = false;
+            for (size_t j = 0; key && j < seen.len && !dup; j++) dup = strcmp(seen.items[j], key) == 0;
+            if (dup) {
+                error(S, l->span, "duplicate case label");
+            } else if (key) {
+                vec_push(&seen, key);
+                if (key[0] == 'e') enum_seen++;
+            }
+        }
+        size_t mark = S->locals.len;
+        check_stmt(S, c->body);
+        S->locals.len = mark;
+        if (as_expr && (sw->arrow ? c->body->kind == STMT_BLOCK : i + 1 == sw->case_count) && completes(c->body)) {
+            error(S, c->body->span, "this case of the switch expression must end with 'yield value;' or a throw");
+        }
+    }
+    vec_free(&seen);
+    S->yield = saved_yield;
+    S->loop_depth = saved_loop;
+    S->break_depth = saved_break;
+    S->label_base = saved_base;
+    if (!as_expr) return ty(TY_VOID);
+
+    bool exhaustive = has_default || (is_enum_type(sel) && enum_seen == sel.cls->constant_count);
+    if (!exhaustive && sel.kind != TY_ERROR) {
+        error(S, sw->span, "the switch expression does not cover every value; add a 'default'");
+    }
+    Type result = ty(TY_ERROR);
+    if (targeted) {
+        result = want;
+    } else {
+        bool first = true;
+        for (size_t i = 0; i < y.values.len; i++) {
+            Type t = y.values.items[i]->type;
+            if (t.kind == TY_LAMBDA) {
+                error(S, y.values.items[i]->span, "the type of this %s is not known here; assign it to a variable first",
+                      y.values.items[i]->kind == EXPR_METHOD_REF ? "method reference" : "lambda");
+                result = ty(TY_ERROR);
+                break;
+            }
+            result = first ? t : cond_type(result, t);
+            first = false;
+        }
+        if (first) result = ty(TY_ERROR); /* no yield: reported */
+    }
+    vec_free(&y.values);
+    sw->result = result;
+    return set_type(as_expr, result);
+}
+
+/* yield v; */
+static void check_yield(Sema *S, Stmt *s) {
+    YieldCtx *y = S->yield;
+    if (!y) {
+        check_expr(S, s->as.yielded);
+        error(S, s->span, "'yield' outside of a switch expression");
+        return;
+    }
+    Type t;
+    if (y->targeted) {
+        t = check_value_to(S, s->as.yielded, y->want);
+        check_assignable(S, t, y->want, s->as.yielded, "");
+    } else {
+        t = check_value(S, s->as.yielded);
+    }
+    vec_push(&y->values, s->as.yielded);
+}
+
+/* ---- labels, break and continue -------------------------------------------- */
+
+static bool is_loop(const Stmt *s) {
+    return s->kind == STMT_WHILE || s->kind == STMT_FOR || s->kind == STMT_FOREACH || s->kind == STMT_DO;
+}
+
+static void check_jump(Sema *S, Stmt *s) {
+    bool brk = s->kind == STMT_BREAK;
+    StrView label = s->as.jump.label;
+    if (!label.len) {
+        if (brk ? !S->break_depth : !S->loop_depth) {
+            error(S, s->span, "'%s' outside of a loop%s%s", brk ? "break" : "continue", brk ? " or switch" : "",
+                  S->yield ? " (it cannot leave a switch expression)"
+                  : S->lambda ? " (a lambda cannot leave a loop around it)" : "");
+        }
+        return;
+    }
+    for (size_t i = S->labels.len; i-- > S->label_base;) {
+        Stmt *l = S->labels.items[i];
+        if (!sv_eq(l->as.labeled.name, label)) continue;
+        if (!brk && !is_loop(l->as.labeled.body)) {
+            error(S, s->as.jump.label_span, "'continue " SV_FMT "': '" SV_FMT "' is not the label of a loop",
+                  SV_ARG(label), SV_ARG(label));
+            return;
+        }
+        s->as.jump.target = l->as.labeled.id;
+        if (brk) l->as.labeled.breaks = true;
+        else l->as.labeled.continues = true;
+        return;
+    }
+    for (size_t i = 0; i < S->label_base; i++) {
+        if (sv_eq(S->labels.items[i]->as.labeled.name, label)) {
+            error(S, s->as.jump.label_span, "'%s " SV_FMT "' cannot leave a %s", brk ? "break" : "continue", SV_ARG(label),
+                  S->yield ? "switch expression" : "lambda");
+            return;
+        }
+    }
+    error(S, s->as.jump.label_span, "undefined label '" SV_FMT "'", SV_ARG(label));
+}
+
+static void check_labeled(Sema *S, Stmt *s) {
+    for (size_t i = S->label_base; i < S->labels.len; i++) {
+        if (sv_eq(S->labels.items[i]->as.labeled.name, s->as.labeled.name)) {
+            error(S, s->span, "label '" SV_FMT "' is already in use", SV_ARG(s->as.labeled.name));
+        }
+    }
+    s->as.labeled.id = ++S->next_label_id;
+    vec_push(&S->labels, s);
+    check_stmt(S, s->as.labeled.body);
+    S->labels.len--;
 }
 
 /* throw x: an exception object, or a value of a builtin type. */
@@ -2605,9 +3368,48 @@ static Type check_catch_type(Sema *S, const TypeRef *r) {
     return ty(TY_ERROR);
 }
 
+/* try (R r = ...): r must be AutoCloseable; its close() runs at the end. */
+static void check_resources(Sema *S, Stmt *s) {
+    size_t n = s->as.try_.resource_count;
+    s->as.try_.closers = n ? zalloc(S, n * sizeof *s->as.try_.closers) : NULL;
+    for (size_t i = 0; i < n; i++) {
+        Stmt *r = s->as.try_.resources[i];
+        Type t;
+        if (r->kind == STMT_VAR) {
+            check_var(S, r);
+            S->locals.items[S->locals.len - 1].is_final = true; /* as in Java */
+            t = r->as.var.resolved;
+        } else {
+            Expr *e = r->as.expr;
+            t = check_value(S, e);
+            if (t.kind != TY_ERROR && e->ref != REF_LOCAL && e->ref != REF_FIELD) {
+                error(S, e->span, "a resource must be declared here (R r = ...) or be a variable");
+                continue;
+            }
+        }
+        if (t.kind == TY_ERROR) continue;
+        Type up;
+        if (t.kind != TY_OBJECT || !S->autocloseable_cls || !as_super(t, S->autocloseable_cls, &up)) {
+            error(S, r->span, "'%s' cannot be a resource: it does not implement AutoCloseable", type_name(t));
+            continue;
+        }
+        size_t count;
+        MethodSym **ms = class_methods(t.cls, &count);
+        for (size_t k = 0; k < count; k++) {
+            if (sv_eq_cstr(ms[k]->name, "close") && ms[k]->param_count == 0 && ms[k]->kind != MK_BRIDGE) {
+                s->as.try_.closers[i] = ms[k];
+                break;
+            }
+        }
+        if (s->as.try_.closers[i]) note_throws(S, s->as.try_.closers[i], r->span);
+    }
+}
+
 static void check_try(Sema *S, Stmt *s) {
     size_t mark = S->thrown.len, errors = S->diag->errors, locals = S->locals.len;
+    check_resources(S, s);
     check_stmt(S, s->as.try_.body);
+    S->locals.len = locals;
     bool body_ok = S->diag->errors == errors; /* else a throw may be missing */
     size_t n = S->thrown.len - mark;
     ThrowSite *sites = zalloc(S, (n + 1) * sizeof *sites);
@@ -2718,8 +3520,10 @@ static void check_stmt(Sema *S, Stmt *s) {
         check_cond_flow(S, s->as.while_.cond, &t, &f);
         bind_all(S, &t);
         S->loop_depth++;
+        S->break_depth++;
         check_stmt(S, s->as.while_.body);
         S->loop_depth--;
+        S->break_depth--;
         S->locals.len = mark;
         vec_free(&t);
         vec_free(&f);
@@ -2730,21 +3534,35 @@ static void check_stmt(Sema *S, Stmt *s) {
         if (s->as.for_.cond) check_cond(S, s->as.for_.cond, "condition");
         if (s->as.for_.update) check_expr(S, s->as.for_.update);
         S->loop_depth++;
+        S->break_depth++;
         check_stmt(S, s->as.for_.body);
         S->loop_depth--;
+        S->break_depth--;
         S->locals.len = mark;
         break;
     case STMT_FOREACH: check_foreach(S, s); S->locals.len = mark; break;
-    case STMT_BREAK:
-    case STMT_CONTINUE:
-        if (!S->loop_depth) {
-            error(S, s->span, "'%s' outside of a loop%s", s->kind == STMT_BREAK ? "break" : "continue",
-                  S->lambda ? " (a lambda cannot leave a loop around it)" : "");
-        }
+    case STMT_DO:
+        S->loop_depth++;
+        S->break_depth++;
+        check_stmt(S, s->as.do_.body);
+        S->loop_depth--;
+        S->break_depth--;
+        S->locals.len = mark;
+        check_cond(S, s->as.do_.cond, "condition");
         break;
+    case STMT_SWITCH: check_switch(S, s->as.switch_, NULL); break;
+    case STMT_LABELED: check_labeled(S, s); break;
+    case STMT_YIELD: check_yield(S, s); break;
+    case STMT_BREAK:
+    case STMT_CONTINUE: check_jump(S, s); break;
     case STMT_THROW: check_throw(S, s); break;
     case STMT_TRY: check_try(S, s); break;
     case STMT_RETURN: {
+        if (S->yield) {
+            error(S, s->span, "cannot return from inside a switch expression; 'yield' gives it a value");
+            if (s->as.ret) check_expr(S, s->as.ret);
+            break;
+        }
         if (!S->method) break;
         Type ret = S->method->kind == MK_CTOR ? ty(TY_VOID) : S->method->ret;
         LambdaInfo *li = S->method->kind == MK_LAMBDA ? S->method->lambda : NULL;
@@ -2777,10 +3595,14 @@ static void check_stmt(Sema *S, Stmt *s) {
 
 static bool is_true_literal(const Expr *e) { return e && e->kind == EXPR_BOOL && e->as.boolean; }
 
-/* Does s contain a break that leaves the loop around it? */
+/* Does s contain a break that leaves the loop (or switch) around it? A
+ * labeled break may leave it too. */
+static bool has_labeled_break(const Stmt *s);
+
 static bool has_break(const Stmt *s) {
     switch (s->kind) {
     case STMT_BREAK: return true;
+    case STMT_LABELED: return has_break(s->as.labeled.body);
     case STMT_BLOCK:
         for (size_t i = 0; i < s->as.block.count; i++) {
             if (has_break(s->as.block.items[i])) return true;
@@ -2793,7 +3615,47 @@ static bool has_break(const Stmt *s) {
             if (has_break(s->as.try_.catches[i].body)) return true;
         }
         return has_break(s->as.try_.body);
+    case STMT_WHILE: return has_labeled_break(s->as.while_.body);
+    case STMT_FOR: return has_labeled_break(s->as.for_.body);
+    case STMT_FOREACH: return has_labeled_break(s->as.foreach.body);
+    case STMT_DO: return has_labeled_break(s->as.do_.body);
+    case STMT_SWITCH:
+        for (size_t i = 0; i < s->as.switch_->case_count; i++) {
+            if (has_labeled_break(s->as.switch_->cases[i].body)) return true;
+        }
+        return false;
     default: return false; /* a break in an inner loop leaves only that one */
+    }
+}
+
+/* Any `break name;` in s: it may leave a statement around s. */
+static bool has_labeled_break(const Stmt *s) {
+    switch (s->kind) {
+    case STMT_BREAK: return s->as.jump.label.len != 0;
+    case STMT_BLOCK:
+        for (size_t i = 0; i < s->as.block.count; i++) {
+            if (has_labeled_break(s->as.block.items[i])) return true;
+        }
+        return false;
+    case STMT_IF:
+        return has_labeled_break(s->as.if_.then_branch) ||
+               (s->as.if_.else_branch && has_labeled_break(s->as.if_.else_branch));
+    case STMT_TRY:
+        for (size_t i = 0; i < s->as.try_.catch_count; i++) {
+            if (has_labeled_break(s->as.try_.catches[i].body)) return true;
+        }
+        return has_labeled_break(s->as.try_.body);
+    case STMT_LABELED: return has_labeled_break(s->as.labeled.body);
+    case STMT_WHILE: return has_labeled_break(s->as.while_.body);
+    case STMT_FOR: return has_labeled_break(s->as.for_.body);
+    case STMT_FOREACH: return has_labeled_break(s->as.foreach.body);
+    case STMT_DO: return has_labeled_break(s->as.do_.body);
+    case STMT_SWITCH:
+        for (size_t i = 0; i < s->as.switch_->case_count; i++) {
+            if (has_labeled_break(s->as.switch_->cases[i].body)) return true;
+        }
+        return false;
+    default: return false;
     }
 }
 
@@ -2803,8 +3665,23 @@ static bool always_returns(const Stmt *s) {
     switch (s->kind) {
     case STMT_RETURN:
     case STMT_THROW:
+    case STMT_YIELD:
     case STMT_BREAK:
     case STMT_CONTINUE: return true;
+    case STMT_LABELED: return always_returns(s->as.labeled.body) && !has_labeled_break(s->as.labeled.body);
+    case STMT_DO: return is_true_literal(s->as.do_.cond) && !has_break(s->as.do_.body);
+    case STMT_SWITCH: {
+        /* Every value reaches a case, and none gets past the switch. */
+        const SwitchBody *sw = s->as.switch_;
+        bool has_default = false;
+        for (size_t i = 0; i < sw->case_count; i++) {
+            if (sw->cases[i].is_default) has_default = true;
+            if (has_break(sw->cases[i].body)) return false;
+            if (sw->arrow && !always_returns(sw->cases[i].body)) return false;
+        }
+        if (!has_default || !sw->case_count) return false;
+        return sw->arrow || always_returns(sw->cases[sw->case_count - 1].body);
+    }
     case STMT_TRY:
         for (size_t i = 0; i < s->as.try_.catch_count; i++) {
             if (!always_returns(s->as.try_.catches[i].body)) return false;
@@ -3176,9 +4053,27 @@ static const LibDef util_defs[] = {
      false, duration_fields, false},
 };
 
+/* T[]: Array<T> in library signatures; code names it only as T[]
+ * (runtime/include/coil/lang/array.hpp). Its `length` is added by hand. */
+static const char *const array_members[] = {
+    "Array<T> clone()", "String toString()", "Int hashCode()", "Boolean equals(Object)", NULL,
+};
+static const char *const autocloseable_members[] = {"abstract void close()", NULL};
+static const char *const arrays_members[] = {
+    "static String toString(Array<T>)", "static String deepToString(Array<T>)", "static void sort(Array<T>)",
+    "static void sort(Array<T>, Comparator<T>)", "static void fill(Array<T>, T)", "static List<T> asList(Array<T>)",
+    "static Array<T> copyOf(Array<T>, Int)", "static Array<T> copyOfRange(Array<T>, Int, Int)",
+    "static Boolean equals(Array<T>, Array<T>)", "static Int hashCode(Array<T>)", NULL,
+};
+
 static const LibDef lang_defs[] = {
     {"Object", "Object", "coil.lang.Object", "::coil::Any", {0}, 0, NULL, false, object_members, false, NULL, false},
     {"Class", "Class", "coil.lang.Class", "::coil::lang::Class", {"T"}, 1, NULL, false, class_members, false, NULL, false},
+    {"Array", "T[]", "coil.lang.Array", "::coil::lang::Array", {"T"}, 1, NULL, false, array_members, false, NULL, false},
+    {"AutoCloseable", "AutoCloseable", "coil.lang.AutoCloseable", "::coil::lang::AutoCloseable", {0}, 0, NULL, true,
+     autocloseable_members, false, NULL, true},
+    {"Arrays", "Arrays", "coil.util.Arrays", "::coil::util::Arrays", {"T"}, 1, NULL, false, arrays_members, true, NULL,
+     false},
 };
 
 static const LibDef boot_defs[] = {
@@ -3386,7 +4281,7 @@ static Type sig_type(SigParser *sp) {
     }
     if (sv_eq_cstr(w, "void")) return ty(TY_VOID);
     if (builtin_type(w, &t)) return t;
-    ClassSym *c = NULL;
+    ClassSym *c = sv_eq_cstr(w, "Array") ? array_class : NULL;
     for (size_t i = 0; i < sp->S->libs.len && !c; i++) {
         ClassSym *l = sp->S->libs.items[i];
         if (l->display && sv_eq_cstr(w, l->display)) c = l;
@@ -3522,6 +4417,9 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         Type bt;
         if (kind == LIB_BUILTIN && builtin_type(c->name, &bt)) {
             S->builtin_cls[bt.kind] = c; /* not importable: reached through the type */
+        } else if (strcmp(d->qualified, "coil.lang.Array") == 0) {
+            c->package = "coil.lang";
+            array_class = c; /* not importable: reached through T[] */
         } else {
             vec_push(&S->libs, c);
         }
@@ -3533,6 +4431,7 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Class") == 0) S->class_cls = c;
         if (strcmp(d->display, "Object") == 0) S->object_cls = object_class = c;
         if (strcmp(d->display, "Comparable") == 0) S->comparable_cls = comparable_class = c;
+        if (strcmp(d->display, "AutoCloseable") == 0) S->autocloseable_cls = c;
         if (strcmp(d->display, "CoilApplication") == 0) S->coil_app_cls = c;
         if (strcmp(d->qualified, "coil.http.Request") == 0) S->request_cls = c;
         if (strcmp(d->display, "Optional") == 0) S->optional_cls = c;
@@ -3604,6 +4503,477 @@ static Span start_of_file(void) {
     return s;
 }
 
+/* ---- Enums and records: what they declare, written out as members ---------- */
+
+static TypeRef *type_named(Sema *S, StrView name, Span sp) {
+    TypeRef *t = ZNEW(S, TypeRef);
+    t->name.parts = arena_memdup(S->arena, &name, sizeof name);
+    t->name.count = 1;
+    t->name.span = sp;
+    t->span = sp;
+    return t;
+}
+
+static Expr *new_expr(Sema *S, ExprKind k, Span sp) {
+    Expr *e = ZNEW(S, Expr);
+    e->kind = k;
+    e->span = sp;
+    return e;
+}
+
+static Stmt *new_stmt(Sema *S, StmtKind k, Span sp) {
+    Stmt *s = ZNEW(S, Stmt);
+    s->kind = k;
+    s->span = sp;
+    return s;
+}
+
+/* this.name = name; */
+static Stmt *assign_component(Sema *S, StrView name, Span sp) {
+    Expr *self = new_expr(S, EXPR_THIS, sp);
+    Expr *target = new_expr(S, EXPR_MEMBER, sp);
+    target->as.member.object = self;
+    target->as.member.name = name;
+    target->as.member.name_span = sp;
+    Expr *value = new_expr(S, EXPR_NAME, sp);
+    value->as.name = name;
+    Expr *assign = new_expr(S, EXPR_ASSIGN, sp);
+    assign->as.assign.target = target;
+    assign->as.assign.value = value;
+    Stmt *st = new_stmt(S, STMT_EXPR, sp);
+    st->as.expr = assign;
+    return st;
+}
+
+static bool same_typeref(const TypeRef *a, const TypeRef *b) {
+    if (a->name.count != b->name.count || a->arg_count != b->arg_count || a->dims != b->dims) return false;
+    for (size_t i = 0; i < a->name.count; i++) {
+        if (!sv_eq(a->name.parts[i], b->name.parts[i])) return false;
+    }
+    for (size_t i = 0; i < a->arg_count; i++) {
+        if (!same_typeref(a->args[i], b->args[i])) return false;
+    }
+    return true;
+}
+
+/* An enum's constants become its first fields: public static final E RED =
+ * new E(args). A record's components become private final fields, with a
+ * canonical constructor (or the compact one, which then assigns them) and
+ * an accessor per component. */
+static void desugar_class(Sema *S, ClassDecl *d) {
+    Vec(Member) out = {0};
+    if (d->kind == CLASS_ENUM) {
+        for (size_t i = 0; i < d->constant_count; i++) {
+            const EnumConstant *k = &d->constants[i];
+            Member m = {0};
+            m.kind = MEMBER_FIELD;
+            m.modifiers = MOD_PUBLIC | MOD_STATIC | MOD_FINAL;
+            m.type = type_named(S, d->name, k->span);
+            m.name = k->name;
+            m.name_span = k->span;
+            m.span = k->span;
+            Expr *init = new_expr(S, EXPR_NEW, k->span);
+            init->as.new_obj.type = m.type;
+            init->as.new_obj.args = k->args;
+            m.init = init;
+            m.constant = k;
+            vec_push(&out, m);
+        }
+    }
+    if (d->kind == CLASS_RECORD) {
+        for (size_t i = 0; i < d->component_count; i++) {
+            const Param *p = &d->components[i];
+            Member m = {0};
+            m.kind = MEMBER_FIELD;
+            m.modifiers = MOD_PRIVATE | MOD_FINAL;
+            m.annotations = p->annotations; /* @JsonProperty and the like, as Java passes them on */
+            m.annotation_count = p->annotation_count;
+            m.type = p->type;
+            m.name = p->name;
+            m.name_span = p->span;
+            m.span = p->span;
+            m.synthetic = true;
+            vec_push(&out, m);
+        }
+    }
+    bool canonical = false;
+    for (size_t i = 0; i < d->member_count; i++) {
+        Member m = d->members[i];
+        if (d->kind == CLASS_RECORD && m.kind == MEMBER_CONSTRUCTOR) {
+            if (m.compact) {
+                /* Point { checks }: the parameters are the components; the
+                 * fields are assigned after the body. */
+                Param *ps = arena_alloc(S->arena, (d->component_count ? d->component_count : 1) * sizeof *ps);
+                for (size_t k = 0; k < d->component_count; k++) {
+                    ps[k] = d->components[k];
+                    ps[k].annotations = NULL;
+                    ps[k].annotation_count = 0;
+                }
+                m.params = ps;
+                m.param_count = d->component_count;
+                Stmt *body = m.body;
+                size_t n = body->as.block.count + d->component_count;
+                Stmt **items = arena_alloc(S->arena, (n ? n : 1) * sizeof *items);
+                memcpy(items, body->as.block.items, body->as.block.count * sizeof *items);
+                for (size_t k = 0; k < d->component_count; k++) {
+                    items[body->as.block.count + k] = assign_component(S, d->components[k].name, m.name_span);
+                }
+                Stmt *nb = new_stmt(S, STMT_BLOCK, body->span);
+                nb->as.block.items = items;
+                nb->as.block.count = n;
+                m.body = nb;
+                canonical = true;
+            } else if (m.param_count == d->component_count) {
+                bool same = true;
+                for (size_t k = 0; k < m.param_count && same; k++) same = same_typeref(m.params[k].type, d->components[k].type);
+                if (same) canonical = true;
+            }
+        }
+        vec_push(&out, m);
+    }
+    if (d->kind == CLASS_RECORD) {
+        if (!canonical) {
+            Member m = {0};
+            m.kind = MEMBER_CONSTRUCTOR;
+            m.modifiers = d->modifiers & (MOD_PUBLIC | MOD_PROTECTED | MOD_PRIVATE);
+            m.name = d->name;
+            m.name_span = d->name_span;
+            m.span = d->name_span;
+            Param *ps = arena_alloc(S->arena, (d->component_count ? d->component_count : 1) * sizeof *ps);
+            Stmt **items = arena_alloc(S->arena, (d->component_count ? d->component_count : 1) * sizeof *items);
+            for (size_t k = 0; k < d->component_count; k++) {
+                ps[k] = d->components[k];
+                ps[k].annotations = NULL;
+                ps[k].annotation_count = 0;
+                items[k] = assign_component(S, d->components[k].name, d->name_span);
+            }
+            m.params = ps;
+            m.param_count = d->component_count;
+            Stmt *body = new_stmt(S, STMT_BLOCK, d->name_span);
+            body->as.block.items = items;
+            body->as.block.count = d->component_count;
+            m.body = body;
+            m.synthetic = true;
+            vec_push(&out, m);
+        }
+        for (size_t k = 0; k < d->component_count; k++) {
+            const Param *p = &d->components[k];
+            bool declared = false;
+            for (size_t i = 0; i < d->member_count && !declared; i++) {
+                declared = d->members[i].kind == MEMBER_METHOD && sv_eq(d->members[i].name, p->name) &&
+                           d->members[i].param_count == 0;
+            }
+            if (declared) continue;
+            /* public T x() { return this.x; } */
+            Member m = {0};
+            m.kind = MEMBER_METHOD;
+            m.modifiers = MOD_PUBLIC;
+            m.type = p->type;
+            m.name = p->name;
+            m.name_span = p->span;
+            m.span = p->span;
+            Expr *self = new_expr(S, EXPR_THIS, p->span);
+            Expr *field = new_expr(S, EXPR_MEMBER, p->span);
+            field->as.member.object = self;
+            field->as.member.name = p->name;
+            field->as.member.name_span = p->span;
+            Stmt *ret = new_stmt(S, STMT_RETURN, p->span);
+            ret->as.ret = field;
+            Stmt *body = new_stmt(S, STMT_BLOCK, p->span);
+            body->as.block.items = arena_memdup(S->arena, &ret, sizeof ret);
+            body->as.block.count = 1;
+            m.body = body;
+            m.synthetic = true;
+            vec_push(&out, m);
+        }
+    }
+    if (out.len != d->member_count) {
+        d->members = arena_memdup(S->arena, out.items, out.len * sizeof *out.items);
+        d->member_count = out.len;
+    }
+    vec_free(&out);
+}
+
+static void declare_class(Sema *S, FileScope *f, ClassDecl *d, ClassSym *outer, StrView *entry_class);
+static void find_anon_classes(Sema *S, FileScope *f, ClassSym *c);
+
+/* new X(...) { ... } in class `outer`: the class pkg.Outer$1. */
+static void declare_anon(Sema *S, FileScope *f, Expr *e, ClassSym *outer) {
+    ClassDecl *d = e->as.new_obj.body;
+    d->name = sv_from_cstr("");
+    d->extends = arena_memdup(S->arena, &e->as.new_obj.type, sizeof e->as.new_obj.type);
+    d->extend_count = 1;
+    ClassSym *c = ZNEW(S, ClassSym);
+    unsigned n = ++outer->anon_count;
+    c->name = d->name;
+    c->package = f->package;
+    c->outer = c->anon_scope = outer;
+    c->is_anon = true;
+    c->anon_expr = e;
+    StrBuf b = {0};
+    sb_printf(&b, "%s$%u", outer->binary ? outer->binary : outer->qualified, n);
+    c->qualified = c->binary = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+    StrBuf fl = {0};
+    if (outer->flat) sb_append(&fl, outer->flat);
+    else sb_append_sv(&fl, outer->name);
+    sb_printf(&fl, "_coila_%u", n);
+    c->flat = arena_strdup(S->arena, fl.data);
+    sb_free(&fl);
+    c->decl = d;
+    c->file = f;
+    c->src = f->unit->src;
+    c->is_final = true;
+    if (outer->tparam_count) {
+        error(S, e->span, "anonymous classes inside generic class '%s' are not supported yet; use a lambda or a "
+              "nested class", outer->qualified);
+    }
+    vec_push(&S->classes, c);
+    find_anon_classes(S, f, c);
+}
+
+typedef struct {
+    Sema *S;
+    FileScope *f;
+    ClassSym *outer;
+} AnonWalk;
+
+static void walk_anon_stmt(AnonWalk *w, Stmt *s);
+
+static void walk_anon_expr(AnonWalk *w, Expr *e) {
+    if (!e) return;
+    switch (e->kind) {
+    case EXPR_MEMBER: walk_anon_expr(w, e->as.member.object); break;
+    case EXPR_CALL:
+        walk_anon_expr(w, e->as.call.callee);
+        for (size_t i = 0; i < e->as.call.args.count; i++) walk_anon_expr(w, e->as.call.args.items[i]);
+        break;
+    case EXPR_INDEX:
+        walk_anon_expr(w, e->as.index.object);
+        walk_anon_expr(w, e->as.index.index);
+        break;
+    case EXPR_NEW:
+        for (size_t i = 0; i < e->as.new_obj.args.count; i++) walk_anon_expr(w, e->as.new_obj.args.items[i]);
+        if (e->as.new_obj.body) declare_anon(w->S, w->f, e, w->outer);
+        break;
+    case EXPR_NEW_ARRAY:
+        for (size_t i = 0; i < e->as.new_array.sizes.count; i++) walk_anon_expr(w, e->as.new_array.sizes.items[i]);
+        walk_anon_expr(w, e->as.new_array.init);
+        break;
+    case EXPR_ARRAY_INIT:
+        for (size_t i = 0; i < e->as.array_init.count; i++) walk_anon_expr(w, e->as.array_init.items[i]);
+        break;
+    case EXPR_SWITCH:
+        walk_anon_expr(w, e->as.switch_->selector);
+        for (size_t i = 0; i < e->as.switch_->case_count; i++) {
+            for (size_t k = 0; k < e->as.switch_->cases[i].label_count; k++) {
+                walk_anon_expr(w, e->as.switch_->cases[i].labels[k]);
+            }
+            walk_anon_stmt(w, e->as.switch_->cases[i].body);
+        }
+        break;
+    case EXPR_UNARY: walk_anon_expr(w, e->as.unary.operand); break;
+    case EXPR_BINARY:
+        walk_anon_expr(w, e->as.binary.lhs);
+        walk_anon_expr(w, e->as.binary.rhs);
+        break;
+    case EXPR_ASSIGN:
+        walk_anon_expr(w, e->as.assign.target);
+        if (!e->as.assign.compound) walk_anon_expr(w, e->as.assign.value);
+        else walk_anon_expr(w, e->as.assign.value->kind == EXPR_BINARY ? e->as.assign.value->as.binary.rhs : NULL);
+        break;
+    case EXPR_INSTANCEOF: walk_anon_expr(w, e->as.instanceof_.object); break;
+    case EXPR_CAST: walk_anon_expr(w, e->as.cast.operand); break;
+    case EXPR_COND:
+        walk_anon_expr(w, e->as.cond.cond);
+        walk_anon_expr(w, e->as.cond.then);
+        walk_anon_expr(w, e->as.cond.else_);
+        break;
+    case EXPR_LAMBDA:
+        walk_anon_expr(w, e->as.lambda.expr);
+        if (e->as.lambda.block) walk_anon_stmt(w, e->as.lambda.block);
+        break;
+    default: break;
+    }
+}
+
+static void walk_anon_stmt(AnonWalk *w, Stmt *s) {
+    if (!s) return;
+    switch (s->kind) {
+    case STMT_BLOCK:
+        for (size_t i = 0; i < s->as.block.count; i++) walk_anon_stmt(w, s->as.block.items[i]);
+        break;
+    case STMT_VAR: walk_anon_expr(w, s->as.var.init); break;
+    case STMT_EXPR: walk_anon_expr(w, s->as.expr); break;
+    case STMT_IF:
+        walk_anon_expr(w, s->as.if_.cond);
+        walk_anon_stmt(w, s->as.if_.then_branch);
+        walk_anon_stmt(w, s->as.if_.else_branch);
+        break;
+    case STMT_WHILE:
+        walk_anon_expr(w, s->as.while_.cond);
+        walk_anon_stmt(w, s->as.while_.body);
+        break;
+    case STMT_DO:
+        walk_anon_stmt(w, s->as.do_.body);
+        walk_anon_expr(w, s->as.do_.cond);
+        break;
+    case STMT_FOR:
+        walk_anon_stmt(w, s->as.for_.init);
+        walk_anon_expr(w, s->as.for_.cond);
+        walk_anon_expr(w, s->as.for_.update);
+        walk_anon_stmt(w, s->as.for_.body);
+        break;
+    case STMT_FOREACH:
+        walk_anon_expr(w, s->as.foreach.iterable);
+        walk_anon_stmt(w, s->as.foreach.body);
+        break;
+    case STMT_SWITCH:
+        walk_anon_expr(w, s->as.switch_->selector);
+        for (size_t i = 0; i < s->as.switch_->case_count; i++) walk_anon_stmt(w, s->as.switch_->cases[i].body);
+        break;
+    case STMT_LABELED: walk_anon_stmt(w, s->as.labeled.body); break;
+    case STMT_YIELD: walk_anon_expr(w, s->as.yielded); break;
+    case STMT_RETURN: walk_anon_expr(w, s->as.ret); break;
+    case STMT_THROW: walk_anon_expr(w, s->as.thrown); break;
+    case STMT_TRY:
+        for (size_t i = 0; i < s->as.try_.resource_count; i++) walk_anon_stmt(w, s->as.try_.resources[i]);
+        walk_anon_stmt(w, s->as.try_.body);
+        for (size_t i = 0; i < s->as.try_.catch_count; i++) walk_anon_stmt(w, s->as.try_.catches[i].body);
+        break;
+    default: break;
+    }
+}
+
+/* The anonymous classes in c's field initializers and bodies. */
+static void find_anon_classes(Sema *S, FileScope *f, ClassSym *c) {
+    AnonWalk w = {S, f, c};
+    const ClassDecl *d = c->decl;
+    for (size_t i = 0; i < d->member_count; i++) {
+        const Member *m = &d->members[i];
+        if (m->kind == MEMBER_FIELD) walk_anon_expr(&w, m->init);
+        if (m->kind == MEMBER_METHOD || m->kind == MEMBER_CONSTRUCTOR) walk_anon_stmt(&w, m->body);
+    }
+}
+
+/* A class and the classes declared inside it. */
+static void declare_class(Sema *S, FileScope *f, ClassDecl *d, ClassSym *outer, StrView *entry_class) {
+    const CompilationUnit *u = f->unit;
+    desugar_class(S, d);
+    ClassSym *c = ZNEW(S, ClassSym);
+    c->name = d->name;
+    c->package = f->package;
+    c->outer = outer;
+    StrBuf q = {0};
+    if (outer) {
+        sb_printf(&q, "%s." SV_FMT, outer->qualified, SV_ARG(d->name));
+    } else {
+        sb_printf(&q, "%s%s" SV_FMT, f->package, f->package[0] ? "." : "", SV_ARG(d->name));
+    }
+    c->qualified = arena_strdup(S->arena, q.data);
+    sb_free(&q);
+    if (outer) {
+        StrBuf b = {0};
+        sb_printf(&b, "%s$" SV_FMT, outer->binary ? outer->binary : outer->qualified, SV_ARG(d->name));
+        c->binary = arena_strdup(S->arena, b.data);
+        sb_free(&b);
+        StrBuf fl = {0};
+        if (outer->flat) sb_append(&fl, outer->flat);
+        else sb_append_sv(&fl, outer->name);
+        sb_printf(&fl, "_coiln_" SV_FMT, SV_ARG(d->name));
+        c->flat = arena_strdup(S->arena, fl.data);
+        sb_free(&fl);
+    }
+    c->decl = d;
+    c->file = f;
+    c->src = u->src;
+    c->prelude = f->prelude;
+    if (c->prelude) c->display = arena_strndup(S->arena, d->name.ptr, d->name.len);
+    c->is_public = (d->modifiers & MOD_PUBLIC) != 0;
+    c->is_interface = d->kind == CLASS_INTERFACE;
+    c->is_enum = d->kind == CLASS_ENUM;
+    c->is_record = d->kind == CLASS_RECORD;
+    c->is_anon = d->anonymous;
+    c->is_abstract = c->is_interface || (d->modifiers & MOD_ABSTRACT);
+    c->is_final = (d->modifiers & MOD_FINAL) != 0 || c->is_enum || c->is_record;
+    const char *kind = c->is_interface ? "an interface" : c->is_enum ? "an enum" : c->is_record ? "a record" : "a class";
+    if (c->is_interface && (d->modifiers & MOD_FINAL)) error(S, d->name_span, "an interface cannot be 'final'");
+    if ((c->is_enum || c->is_record) && (d->modifiers & MOD_ABSTRACT)) {
+        error(S, d->name_span, "%s cannot be 'abstract'", kind);
+    }
+    if (!c->is_interface && (d->modifiers & MOD_ABSTRACT) && (d->modifiers & MOD_FINAL)) {
+        error(S, d->name_span, "a class cannot be both 'abstract' and 'final'");
+    }
+    if (d->modifiers & MOD_DEFAULT) error(S, d->name_span, "%s cannot be 'default'", kind);
+    if (d->modifiers & MOD_SYNCHRONIZED) error(S, d->name_span, "%s cannot be 'synchronized'", kind);
+    if (c->is_enum && d->tparam_count) error(S, d->name_span, "an enum cannot have type parameters");
+    if (d->tparam_count && !c->is_enum) {
+        if (d->tparam_count > 8) error(S, d->name_span, "a class can have at most 8 type parameters");
+        c->tparam_count = d->tparam_count > 8 ? 8 : (unsigned)d->tparam_count;
+        const char **names = arena_alloc(S->arena, c->tparam_count * sizeof *names);
+        for (unsigned k = 0; k < c->tparam_count; k++) {
+            names[k] = arena_strndup(S->arena, d->tparams[k].name.ptr, d->tparams[k].name.len);
+            for (unsigned j = 0; j < k; j++) {
+                if (strcmp(names[j], names[k]) == 0) {
+                    error(S, d->tparams[k].span, "duplicate type parameter '%s'", names[k]);
+                }
+            }
+        }
+        c->tparams = names;
+    }
+
+    Type bt;
+    if (builtin_type(d->name, &bt)) {
+        error(S, d->name_span, "class name '" SV_FMT "' clashes with the builtin type", SV_ARG(d->name));
+    }
+    if (!outer) {
+        if (d->modifiers & MOD_STATIC) error(S, d->name_span, "%s cannot be 'static'", kind);
+        if (d->modifiers & (MOD_PRIVATE | MOD_PROTECTED)) {
+            error(S, d->name_span, "a top-level %s cannot be private or protected",
+                  c->is_interface ? "interface" : c->is_enum ? "enum" : c->is_record ? "record" : "class");
+        }
+        if (c->is_public && !f->prelude && !sv_eq(d->name, f->stem)) {
+            error(S, d->name_span, "public %s '" SV_FMT "' must be declared in a file named '" SV_FMT ".cl'",
+                  c->is_interface ? "interface" : c->is_enum ? "enum" : c->is_record ? "record" : "class",
+                  SV_ARG(d->name), SV_ARG(d->name));
+        }
+    } else if (d->kind == CLASS_PLAIN && !(d->modifiers & MOD_STATIC) && !outer->is_interface) {
+        /* Objects are values, so an inner object could not keep hold of the
+         * object that created it. */
+        error(S, d->name_span, "inner classes are not supported; make it 'static class " SV_FMT "' (it then has no "
+              "outer object: pass one to its constructor if it needs it)", SV_ARG(d->name));
+    } else if (outer->tparam_count && !(d->modifiers & MOD_STATIC) && d->kind == CLASS_PLAIN) {
+        /* reported above */
+    }
+    if (outer) {
+        for (ClassSym *o = outer; o; o = o->outer) {
+            if (sv_eq(o->name, d->name)) {
+                error(S, d->name_span, "'" SV_FMT "' is already the name of a class it is declared in", SV_ARG(d->name));
+                break;
+            }
+        }
+    }
+    ClassSym *dup = find_class(S, c->qualified);
+    if (dup && dup->decl) {
+        error(S, d->name_span, "duplicate class '%s' (also declared in src/%s)", c->qualified, dup->file->rel_path);
+        return;
+    }
+    vec_push(&S->classes, c);
+
+    if (!outer && entry_class->ptr && sv_eq(*entry_class, d->name)) {
+        if (S->entry) {
+            error(S, u->header_span, "multiple entry classes ('%s' is already the entry)", S->entry->qualified);
+        } else {
+            S->entry = c;
+        }
+        entry_class->ptr = NULL;
+    }
+    for (size_t i = 0; i < d->member_count; i++) {
+        if (d->members[i].kind == MEMBER_CLASS) declare_class(S, f, d->members[i].nested, c, entry_class);
+    }
+    find_anon_classes(S, f, c);
+}
+
 /* Pass 1: packages, headers and class symbols for one file. */
 static void declare_file(Sema *S, FileScope *f) {
     S->file = f;
@@ -3657,78 +5027,7 @@ static void declare_file(Sema *S, FileScope *f) {
         }
     }
 
-    for (size_t i = 0; i < u->class_count; i++) {
-        const ClassDecl *d = &u->classes[i];
-        ClassSym *c = ZNEW(S, ClassSym);
-        c->name = d->name;
-        c->package = f->package;
-        StrBuf q = {0};
-        sb_printf(&q, "%s%s" SV_FMT, f->package, f->package[0] ? "." : "", SV_ARG(d->name));
-        c->qualified = arena_strdup(S->arena, q.data);
-        sb_free(&q);
-        c->decl = d;
-        c->file = f;
-        c->src = u->src;
-        c->prelude = f->prelude;
-        if (c->prelude) c->display = arena_strndup(S->arena, d->name.ptr, d->name.len);
-        c->is_public = (d->modifiers & MOD_PUBLIC) != 0;
-        c->is_interface = d->kind == CLASS_INTERFACE;
-        c->is_abstract = c->is_interface || (d->modifiers & MOD_ABSTRACT);
-        c->is_final = (d->modifiers & MOD_FINAL) != 0;
-        const char *kind = c->is_interface ? "an interface" : "a class";
-        if (c->is_interface && (d->modifiers & MOD_FINAL)) error(S, d->name_span, "an interface cannot be 'final'");
-        if (!c->is_interface && (d->modifiers & MOD_ABSTRACT) && (d->modifiers & MOD_FINAL)) {
-            error(S, d->name_span, "a class cannot be both 'abstract' and 'final'");
-        }
-        if (d->modifiers & MOD_DEFAULT) error(S, d->name_span, "%s cannot be 'default'", kind);
-        if (d->modifiers & MOD_SYNCHRONIZED) error(S, d->name_span, "%s cannot be 'synchronized'", kind);
-        if (d->tparam_count) {
-            if (d->tparam_count > 8) error(S, d->name_span, "a class can have at most 8 type parameters");
-            c->tparam_count = d->tparam_count > 8 ? 8 : (unsigned)d->tparam_count;
-            const char **names = arena_alloc(S->arena, c->tparam_count * sizeof *names);
-            for (unsigned k = 0; k < c->tparam_count; k++) {
-                names[k] = arena_strndup(S->arena, d->tparams[k].name.ptr, d->tparams[k].name.len);
-                for (unsigned j = 0; j < k; j++) {
-                    if (strcmp(names[j], names[k]) == 0) {
-                        error(S, d->tparams[k].span, "duplicate type parameter '%s'", names[k]);
-                    }
-                }
-            }
-            c->tparams = names;
-        }
-
-        Type bt;
-        if (builtin_type(d->name, &bt)) {
-            error(S, d->name_span, "class name '" SV_FMT "' clashes with the builtin type",
-                  SV_ARG(d->name));
-        }
-        if (d->modifiers & MOD_STATIC) error(S, d->name_span, "%s cannot be 'static'", kind);
-        if (d->modifiers & (MOD_PRIVATE | MOD_PROTECTED)) {
-            error(S, d->name_span, "a top-level %s cannot be private or protected",
-                  c->is_interface ? "interface" : "class");
-        }
-        if (c->is_public && !f->prelude && !sv_eq(d->name, f->stem)) {
-            error(S, d->name_span, "public class '" SV_FMT "' must be declared in a file named '" SV_FMT ".cl'",
-                  SV_ARG(d->name), SV_ARG(d->name));
-        }
-        ClassSym *dup = find_class(S, c->qualified);
-        if (dup && dup->decl) {
-            error(S, d->name_span, "duplicate class '%s' (also declared in src/%s)", c->qualified,
-                  dup->file->rel_path);
-            continue;
-        }
-        vec_push(&S->classes, c);
-
-        if (entry_class.ptr && sv_eq(entry_class, d->name)) {
-            if (S->entry) {
-                error(S, u->header_span, "multiple entry classes ('%s' is already the entry)",
-                      S->entry->qualified);
-            } else {
-                S->entry = c;
-            }
-            entry_class.ptr = NULL;
-        }
-    }
+    for (size_t i = 0; i < u->class_count; i++) declare_class(S, f, &u->classes[i], NULL, &entry_class);
     if (entry_class.ptr) {
         error(S, u->header.span, "entry class '" SV_FMT "' is not declared in this file",
               SV_ARG(entry_class));
@@ -3823,6 +5122,24 @@ static void resolve_headers(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
     S->tp_method = NULL;
+    if (c->is_anon && c->decl->extend_count == 1) {
+        /* new X() { ... }: X is its superclass, or the interface it implements. */
+        ClassDecl *ad = (ClassDecl *)c->decl;
+        if (ad->extends[0]->diamond) {
+            error(S, ad->extends[0]->span, "'<>' cannot be used with an anonymous class; write the type arguments");
+            ad->extend_count = 0;
+        } else {
+            size_t errors = S->diag->errors;
+            Type t = resolve_type(S, ad->extends[0]);
+            if (t.kind == TY_OBJECT && t.cls->is_interface) {
+                ad->implements = ad->extends;
+                ad->implement_count = 1;
+                ad->extend_count = 0;
+            } else if (S->diag->errors != errors) {
+                ad->extend_count = 0; /* reported */
+            }
+        }
+    }
     const ClassDecl *d = c->decl;
     Vec(Type) sup = {0};
     size_t nsuper = 0;
@@ -4030,6 +5347,10 @@ static bool member_name_taken(Sema *S, ClassSym *c, const Member *m, size_t fiel
     }
     for (size_t i = 0; i < field_count; i++) {
         if (sv_eq(fields[i]->name, m->name)) {
+            if (c->is_record && fields[i]->decl->synthetic && m->kind == MEMBER_METHOD && m->param_count == 0) {
+                fields[i]->renamed = true; /* a component and its accessor: x and x() */
+                continue;
+            }
             error(S, m->name_span, "duplicate member '" SV_FMT "' in class '%s'", SV_ARG(m->name),
                   c->qualified);
             return true;
@@ -4335,6 +5656,52 @@ static void add_object_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
     c->hash_code = hash_code;
 }
 
+/* values(), valueOf(String), name(), ordinal() and compareTo(E) of an enum,
+ * and its constants in order. */
+static void add_enum_methods(Sema *S, ClassSym *c, FieldVec *fields, MethodVec *methods) {
+    Vec(FieldSym *) constants = {0};
+    for (size_t i = 0; i < fields->len; i++) {
+        if (fields->items[i]->enum_constant) vec_push(&constants, fields->items[i]);
+    }
+    c->constants = arena_memdup(S->arena, constants.items, constants.len * sizeof *constants.items);
+    c->constant_count = constants.len;
+    vec_free(&constants);
+    Type self = ty_cls(TY_OBJECT, c);
+    static const struct {
+        const char *name;
+        MethodKind kind;
+        bool is_static;
+        size_t params;
+    } implicit[] = {
+        {"values", MK_ENUM_VALUES, true, 0}, {"valueOf", MK_ENUM_VALUE_OF, true, 1},
+        {"name", MK_ENUM_NAME, false, 0},    {"ordinal", MK_ENUM_ORDINAL, false, 0},
+        {"compareTo", MK_ENUM_COMPARE, false, 1},
+    };
+    for (size_t i = 0; i < sizeof implicit / sizeof implicit[0]; i++) {
+        MethodSym *declared = NULL;
+        for (size_t k = 0; k < methods->len && !declared; k++) {
+            if (sv_eq_cstr(methods->items[k]->name, implicit[i].name) &&
+                methods->items[k]->param_count == implicit[i].params) {
+                declared = methods->items[k];
+            }
+        }
+        if (declared) {
+            error(S, declared->decl->name_span, "an enum already has the method '%s'; it cannot declare it",
+                  signature(S, declared));
+            continue;
+        }
+        Type ret = implicit[i].kind == MK_ENUM_VALUES  ? array_of(self)
+                   : implicit[i].kind == MK_ENUM_NAME  ? ty(TY_STRING)
+                   : implicit[i].kind == MK_ENUM_VALUE_OF ? self
+                                                       : ty(TY_INT);
+        MethodSym *m = new_method(S, c, implicit[i].name, implicit[i].kind, ret,
+                                  MOD_PUBLIC | MOD_FINAL | (implicit[i].is_static ? MOD_STATIC : 0), implicit[i].params);
+        if (implicit[i].kind == MK_ENUM_VALUE_OF) m->params[0] = ty(TY_STRING);
+        if (implicit[i].kind == MK_ENUM_COMPARE) m->params[0] = self;
+        vec_push(methods, m);
+    }
+}
+
 /* Classes whose objects the container creates, and repositories, which the
  * compiler implements. */
 static bool is_bean_class(const ClassSym *c) { return c->is_application || c->is_component || c->is_repository; }
@@ -4358,7 +5725,9 @@ static bool value_type_ok(Sema *S, Type t) {
     switch (t.kind) {
     case TY_STRING: case TY_INT: case TY_DOUBLE: case TY_FLOAT: case TY_BOOL: case TY_CHAR: case TY_ERROR: return true;
     case TY_OBJECT:
-        return (t.cls == S->list_cls || t.cls == S->set_cls) && t.nargs == 1 && t.args[0].kind != TY_OBJECT;
+        if (t.cls->is_enum) return true; /* by a constant's name */
+        return (t.cls == S->list_cls || t.cls == S->set_cls) && t.nargs == 1 &&
+               (t.args[0].kind != TY_OBJECT || t.args[0].cls->is_enum);
     default: return false;
     }
 }
@@ -4370,7 +5739,9 @@ static bool json_body_type_ok(Sema *S, Type t, int depth) {
     switch (t.kind) {
     case TY_STRING: case TY_INT: case TY_DOUBLE: case TY_FLOAT: case TY_BOOL: case TY_CHAR: case TY_ERROR: return true;
     case TY_OBJECT:
-        if (t.cls == S->list_cls || t.cls == S->set_cls) return t.nargs == 1 && json_body_type_ok(S, t.args[0], depth + 1);
+        if (t.cls == S->list_cls || t.cls == S->set_cls || t.cls == array_class) {
+            return t.nargs == 1 && json_body_type_ok(S, t.args[0], depth + 1);
+        }
         if (t.cls == S->map_cls) {
             return t.nargs == 2 && t.args[0].kind != TY_OBJECT && json_body_type_ok(S, t.args[0], depth + 1) &&
                    json_body_type_ok(S, t.args[1], depth + 1);
@@ -4537,8 +5908,8 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
             }
         } else if (!value_type_ok(S, t)) {
             error(S, p->type->span,
-                  "@" SV_FMT " cannot convert to '%s'; use String, Int, Double, Float, Boolean, Char, or a List or "
-                  "Set of those",
+                  "@" SV_FMT " cannot convert to '%s'; use String, Int, Double, Float, Boolean, Char, an enum, or a "
+                  "List or Set of those",
                   SV_ARG(ps), type_name(t));
         }
     }
@@ -4642,8 +6013,10 @@ static void declare_members(Sema *S, ClassSym *c) {
     FieldVec fields = {0};
     MethodVec methods = {0}, ctors = {0};
     Vec(AccessorSpec) field_get = {0}, field_set = {0};
+    size_t constants_seen = 0;
     for (size_t i = 0; i < d->member_count; i++) {
         const Member *m = &d->members[i];
+        if (m->kind == MEMBER_CLASS) continue; /* a class of its own */
         AccessorSpec get = {0}, set = {0};
         const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL,
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
@@ -4754,6 +6127,10 @@ static void declare_members(Sema *S, ClassSym *c) {
                 error(S, m->name_span, "modifier '%s' is not allowed on a constructor",
                       m->modifiers & MOD_STATIC ? "static" : "final");
             }
+            if (c->is_enum && (m->modifiers & (MOD_PUBLIC | MOD_PROTECTED))) {
+                error(S, m->name_span, "an enum's constructor is private: only its constants create objects");
+            }
+            if (m->compact && !c->is_record) error(S, m->name_span, "only a record has a compact constructor");
             MethodSym *ms = declare_method(S, c, m);
             bool dup = false;
             for (size_t k = 0; k < ctors.len && !dup; k++) dup = same_params(ctors.items[k], ms);
@@ -4782,6 +6159,20 @@ static void declare_members(Sema *S, ClassSym *c) {
             if ((f->modifiers & MOD_STATIC) && c->tparam_count) {
                 error(S, m->name_span, "static field '" SV_FMT "' in generic class '%s' is not supported yet",
                       SV_ARG(m->name), c->qualified);
+            }
+            if (c->is_record && !m->synthetic && !(m->modifiers & MOD_STATIC)) {
+                error(S, m->name_span, "a record cannot declare instance fields; add '" SV_FMT "' to its components",
+                      SV_ARG(m->name));
+            }
+            if (c->is_enum && !(m->modifiers & MOD_STATIC)) {
+                /* A copy of a constant is the constant (equals and switch go by
+                 * which constant it is), so its fields cannot change. */
+                f->modifiers |= MOD_FINAL;
+            }
+            if (m->constant) {
+                f->enum_constant = true;
+                f->constant = m->constant;
+                f->ordinal = (unsigned)constants_seen++;
             }
             f->decl = m;
             f->owner = c;
@@ -4863,7 +6254,12 @@ static void declare_members(Sema *S, ClassSym *c) {
         }
     }
 
-    if (ctors.len == 0 && !c->is_interface) {
+    if (c->is_anon && ctors.len) {
+        error(S, ctors.items[0]->decl->name_span, "an anonymous class cannot have constructors; its arguments go "
+              "to its superclass's constructor");
+        ctors.len = 0;
+    }
+    if (ctors.len == 0 && !c->is_interface && !c->is_anon) {
         /* Implicit no-argument constructor, with the class's access. */
         MethodSym *m = new_method(S, c, "", MK_DEFAULT_CTOR, c->tparam_count ? self_type(c) : ty(TY_VOID),
                                   c->is_public ? MOD_PUBLIC : 0, 0);
@@ -4886,6 +6282,7 @@ static void declare_members(Sema *S, ClassSym *c) {
     }
 
     generate_accessors(S, c, &fields, &methods, &class_get, &class_set, field_get.items, field_set.items);
+    if (c->is_enum) add_enum_methods(S, c, &fields, &methods);
     add_object_methods(S, c, &fields, &methods);
 
     /* Number overloads so codegen can give each a distinct C++ name (classes
@@ -5207,8 +6604,13 @@ static void link_class(Sema *S, ClassSym *c) {
         for (size_t v = 0; v < vis.len; v++) {
             MethodSym *m = vis.items[v];
             if (!m->is_abstract || m->owner == c) continue; /* its own: reported where declared */
-            error(S, c->decl->name_span, "class '%s' must be declared abstract or implement '%s' of '%s'",
-                  c->qualified, signature(S, m), class_label(m->owner));
+            if (c->is_anon) {
+                error(S, c->anon_expr->as.new_obj.type->span, "anonymous class '%s' must implement '%s' of '%s'",
+                      c->qualified, signature(S, m), class_label(m->owner));
+            } else {
+                error(S, c->decl->name_span, "class '%s' must be declared abstract or implement '%s' of '%s'",
+                      c->qualified, signature(S, m), class_label(m->owner));
+            }
             break;
         }
     }
@@ -5312,7 +6714,9 @@ static ExprKind ctor_call_kind(const Stmt *s) {
 
 static void check_method_body(Sema *S, MethodSym *m) {
     S->method = m;
-    S->loop_depth = 0;
+    S->loop_depth = S->break_depth = 0;
+    S->labels.len = S->label_base = 0;
+    S->yield = NULL;
     S->thrown.len = 0;
     S->tp_method = m; /* its type parameters are in scope in the body */
     S->is_static = is_static_method(m);
@@ -5349,6 +6753,7 @@ static void check_method_body(Sema *S, MethodSym *m) {
 
 /* Pass 4: field initializers, constructor and method bodies of one class. */
 static void check_bodies(Sema *S, ClassSym *c) {
+    if (c->is_anon) return; /* checked where it is created, with the locals it can see */
     S->file = c->file;
     S->cls = c;
     for (size_t i = 0; i < c->field_count; i++) {
@@ -5358,8 +6763,12 @@ static void check_bodies(Sema *S, ClassSym *c) {
         S->field = f;
         S->is_static = is_static_field(f);
         S->locals.len = 0;
-        Type t = check_value_to(S, f->decl->init, f->type);
-        check_assignable(S, t, f->type, f->decl->init, "");
+        if (f->decl->init->kind == EXPR_ARRAY_INIT) {
+            check_array_init(S, f->decl->init, f->type);
+        } else {
+            Type t = check_value_to(S, f->decl->init, f->type);
+            check_assignable(S, t, f->type, f->decl->init, "");
+        }
         check_thrown(S, 0, NULL, 0, "a field initializer cannot throw it; assign the field in a constructor or method");
         S->field = NULL;
     }
@@ -6979,6 +8388,16 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, function_defs, sizeof function_defs / sizeof function_defs[0], LIB_UTIL);
     make_lib_classes(&S, util_defs, sizeof util_defs / sizeof util_defs[0], LIB_UTIL);
     make_lib_classes(&S, lang_defs, sizeof lang_defs / sizeof lang_defs[0], LIB_UTIL);
+    {
+        /* T[]'s length: a final field, as in Java. */
+        FieldSym *len = ZNEW(&S, FieldSym);
+        len->name = sv_from_cstr("length");
+        len->type = ty(TY_INT);
+        len->modifiers = MOD_PUBLIC | MOD_FINAL;
+        len->owner = array_class;
+        array_class->fields = arena_memdup(S.arena, &len, sizeof len);
+        array_class->field_count = 1;
+    }
     make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
     make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
@@ -7005,6 +8424,13 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     declare_file(&S, pf);
     S.throwable_cls = find_class(&S, "coil.lang.Throwable");
     S.exception_cls = find_class(&S, "coil.lang.Exception");
+    if (S.autocloseable_cls && S.exception_cls) {
+        /* AutoCloseable: void close() throws Exception */
+        MethodSym *close = S.autocloseable_cls->methods[0];
+        close->throws = ZNEW(&S, Type);
+        close->throws[0] = ty_cls(TY_OBJECT, S.exception_cls);
+        close->throws_count = 1;
+    }
     S.runtime_exc_cls = find_class(&S, "coil.lang.RuntimeException");
     S.error_cls = find_class(&S, "coil.lang.Error");
 
@@ -7043,6 +8469,18 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) link_class(&S, S.classes.items[i]);
     ClassVec def_order = {0};
     for (size_t i = 0; i < S.classes.len; i++) order_containment(&S, S.classes.items[i], &def_order);
+    {
+        /* Anonymous classes last: they hold copies of locals of any type. */
+        ClassVec anon = {0};
+        size_t n = 0;
+        for (size_t i = 0; i < def_order.len; i++) {
+            if (def_order.items[i]->is_anon) vec_push(&anon, def_order.items[i]);
+            else def_order.items[n++] = def_order.items[i];
+        }
+        def_order.len = n;
+        for (size_t i = 0; i < anon.len; i++) vec_push(&def_order, anon.items[i]);
+        vec_free(&anon);
+    }
     check_entry(&S);
     for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);

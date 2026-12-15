@@ -18,14 +18,14 @@ Set the database in `application.toml`:
 ```toml
 [database]
 url = "jdbc:postgresql://localhost:5432/shop"
-username = "shop"
-password = "${env.SHOP_DB_PASSWORD}"
+name = "shop"
+pass = "${env.SHOP_DB_PASSWORD}"
 ```
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `database.url` | none | The database, see below |
-| `database.username`, `database.password` | those in the URL | The login. Not used by SQLite |
+| `database.name`, `database.pass` | those in the URL | The user name and password to log in with. Not used by SQLite |
 | `database.ddl-auto` | `update` | What to do about tables: see [How tables are created](#how-tables-are-created) |
 | `database.pool.*` | | See [The connection pool](#the-connection-pool) |
 
@@ -216,17 +216,26 @@ throws `DataIntegrityViolationException`.
 
 ### Loading
 
-**Relations are loaded together with the entity.** Nothing is loaded later, when it is first used,
-so there is no `LazyInitializationException`, and `fetch` has no effect. Coil loads a relation
-for all rows with one query, not one per row.
+**Relations are loaded together with the entity, one level deep.** Nothing is loaded later, when
+it is first used, so there is no `LazyInitializationException`, and `fetch` has no effect. Coil
+loads a relation for all rows with one query, not one per row.
 
-**A collection that leads back is `null`.** A customer's orders each have their customer, but that
-customer's `orders` are `null`, which means "not loaded". The same goes for `order.getCustomer()`
-when you load an order. Load the customer by its id if you need them. This also keeps JSON finite:
+**The entities in a relation don't have their own relations.** Load a customer, and you get their
+orders, but not the orders' tags or lines:
+
+- A collection of theirs is `null`, which means "not loaded".
+- An entity they refer to is a **reference**: it has its id, and every other field is `null`.
+  So each order's `getCustomer()` has the customer's id, but not their name.
+
+Find what you need by its id, or with a query such as `orders.findByCustomer(customer)`. Circular
+relations therefore can't cause trouble, and JSON stays finite:
 
 ```json
-{"id":1,"name":"Ann","orders":[{"id":1,"title":"tea","customer":{"id":1,"name":"Ann","orders":null},"tags":[]}]}
+{"id":1,"name":"Ann","orders":[{"id":1,"title":"tea","customer":{"id":1,"name":null,"orders":null},"tags":null}]}
 ```
+
+`save` stores only a reference's id, even with `cascade`, so its empty fields never overwrite the
+row. Saving a reference by itself throws `InvalidDataAccessApiUsageException`.
 
 Entities with many rows on the other side are slow to load this way. Leave out the collection then,
 and use a query such as `orders.findByCustomer(customer, page)`.

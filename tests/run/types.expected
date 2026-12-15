@@ -1,0 +1,30 @@
+ INFO t.Main : GREEN GREEN 1 #00ff00
+ INFO t.Main : BLUE RED
+ INFO t.Main : RED 3
+ INFO t.Main : true true false
+ INFO t.Main : -2 true
+ INFO t.Main : 0 RED
+ INFO t.Main : 1 GREEN
+ INFO t.Main : 2 BLUE
+ INFO t.Main : green
+ INFO t.Main : caught No enum constant t.Color.PURPLE
+ INFO t.Main : [SMALL, MEDIUM, LARGE] medium
+ INFO t.Main : {RED=2}
+ INFO t.Main : true false
+ INFO t.Main : Point[x=3, y=4] 3 4 7
+ INFO t.Main : true false true
+ INFO t.Main : Point[x=2, y=2] Point[x=0, y=0]
+ INFO t.Main : 1
+ INFO t.Main : caught x < 0: -1
+ INFO t.Main : [Point[x=1, y=0], Point[x=3, y=4], Point[x=5, y=5]]
+ INFO t.Main : Pair[first=a, second=1] Pair[first=1, second=a]
+ INFO t.Main : 2 2 2
+ INFO t.Main : 14
+ INFO t.Main : LARGE
+ INFO t.Main : Hello, Ann! Hello, Ann!
+ INFO t.Main : [Al, bob, christine]
+ INFO t.Main : 106 107
+ INFO t.Main : inner !
+ INFO t.Main : custom true
+--- stderr
+--- exit 0

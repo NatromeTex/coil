@@ -9,7 +9,11 @@ with [Coming from Java and Spring](coming-from-spring.md), which covers only the
 - [`null`](#null)
 - [Operators](#operators)
 - [Statements](#statements)
+- [Arrays](#arrays)
 - [Classes and objects](#classes-and-objects)
+- [Enums](#enums)
+- [Records](#records)
+- [Nested and anonymous classes](#nested-and-anonymous-classes)
 - [Inheritance and interfaces](#inheritance-and-interfaces)
 - [`Object`, `instanceof` and casts](#object-instanceof-and-casts)
 - [Generics](#generics)
@@ -66,7 +70,7 @@ The arguments don't include the program's name.
 
 | Type | Holds | Literals |
 | --- | --- | --- |
-| `Int` | 64-bit integer. Wraps around on overflow | `42`, `0xFF` |
+| `Int` | 64-bit integer. Wraps around on overflow | `42`, `0xFF`, `0b1010`, `1_000_000` |
 | `Double` | 64-bit floating point | `1.5`, `1e-3` |
 | `Float` | 32-bit floating point | `1.5`, where a `Float` is expected |
 | `Boolean` | `true` or `false` | `true`, `false` |
@@ -80,6 +84,9 @@ characters can be written directly.
 needs a cast: `(Int) 3.99` is `3`.
 
 `final` works as in Java on fields, locals and parameters.
+
+`var` declares a local whose type is its value's: `var names = new List<String>();`. It needs a
+value, and that value cannot be `null`, a lambda or `{...}`.
 
 ## `null`
 
@@ -111,11 +118,16 @@ From lowest to highest precedence:
 | `? :` | A `Boolean` and two values: `n > 1 ? "many" : "one"` |
 | `\|\|` | `Boolean` |
 | `&&` | `Boolean` |
+| `\|` | Two `Int`s, or two `Boolean`s |
+| `^` | Two `Int`s, or two `Boolean`s |
+| `&` | Two `Int`s, or two `Boolean`s |
 | `==` `!=` | Numbers, `null`, or two values of the same type |
 | `<` `<=` `>` `>=` `instanceof` | Numbers, or two `Char`s. `instanceof` takes any value |
+| `<<` `>>` `>>>` | `Int`s |
 | `+` `-` | Numbers. `+` also joins text when either side is a `String` |
 | `*` `/` `%` | Numbers. `%` takes `Int` only |
-| `!` `-` `(Type)` | `!` takes a `Boolean`, `-` a number |
+| `!` `-` `~` `(Type)` | `!` takes a `Boolean`, `-` a number, `~` an `Int` |
+| `[ ]` | An array and an `Int` index |
 | `++` `--` | A variable that holds a number or a `Char`, before or after it |
 
 - `Int / Int` is an integer: `7 / 2` is `3`. Dividing an `Int` by zero raises
@@ -129,12 +141,14 @@ From lowest to highest precedence:
 - `? :` evaluates only the side it chooses. If both are numbers, the result has the wider type:
   `true ? 1 : 2.5` is `1.0`. `(a ? dog : cat).rename("Rex")` changes a copy unless `dog` and `cat`
   are variables of the same type.
-- There are no bitwise operators.
+- `&`, `|` and `^` on `Boolean`s evaluate both sides. Shifts use the low 6 bits of the count, so
+  `1 << 64` is `1`; `>>>` fills with zeros, `>>` with the sign bit.
+- `&=`, `|=`, `^=`, `<<=`, `>>=` and `>>>=` work like `+=`.
 
 ## Statements
 
-The statements are `if`/`else`, `while`, `for`, the enhanced `for`, `break`, `continue`,
-`return`, `throw`, `try`/`catch`, blocks and variable declarations.
+The statements are `if`/`else`, `while`, `do`/`while`, `for`, the enhanced `for`, `switch`,
+`break`, `continue`, `return`, `throw`, `try`/`catch`, blocks and variable declarations.
 
 ```java
 for (Int i = 0; i < 3; i++) {
@@ -146,11 +160,11 @@ for (String name : List.of("ann", "bob")) {
 }
 ```
 
-The enhanced `for` works on any `List`, `Set` or `Collection`. The loop variable is a copy of
-the element. Adding to or removing from the collection during the loop raises
+The enhanced `for` works on arrays and on any `List`, `Set` or `Collection`. The loop variable
+is a copy of the element. Adding to or removing from the collection during the loop raises
 `ConcurrentModificationException`.
 
-`break` leaves the innermost loop, and `continue` starts its next round:
+`break` leaves the innermost loop or `switch`, and `continue` starts the loop's next round:
 
 ```java
 Int sum = 0;
@@ -166,7 +180,92 @@ for (Int n : List.of(3, -1, 4, 0, 5)) {
 log.info("{}", sum);                // 7
 ```
 
-There are no labels. To leave several loops at once, return from a method.
+A label names a statement, so that `break` can leave it and `continue` can go on with an outer
+loop:
+
+```java
+outer:
+for (Int i = 0; i < 3; i++) {
+    for (Int j = 0; j < 3; j++) {
+        if (i * j == 2) {
+            break outer;
+        }
+    }
+}
+```
+
+### `switch`
+
+`switch` takes an `Int`, `Char`, `String` or enum value. A case is a constant: a literal, a
+`static final` field, or an enum constant by its name alone. With `case ... :` the cases fall
+through until a `break`, as in Java. With `case ... ->` only one case runs:
+
+```java
+switch (day) {
+    case "sat", "sun" -> log.info("weekend");
+    default -> log.info("weekday");
+}
+```
+
+A `switch` expression gives a value. It must cover every value: with a `default`, or with all
+the constants of an enum. A case with a block gives its value with `yield`:
+
+```java
+String grade = switch (score / 10) {
+    case 10, 9 -> "A";
+    case 8 -> "B";
+    default -> {
+        log.info("low score {}", score);
+        yield "C";
+    }
+};
+```
+
+A `null` value raises `NullPointerException`; there is no `case null`. Patterns in cases are not
+supported.
+
+### `try` with resources
+
+Each resource is closed when the block ends, the last one first, also when it throws. A
+resource implements `AutoCloseable`:
+
+```java
+public class Connection implements AutoCloseable {
+    @Override
+    public void close() { log.info("closed"); }
+}
+
+try (Connection a = new Connection(); Connection b = new Connection()) {
+    // ...
+}
+```
+
+`catch` clauses after it also catch what `close()` throws. If the block throws and then
+`close()` throws too, the block's exception is the one that goes on; the other is dropped (Java
+would add it with `addSuppressed`).
+
+## Arrays
+
+An array has a fixed length, set when it is created. `T[]` is an array of `T`:
+
+```java
+Int[] counts = new Int[3];          // [0, 0, 0]
+String[] names = {"ann", "bob"};
+Int[][] grid = new Int[2][3];
+counts[1] = 5;
+log.info("{} {}", counts.length, Arrays.toString(counts)); // 3 [0, 5, 0]
+```
+
+- A new array of `Int`, `Double` or `Float` starts with zeros, of `Boolean` with `false`, of
+  `Char` with `'\0'`, and of other types with `null`.
+- An index outside the array raises `ArrayIndexOutOfBoundsException`; a negative length,
+  `NegativeArraySizeException`.
+- Like objects, arrays are values: assigning one, or passing it to a method, copies it.
+- `toString()` prints the type and identity (`Int[]@1b`), and `equals` compares identity, as
+  in Java. `Arrays.toString`, `Arrays.equals` and `Arrays.hashCode` look at the elements.
+- `coil.util.Arrays` has `toString`, `deepToString`, `sort`, `fill`, `asList`, `copyOf`,
+  `copyOfRange`, `equals` and `hashCode`.
+- In JSON, an array is a JSON array.
 
 ## Classes and objects
 
@@ -325,6 +424,88 @@ public class Totals {
 - A thread that is in one of the methods can call the others.
 - Each copy of an object has a lock of its own.
 - Constructors and abstract methods can't be `synchronized`, and there are no `synchronized` blocks.
+
+## Enums
+
+An enum has a fixed set of objects, its constants:
+
+```java
+public enum Color {
+    RED("#ff0000"), GREEN("#00ff00");
+
+    private String hex;
+
+    Color(String hex) { this.hex = hex; }
+
+    public String getHex() { return hex; }
+}
+```
+
+- `values()`, `valueOf("RED")`, `name()`, `ordinal()` and `compareTo` work as in Java;
+  `toString()` gives the name.
+- `==` compares constants. An enum can be a `switch` value, a `Map` key, and sorted.
+- The constructor is private, and fields are final: a constant cannot change, since every
+  use of it gets a copy.
+- A constant cannot have a body of its own (`RED { ... }`).
+- In JSON, a request parameter, a path variable or `@Value`, a constant is its name.
+
+## Records
+
+A record is a class for plain data. Its components become private final fields, a
+constructor, accessors, `equals`, `hashCode` and `toString`:
+
+```java
+public record Point(Int x, Int y) {
+    public Point {
+        if (x < 0) throw new IllegalArgumentException("x < 0");
+    }
+
+    public Int sum() { return x + y; }
+}
+
+Point p = new Point(1, 2);
+log.info("{} {}", p, p.x());        // Point[x=1, y=2] 1
+log.info("{}", p.equals(new Point(1, 2))); // true
+```
+
+The compact constructor (`public Point { ... }`) checks the arguments before they are stored.
+A record can implement interfaces, but cannot extend a class or declare instance fields. In
+JSON its components are the properties, and reading it calls its constructor: what the
+constructor throws is a `400 Bad Request`.
+
+## Nested and anonymous classes
+
+A class, interface, enum or record can be declared inside another class. A nested class must
+be `static`: it has no outer object, so pass one to its constructor if it needs one. Inside
+the outer class it is used by its name, elsewhere as `Outer.Inner`. Nested and outer classes
+can use each other's private members.
+
+```java
+public class Shop {
+    public static class Item {
+        String name;
+        Item(String name) { this.name = name; }
+    }
+
+    public enum Size { SMALL, LARGE }
+}
+
+Shop.Item item = new Shop.Item("pen");
+```
+
+An anonymous class extends a class or implements an interface where it is created:
+
+```java
+Comparator<String> byLength = new Comparator<String>() {
+    @Override
+    public Int compare(String a, String b) { return a.length() - b.length(); }
+};
+```
+
+It can use the locals around it, which must be effectively final (it keeps copies), and the
+fields and methods of the object that creates it. It has no constructor: its arguments go to
+its superclass's constructor. It cannot have static members, and cannot be created inside a
+generic class or use a local whose type is a type parameter; use a lambda there.
 
 ## Inheritance and interfaces
 
@@ -655,6 +836,8 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 | `NullPointerException` | Using `null` as a value |
 | `ArithmeticException` | Dividing an `Int` by zero |
 | `IndexOutOfBoundsException` | `list.get(i)` past the end |
+| `ArrayIndexOutOfBoundsException` | `a[i]` past the end of an array |
+| `NegativeArraySizeException` | `new Int[n]` with `n < 0` |
 | `ClassCastException` | A cast to the wrong type |
 | `NumberFormatException` | `Int.parseInt("abc")` |
 | `DateTimeParseException` | `Date.parse("tomorrow")` |
@@ -663,9 +846,9 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 
 ## Not supported yet
 
-- Statements: `switch`, `do`, `try` with resources, and labels
-- Operators: bitwise operators, `[ ]`
-- Enums, records, nested classes, anonymous classes, arrays, `var`
+- Inner (non-static) classes, local classes, and bodies on enum constants
+- Patterns in `switch` cases, and `case null`
+- Several variables in one declaration (`Int a = 1, b;`)
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)
 - Static fields in generic classes, and generic methods that are abstract or that override
 - Streams, `Function.andThen`, `Comparator.comparing`

@@ -115,7 +115,7 @@ tests/sema/errors/exceptions/src/a/Main.cl:106:15: error: cannot throw 'a.Plain'
 tests/sema/errors/exceptions/src/a/Main.cl:110:15: error: cannot throw 'Object'; throw an object of an exception class (a subclass of Throwable) or a value of a builtin type
   110 |         throw o;
       |               ^
-tests/sema/errors/exceptions/src/a/Main.cl:114:9: error: 'break' outside of a loop
+tests/sema/errors/exceptions/src/a/Main.cl:114:9: error: 'break' outside of a loop or switch
   114 |         break;
       |         ^~~~~~
 tests/sema/errors/exceptions/src/a/Main.cl:117:17: error: 'continue' outside of a loop (a lambda cannot leave a loop around it)

@@ -136,6 +136,12 @@ public class Main {
         customers.save(loaded.customer); // its orders weren't loaded, so they stay
         counts();
 
+        Order kept = customers.findById(1).get().orders.get(0); // its customer and receipt are references
+        log.info("{} {}", kept.customer.name, kept.receipt.paid);
+        orders.save(kept); // only their ids are stored, even with cascade
+        Order again = orders.findById(kept.id).get();
+        log.info("{} {}", again.customer.name, again.receipt.paid != null);
+
         Tag rush = tags.findByLabel("rush");
         rush.orders = new List<>(); // not the side that is stored
         tags.save(rush);
@@ -146,6 +152,11 @@ public class Main {
         log.info("-- failures");
         try {
             customers.save(new Customer("Dan", new Country()));
+        } catch (InvalidDataAccessApiUsageException e) {
+            log.info("{}", e.getMessage());
+        }
+        try {
+            countries.save(orders.findByCustomerId(2).get(0).customer.country);
         } catch (InvalidDataAccessApiUsageException e) {
             log.info("{}", e.getMessage());
         }

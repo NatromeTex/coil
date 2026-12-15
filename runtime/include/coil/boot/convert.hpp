@@ -78,6 +78,24 @@ inline void convert(const String &s, Nullable<Char> &out) {
     out = Char(u[0]);
 }
 
+// An enum: the name of one of its constants, as Spring converts them.
+template <class E, std::enable_if_t<E::coil_enum, int> = 0>
+inline void convert(const String &s, Nullable<E> &out) {
+    String t = trim(s);
+    if (t.empty()) {
+        out = null;
+        return;
+    }
+    auto constants = E::values(); // kept: the loop reads into it
+    for (const auto &k : constants.unchecked().coil_items()) {
+        if (t == k.unchecked().coil_name) {
+            out = k;
+            return;
+        }
+    }
+    throw fail("IllegalArgumentException", String("No enum constant ") + E::coil_qualified + "." + t);
+}
+
 // "a, b,c" -> elements, each trimmed.
 template <class C, class E>
 inline void convert_elements(const String &s, C &c) {

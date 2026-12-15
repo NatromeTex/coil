@@ -70,24 +70,45 @@ static void skip_trivia(Lexer *lx) {
     }
 }
 
+static bool is_bin_digit(char c) { return c == '0' || c == '1'; }
+
 static void lex_number(Lexer *lx) {
     size_t start = lx->pos;
     TokenKind kind = TOK_INT;
 
+    /* Underscores may separate digits (1_000_000), as in Java. */
+#define DIGITS(test)                                                                                               \
+    while ((test)(peek(lx, 0)) || (peek(lx, 0) == '_' && lx->pos > start &&                                \
+                                   ((test)(lx->s[lx->pos - 1]) || lx->s[lx->pos - 1] == '_') &&            \
+                                   (peek(lx, 1) == '_' || (test)(peek(lx, 1)))))                                   \
+    lx->pos++
     if (peek(lx, 0) == '0' && (peek(lx, 1) == 'x' || peek(lx, 1) == 'X')) {
         lx->pos += 2;
         size_t digits = lx->pos;
-        while (is_hex_digit(peek(lx, 0))) lx->pos++;
+        DIGITS(is_hex_digit);
         if (lx->pos == digits) {
             LEX_ERROR(lx, start, lx->pos - start, "hexadecimal literal has no digits");
             kind = TOK_ERROR;
         }
+    } else if (peek(lx, 0) == '0' && (peek(lx, 1) == 'b' || peek(lx, 1) == 'B')) {
+        lx->pos += 2;
+        size_t digits = lx->pos;
+        DIGITS(is_bin_digit);
+        if (lx->pos == digits) {
+            LEX_ERROR(lx, start, lx->pos - start, "binary literal has no digits");
+            kind = TOK_ERROR;
+        } else if (is_digit(peek(lx, 0))) {
+            size_t bad = lx->pos;
+            while (is_digit(peek(lx, 0))) lx->pos++;
+            LEX_ERROR(lx, bad, lx->pos - bad, "a binary literal has only the digits 0 and 1");
+            kind = TOK_ERROR;
+        }
     } else {
-        while (is_digit(peek(lx, 0))) lx->pos++;
+        DIGITS(is_digit);
         if (peek(lx, 0) == '.' && is_digit(peek(lx, 1))) {
             kind = TOK_FLOAT;
             lx->pos++;
-            while (is_digit(peek(lx, 0))) lx->pos++;
+            DIGITS(is_digit);
         }
         char e = peek(lx, 0), s1 = peek(lx, 1);
         if ((e == 'e' || e == 'E') &&
@@ -266,19 +287,31 @@ bool lex_source(const SourceFile *src, Diag *diag, TokenList *out) {
         case '/': kind = next == '=' ? TOK_SLASH_ASSIGN : TOK_SLASH; break;
         case '%': kind = next == '=' ? TOK_PERCENT_ASSIGN : TOK_PERCENT; break;
         /* '<' and '>' stay single so `List<List<String>>` needs no splitting. */
-        case '<': kind = next == '=' ? TOK_LE : TOK_LT; break;
+        case '<':
+            if (next == '<') {
+                lx.pos++;
+                kind = peek(&lx, 0) == '=' ? TOK_SHL_ASSIGN : TOK_SHL;
+                if (kind == TOK_SHL_ASSIGN) lx.pos++;
+                emit(&lx, kind, start);
+                continue;
+            }
+            kind = next == '=' ? TOK_LE : TOK_LT;
+            break;
         case '>': kind = next == '=' ? TOK_GE : TOK_GT; break;
         case '=': kind = next == '=' ? TOK_EQ : TOK_ASSIGN; break;
         case '!': kind = next == '=' ? TOK_NE : TOK_BANG; break;
-        case '&': kind = next == '&' ? TOK_AND_AND : TOK_AMP; break;
-        case '|': kind = next == '|' ? TOK_OR_OR : TOK_PIPE; break;
+        case '&': kind = next == '&' ? TOK_AND_AND : next == '=' ? TOK_AMP_ASSIGN : TOK_AMP; break;
+        case '|': kind = next == '|' ? TOK_OR_OR : next == '=' ? TOK_PIPE_ASSIGN : TOK_PIPE; break;
+        case '^': kind = next == '=' ? TOK_CARET_ASSIGN : TOK_CARET; break;
+        case '~': kind = TOK_TILDE; break;
         default:
             lex_stray(&lx, start);
             continue;
         }
         if (kind == TOK_LE || kind == TOK_GE || kind == TOK_EQ || kind == TOK_NE ||
             kind == TOK_AND_AND || kind == TOK_OR_OR || kind == TOK_ARROW || kind == TOK_COLONCOLON ||
-            (kind >= TOK_PLUS_ASSIGN && kind <= TOK_DEC)) {
+            (kind >= TOK_PLUS_ASSIGN && kind <= TOK_DEC) || kind == TOK_AMP_ASSIGN || kind == TOK_PIPE_ASSIGN ||
+            kind == TOK_CARET_ASSIGN) {
             lx.pos++;
         }
         emit(&lx, kind, start);

@@ -1,0 +1,15 @@
+--- stderr
+tests/run/statements/build/gen/statements.cpp:683:272: error: use of bitwise '|' with boolean operands [-Werror,-Wbitwise-instead-of-logical]
+  683 |     ::coil_user::s::Main::log.info(::coil::String("{}", 2), ::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::String("bool ", 5), ::coil::Boolean((t).get("t") & (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") | (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") ^ (t).get("t"))));
+      |                                                                                                                                                                                                                                                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                                                                                                                                                                                                                                                             ||
+tests/run/statements/build/gen/statements.cpp:683:272: note: cast one or both operands to int to silence this warning
+tests/run/statements/build/gen/statements.cpp:683:200: error: use of bitwise '&' with boolean operands [-Werror,-Wbitwise-instead-of-logical]
+  683 |     ::coil_user::s::Main::log.info(::coil::String("{}", 2), ::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::String("bool ", 5), ::coil::Boolean((t).get("t") & (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") | (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") ^ (t).get("t"))));
+      |                                                                                                                                                                                                        ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+      |                                                                                                                                                                                                                     &&
+tests/run/statements/build/gen/statements.cpp:683:200: note: cast one or both operands to int to silence this warning
+2 errors generated.
+coil: error: C++ compilation of 'tests/run/statements/build/gen/statements.cpp' failed; this is a bug in the coil compiler
+coil: 1 error
+--- exit 1

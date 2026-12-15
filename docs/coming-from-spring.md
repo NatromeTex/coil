@@ -110,7 +110,7 @@ public ResponseEntity<Order> one(@PathVariable Int id) {
 | `int`, `long`, `Integer`, `Long` | `Int`, always 64 bits |
 | `float`, `double`, `boolean`, `char` | `Float`, `Double`, `Boolean`, `Char` |
 | `String` | `String`, the same methods. `==` compares the text |
-| `int[]`, `String[]` | `List<Int>`, `List<String>`. There are no arrays |
+| `int[]`, `String[]` | `Int[]`, `String[]`. Arrays are copied on assignment, like objects |
 | `ArrayList`, `LinkedHashSet`, `LinkedHashMap` | `List`, `Set`, `Map`, which are classes: `new List<String>()` |
 | `LocalDate`, `LocalDateTime` | `Date`, `DateTime` |
 | `Integer.parseInt(s)` | `Int.parseInt(s)` |
@@ -124,19 +124,15 @@ local without an initializer starts as `null`, not `0`.
 
 | Java | Write in Coil |
 | --- | --- |
-| `break outer;` | Move the loops to a method and `return` |
 | `finally` | The code after the `try` statement |
-| `switch` | `if` / `else if` |
-| `do { } while (c)` | `while` |
-| `list[0]` | `list.get(0)` |
-| `var x = ...` | The type: `Int x = ...` |
+| `list[0]` | `list.get(0)` (`[ ]` is for arrays) |
 | `int a = 1, b = 2;` | Two declarations |
-| `1_000`, `1L` | `1000`, `1` |
-| `enum` | A class of `public static final` constants |
-| Nested and anonymous classes | Separate classes (a file can hold several), or a lambda |
+| `1L` | `1` |
+| Inner (non-static) classes | A `static` nested class, given the outer object in its constructor |
+| `RED { ... }` (a body on an enum constant) | A field or a method of the enum |
+| `case null`, patterns in `case` | An `if` before the `switch` |
 | Streams | `for` loops, `forEach`, `removeIf`, `sort` |
 | `List<? extends T>`, raw types | Full type arguments: `List<T>` |
-| `&`, `\|`, `^`, `<<`, `>>` | No equivalent |
 | `synchronized (x) { }` | A [`synchronized` method](language.md#synchronized-methods) |
 
 ## Spring Boot equivalents
@@ -177,8 +173,8 @@ local without an initializer starts as `null`, not `0`.
 - **Entities are copies.** `save` returns the entity with its new id, and doesn't change the one
   you passed. There is no dirty checking: changes are stored only when you call `save`. See
   [Use what `save` returns](database.md#use-what-save-returns).
-- **Relations are always loaded with the entity,** but a collection that leads back to where you
-  came from is `null`. See [Relations](database.md#relations).
+- **Relations are always loaded with the entity, one level deep.** The entities in them have only
+  ids in their own relations, and `null` collections. See [Loading](database.md#loading).
 
 ### Not available yet
 
