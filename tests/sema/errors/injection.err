@@ -1,0 +1,46 @@
+tests/sema/errors/injection/src/i/Main.cl:54:5: error: class 'i.TwoWays' has more than one @Autowired constructor; the container calls one
+   54 |     @Autowired
+      |     ^~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:60:7: error: component 'i.Many' has several constructors and none without parameters; mark the one the container calls with @Autowired
+   60 | class Many {
+      |       ^~~~
+tests/sema/errors/injection/src/i/Main.cl:76:5: error: @Bean method 'number' must return an object, not 'Int'
+   76 |     Int number() {
+      |     ^~~
+tests/sema/errors/injection/src/i/Main.cl:80:5: error: @Primary on a method needs @Bean
+   80 |     @Primary
+      |     ^~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:91:5: error: @Bean method 'text' must return an object, not 'String'
+   91 |     String text(@Value("${missing.type}") Shape s) {
+      |     ^~~~~~
+tests/sema/errors/injection/src/i/Main.cl:97:5: error: @Bean is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (the container calls its @Bean methods)
+   97 |     @Bean
+      |     ^~~~~
+tests/sema/errors/injection/src/i/Main.cl:69:11: error: @Qualifier on a parameter is only supported in the constructor that the container calls, or a @Bean method
+   69 |     Plain(@Qualifier("square") Shape s, @Value("${x}") Int x) {
+      |           ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:69:41: error: @Value on a parameter is only supported in the constructor that the container calls, or a @Bean method
+   69 |     Plain(@Qualifier("square") Shape s, @Value("${x}") Int x) {
+      |                                         ^~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:91:17: error: @Value on a parameter is only supported in the constructor that the container calls, or a @Bean method
+   91 |     String text(@Value("${missing.type}") Shape s) {
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:35:9: error: cannot assign to field 'shape': it shares the bean that the constructor gets, so only a constructor sets it
+   35 |         this.shape = other;
+      |         ^~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:85:5: error: bean name 'square' of @Bean method 'i.Config.duplicate' is already the name of class 'i.Square' in application 'i.Main'; name it with @Bean("...")
+   85 |     @Bean("square")
+      |     ^~~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:30:17: error: Parameter 0 of constructor in 'i.Main' required a single bean of type 'i.Shape', but 2 were found: 'square', 'triangle'; mark one with @Primary, or choose one with @Qualifier("name")
+   30 |     public Main(Shape shape) {
+      |                 ^~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:44:11: error: Parameter 0 of constructor in 'i.Picky' required a bean of type 'i.Shape' named 'circle' that could not be found in application 'i.Main'
+   44 |     Picky(@Qualifier("circle") Shape a, @Qualifier("square") Square b, @Qualifier("triangle") Square c) {
+      |           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:44:72: error: Parameter 2 of constructor in 'i.Picky': bean 'triangle' is of type 'i.Triangle', not 'i.Square'
+   44 |     Picky(@Qualifier("circle") Shape a, @Qualifier("square") Square b, @Qualifier("triangle") Square c) {
+      |                                                                        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/injection/src/i/Main.cl:111:12: error: circular dependency between beans of application 'i.Main': cycle1 -> cycle2 -> cycle1
+  111 |     Cycle2(Cycle1 other) {
+      |            ^~~~~~~~~~~~
+coil: 15 errors

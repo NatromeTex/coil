@@ -37,15 +37,15 @@ tests/sema/errors/boot/src/g/Main.cl:41:5: error: @Value is only supported in a 
 tests/sema/errors/boot/src/g/Main.cl:42:5: error: @PreDestroy is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (it is called on its bean)
    42 |     @PreDestroy void z() {}
       |     ^~~~~~~~~~~
-tests/sema/errors/boot/src/g/Main.cl:46:7: error: @Application class 'g.NoCtor' needs a no-argument constructor
-   46 | class NoCtor {
-      |       ^~~~~~
 tests/sema/errors/boot/src/g/Main.cl:50:1: error: annotation '@PostConstruct' cannot be used on a class
    50 | @PostConstruct
       | ^~~~~~~~~~~~~~
 tests/sema/errors/boot/src/g/Other.cl:3:1: error: cannot find annotation '@Application' (missing 'import coil.boot.Application;'?)
     3 | @Application
       | ^~~~~~~~~~~~
+tests/sema/errors/boot/src/g/Main.cl:47:12: error: parameter 'x' of type 'Int' needs @Value("${...}"): the container passes beans, which are objects
+   47 |     NoCtor(Int x) {}
+      |            ^~~~~
 tests/sema/errors/boot/src/g/Main.cl:30:29: error: 'g.Plain' is not an @Application class; annotate it with @Application to run it
    30 |         CoilApplication.run(Plain.class);
       |                             ^~~~~~~~~~~

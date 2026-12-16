@@ -323,7 +323,7 @@ public class Visits {
   that calls one waits until the others are done with that component, as if every method were
   `synchronized`. Spring doesn't do this.
 - Components that only read their fields don't wait. Most controllers, and services that only
-  use repositories, are like that. Neither `@Autowired` fields nor what `@PostConstruct` sets
+  use repositories, are like that. Neither injected components nor what `@PostConstruct` sets
   count as changes.
 - So keep fields that change in a small component of their own. In a controller, they would make
   all its requests wait for each other.

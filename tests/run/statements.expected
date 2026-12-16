@@ -1,15 +1,48 @@
+ INFO s.Main : var: 42 [x, y]
+ INFO s.Main : do: 12
+ INFO s.Main : do once: 11
+ INFO s.Main : pair 0 0
+ INFO s.Main : pair 0 1
+ INFO s.Main : pair 0 2
+ INFO s.Main : pair 1 0
+ INFO s.Main : pair 1 1
+ INFO s.Main : pair 1 2
+ INFO s.Main : found 15
+ INFO s.Main : spin 3
+ INFO s.Main : & 8 | 15 ^ 10 ~ -13
+ INFO s.Main : << 4611686018427387904 1 >> -4 >>> 15
+ INFO s.Main : flags 4
+ INFO s.Main : bool false true false
+ INFO s.Main : precedence 6 1 3
+ INFO s.Main : weekend weekday unknown
+ INFO s.Main : vowel sometimes consonant nothing
+ INFO s.Main : fall 111 110 -1 0
+ INFO s.Main : bee
+ INFO s.Main : A??
+ INFO s.Main : grade B
+ INFO s.Main : caught 'none' is null
+ INFO s.Main : array [5, 2, 1] length 3
+ INFO s.Main : names [ann, BOB] String[][]@1
+ INFO s.Main : grid [[0, 0, 0], [0, 0, 7]]
+ INFO s.Main : jag [[1], [2, 3], []] 2
+ INFO s.Main : copy 5 99
+ INFO s.Main : sum 10
+ INFO s.Main : sorted [1, 3, 5, 9] [1, 3, 5, 9]
+ INFO s.Main : copyOf [1, 3, 5, 9, 0, 0] true
+ INFO s.Main : defaults 0.0 false null
+ INFO s.Main : caught Index 3 out of bounds for length 3
+ INFO s.Main : caught -1
+ INFO s.Main : order [1, 2, 0]
+ INFO s.Main : compound [11, 3, 3] 2 4 [a, c]
+ INFO s.Main : object 3 true false
+ INFO s.Res : use one
+ INFO s.Res : use two
+ INFO s.Res : close two
+ INFO s.Res : close one
+ INFO s.Res : use bad
+ INFO s.Res : close bad
+ INFO s.Main : caught close failed: bad
+ INFO s.Res : close both
+ INFO s.Main : caught body failed
 --- stderr
-tests/run/statements/build/gen/statements.cpp:683:272: error: use of bitwise '|' with boolean operands [-Werror,-Wbitwise-instead-of-logical]
-  683 |     ::coil_user::s::Main::log.info(::coil::String("{}", 2), ::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::String("bool ", 5), ::coil::Boolean((t).get("t") & (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") | (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") ^ (t).get("t"))));
-      |                                                                                                                                                                                                                                                                                ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-      |                                                                                                                                                                                                                                                                                             ||
-tests/run/statements/build/gen/statements.cpp:683:272: note: cast one or both operands to int to silence this warning
-tests/run/statements/build/gen/statements.cpp:683:200: error: use of bitwise '&' with boolean operands [-Werror,-Wbitwise-instead-of-logical]
-  683 |     ::coil_user::s::Main::log.info(::coil::String("{}", 2), ::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::rt::concat(::coil::String("bool ", 5), ::coil::Boolean((t).get("t") & (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") | (f).get("f"))), ::coil::String(" ", 1)), ::coil::Boolean((t).get("t") ^ (t).get("t"))));
-      |                                                                                                                                                                                                        ^~~~~~~~~~~~~~~~~~~~~~~~~~~
-      |                                                                                                                                                                                                                     &&
-tests/run/statements/build/gen/statements.cpp:683:200: note: cast one or both operands to int to silence this warning
-2 errors generated.
-coil: error: C++ compilation of 'tests/run/statements/build/gen/statements.cpp' failed; this is a bug in the coil compiler
-coil: 1 error
---- exit 1
+--- exit 0

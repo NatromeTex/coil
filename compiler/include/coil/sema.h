@@ -24,6 +24,27 @@ typedef struct {
     size_t alias_count;
 } JsonInfo;
 
+/* Where an injection point (an @Autowired field, a parameter of a bean's
+ * constructor or of a @Bean method) gets its bean: resolved per application. */
+typedef struct {
+    const char *bean;   /* the bean's name; NULL: not resolved (no application) */
+    Type type;          /* how the bean is stored: its class, or its @Bean method's return type */
+    const char *value;  /* a parameter's @Value text, folded; then `bean` is NULL */
+    const Annotation *qualifier_ann; /* @Qualifier("name") */
+    const char *qualifier;           /* its folded name */
+    const Annotation *value_ann;     /* a parameter's @Value */
+} Wire;
+
+/* A bean of an application's context: a scanned class, or a @Bean method's result. */
+typedef struct {
+    const char *name;
+    ClassSym *cls;      /* the class, or the @Configuration class of `factory` */
+    MethodSym *factory; /* a @Bean method; NULL for a class */
+    Type type;          /* how it is stored */
+    bool primary;       /* @Primary */
+    int visit;          /* dependency-cycle state */
+} BeanDef;
+
 /* A relation of an entity's field to other entities. */
 typedef enum {
     REL_NONE,
@@ -51,6 +72,8 @@ struct FieldSym {
     const Annotation *value_ann; /* @Value("...") */
     const char *value_text;      /* its folded constant string */
     bool autowired;              /* @Autowired: shares the container's bean */
+    bool shared;                 /* set by a constructor from a shared parameter: shares that bean */
+    Wire wire;                   /* @Autowired: its bean */
     bool changes;                /* a method other than constructors and @PostConstruct can change it */
     const char *const_text;      /* library String constants (MediaType): the value */
     /* Entities (coil.data): the annotations, and the column they describe. */
@@ -91,6 +114,9 @@ typedef enum {
     LIB_SCHEDULED,    /* coil.boot.Scheduled annotation */
     LIB_COMPONENT,    /* coil.boot.Component / Service / Repository */
     LIB_AUTOWIRED,    /* coil.boot.Autowired */
+    LIB_BEAN,         /* coil.boot.Bean */
+    LIB_PRIMARY,      /* coil.boot.Primary */
+    LIB_QUALIFIER,    /* coil.boot.Qualifier */
     LIB_REST_CONTROLLER, /* coil.web.RestController */
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
     LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
@@ -204,6 +230,13 @@ struct MethodSym {
     const Annotation *scheduled_ann; /* @Scheduled */
     const char *schedule_kind;       /* a ::coil::boot::ScheduleText::Kind; NULL: none */
     const char *schedule, *schedule_initial; /* its texts; the delay may be NULL */
+    /* Dependency injection: a bean's constructor and @Bean methods. */
+    bool *shared_params;   /* per parameter (any constructor or @Bean method): the parameter is a shared bean */
+    Wire *wires;           /* per parameter: what the container passes (the bean's constructor, @Bean methods) */
+    const Annotation *bean_ann;    /* @Bean */
+    const Annotation *primary_ann; /* @Primary on a @Bean method */
+    const Annotation *autowired_ann; /* @Autowired on a constructor */
+    const char *bean_name;         /* @Bean methods: the bean's name */
     /* Handler methods of a @RestController. */
     const Annotation **param_anns; /* per parameter: its coil.web annotation, or NULL */
     const Annotation *route_ann;   /* @Get, @RouteMapping, ... */
@@ -295,7 +328,7 @@ struct ClassSym {
     int visit;            /* containment ordering state */
     bool is_application;  /* @Application: CoilApplication.run can start it */
     bool class_lit_used;  /* appears in `X.class` */
-    MethodSym *boot_ctor; /* beans: the no-argument constructor */
+    MethodSym *boot_ctor; /* beans: the constructor the container calls */
     /* Components (@Component, @Service, @Repository, @RestController). */
     bool is_component;
     bool is_controller;             /* @RestController */
@@ -303,9 +336,12 @@ struct ClassSym {
     const char *bean_name;          /* beans: "userService" */
     const Annotation *prefix_ann;   /* @RouteMapping on the class */
     const char *route_prefix;       /* its folded path ("" if none) */
-    ClassSym **beans;               /* @Application: its context's beans, in registration order */
+    ClassSym **beans;               /* @Application: its context's scanned classes, in registration order */
     size_t bean_count;
-    int wire_visit;                 /* dependency-cycle state */
+    BeanDef *bean_defs;             /* @Application: all its beans (classes, then @Bean methods) */
+    size_t bean_def_count;
+    const Annotation *primary_ann;  /* @Primary */
+    bool is_configuration;          /* @Configuration */
     const Annotation *entity_ann;   /* @Entity */
     const Annotation *table_ann;    /* @Table */
     const char *table;              /* entities: the table's name */

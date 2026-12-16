@@ -1,0 +1,18 @@
+ INFO c.Main : Starting Main with PID <pid>
+ INFO c.Main : Main constructed
+ INFO c.Main : placed: mail: tea mail: cake
+ INFO c.Main : store sees: 2
+ INFO c.Main : after a copy: store=2 copy=3
+ INFO c.Main : Started Main in <t> seconds (process running for <t>)
+ INFO c.Main : beans: [main, accounts, config, mailNotifier, orders, smsNotifier, store, passwordEncoder, label, otherLabel]
+ INFO c.Main : by class: 2
+ INFO c.Main : orders see it: 3
+ INFO c.Main : by interface: mail: hi
+ INFO c.Main : by name: sms: hi
+ INFO c.Main : encoder: true
+ INFO c.Main : label: Shop with 2 items
+ INFO c.Main : Bean named 'store' is expected to be of type 'c.Notifier' but was actually of type 'c.Store'
+ INFO c.Main : No qualifying bean of type 'c.Label' available: expected single matching bean but found 2: label,otherLabel
+ INFO c.Main : loose: 1 0
+--- stderr
+--- exit 0

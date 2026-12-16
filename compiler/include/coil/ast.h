@@ -154,6 +154,8 @@ struct Expr {
      * (`outer` levels out). */
     bool anon_capture;
     unsigned char outer;
+    /* REF_LOCAL: a parameter that shares a bean (a ::coil::Shared). */
+    bool shared;
     /* Calls: the inferred type arguments of a generic method; super.m() calls. */
     const Type *margs;
     bool super_call;

@@ -1,0 +1,8 @@
+name = "injection"
+
+[coil.main]
+banner-mode = "off"
+
+[shop]
+limit = 3
+title = "Shop"

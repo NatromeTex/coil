@@ -109,7 +109,8 @@ void define_repository(Context &ctx, const char *name) {
         return std::make_shared<Nullable<I>>(Impl(database_of(c.state())));
     };
     ctx.state().beans.push_back(
-        detail::BeanDef{name, I::coil_qualified, std::type_index(typeid(I)), create, nullptr, false});
+        detail::BeanDef{name, I::coil_qualified, std::type_index(typeid(I)), create, nullptr, false, false, nullptr, {}});
+    ctx.state().beans.back().poly = detail::poly_of<I>();
 }
 
 } // namespace boot

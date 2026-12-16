@@ -40,6 +40,7 @@ typedef struct {
     unsigned lambda; /* depth of lambda nesting it was declared at */
     bool captured;   /* used by a lambda declared after it */
     bool reassigned; /* assigned after its declaration */
+    bool shared;     /* a parameter that shares a bean */
     bool is_caught;  /* a catch parameter: `rethrow` are the checked exceptions
                         that rethrowing it can throw */
     const Type *rethrow;
@@ -941,6 +942,7 @@ static void note_anon_capture(Sema *S, Expr *e, const Local *l) {
         v->ref = REF_LOCAL;
         v->local_id = l->id;
         v->anon_capture = a->prev && l->lambda < a->prev->depth;
+        v->shared = l->shared && !v->anon_capture; /* the anonymous object keeps a copy */
         set_type(v, l->type);
         AnonCapture cap = {l->name, l->id, l->type, v};
         AnonCapture *grown = arena_alloc(S->arena, (c->capture_count + 1) * sizeof *grown);
@@ -961,7 +963,11 @@ static Type check_name(Sema *S, Expr *e) {
         }
         e->ref = REF_LOCAL;
         e->local_id = l->id;
-        if (S->anon && l->lambda < S->anon->depth) note_anon_capture(S, e, l);
+        e->shared = l->shared;
+        if (S->anon && l->lambda < S->anon->depth) {
+            note_anon_capture(S, e, l);
+            e->shared = false; /* the anonymous object has a copy */
+        }
         return set_type(e, l->type);
     }
     FieldSym *f = find_field(S->cls, name);
@@ -2019,7 +2025,7 @@ static void note_change(Sema *S, const Expr *e) {
         }
         if ((e->kind != EXPR_NAME && e->kind != EXPR_MEMBER) || e->ref != REF_FIELD) return;
         FieldSym *f = e->sym.field;
-        if (f->autowired) return; /* another component: its methods see to it */
+        if (f->autowired || f->shared) return; /* another component: its methods see to it */
         const Expr *object = e->kind == EXPR_MEMBER ? e->as.member.object : NULL;
         bool own = !object || object->kind == EXPR_THIS;
         if (is_static_field(f)) {
@@ -2048,7 +2054,19 @@ static bool only_reads(const MethodSym *m) {
     if (c->library == LIB_BUILTIN || c->library == LIB_LOGGER || m->kind == MK_GETTER) return true;
     if (c->library == LIB_NONE) return false;
     bool mutable = false;
-    static const char *const mutables[] = {"List", "Set", "Map", "Map.Entry", "Collection", "Iterable", "Random", NULL};
+    static const char *const mutables[] = {"List",
+                                           "Set",
+                                           "Map",
+                                           "Map.Entry",
+                                           "Collection",
+                                           "Iterable",
+                                           "Random",
+                                           "DelegatingPasswordEncoder",
+                                           "JwsHeader.Builder",
+                                           "JwtClaimsSet.Builder",
+                                           "NimbusJwtEncoder.SecretKeyJwtEncoderBuilder",
+                                           "NimbusJwtDecoder.SecretKeyJwtDecoderBuilder",
+                                           NULL};
     for (size_t i = 0; mutables[i]; i++) mutable = mutable || strcmp(c->display, mutables[i]) == 0;
     if (!mutable) return true; /* dates, Optional, encoders, ...: values */
     for (size_t i = 0; names[i]; i++) {
@@ -2328,6 +2346,9 @@ static Type check_assign(Sema *S, Expr *e) {
                 if (l && l->is_final) {
                     error(S, target->span, "cannot assign to final variable '" SV_FMT "'",
                           SV_ARG(l->name));
+                } else if (l && l->shared) {
+                    error(S, target->span, "cannot assign to parameter '" SV_FMT "': it is the container's bean; "
+                          "copy it into a variable to change which object you use", SV_ARG(l->name));
                 } else if (l && (l->captured || (S->lambda_depth && l->lambda < S->lambda_depth))) {
                     error(S, target->span, "cannot assign to local variable '" SV_FMT "': a lambda or anonymous "
                           "class uses it, so it must be final or effectively final", SV_ARG(l->name));
@@ -2339,6 +2360,11 @@ static Type check_assign(Sema *S, Expr *e) {
                 if (target->sym.field->autowired) {
                     error(S, target->span, "cannot assign to @Autowired field '" SV_FMT "'; it is final once injected",
                           SV_ARG(target->sym.field->name));
+                } else if (target->sym.field->shared &&
+                           !(S->method && S->method->kind == MK_CTOR && S->cls == target->sym.field->owner &&
+                             !S->lambda_depth && !e->as.assign.compound)) {
+                    error(S, target->span, "cannot assign to field '" SV_FMT "': it shares the bean that the "
+                          "constructor gets, so only a constructor sets it", SV_ARG(target->sym.field->name));
                 } else if ((target->sym.field->modifiers & MOD_FINAL) &&
                            (e->as.assign.compound || !blank_final_init(S, target))) {
                     error(S, target->span, "cannot assign to final field '" SV_FMT "'",
@@ -3866,7 +3892,7 @@ static const char *const coil_application_members[] = {
 static const char *const context_members[] = {
     "String getId()", "Environment getEnvironment()", "Boolean isActive()", "Boolean isRunning()",
     "Int getStartupDate()", "void close()", "Boolean containsBean(String)", "Int getBeanDefinitionCount()",
-    "List<String> getBeanDefinitionNames()",
+    "List<String> getBeanDefinitionNames()", "<T> T getBean(Class<T>)", "<T> T getBean(String, Class<T>)",
     "String toString()", "Int hashCode()", "Boolean equals(ApplicationContext)", NULL,
 };
 static const char *const environment_members[] = {
@@ -3985,7 +4011,8 @@ static const LibDef data_defs[] = {
 static const char *const digest_members[] = {
     "static String md5Hex(String)", "static String sha1Hex(String)", "static String sha224Hex(String)",
     "static String sha256Hex(String)", "static String sha384Hex(String)", "static String sha512Hex(String)",
-    "static Boolean isEqual(String, String)", NULL,
+    "static String sha3_224Hex(String)", "static String sha3_256Hex(String)", "static String sha3_384Hex(String)",
+    "static String sha3_512Hex(String)", "static Boolean isEqual(String, String)", NULL,
 };
 static const char *const hmac_members[] = {
     "static String hmacMd5Hex(String, String)", "static String hmacSha1Hex(String, String)",
@@ -4001,16 +4028,46 @@ static const char *const hex_members[] = {"static String encode(String)", "stati
 static const char *const secure_random_members[] = {
     "static Int nextInt()", "static Int nextInt(Int)", "static String nextHex(Int)", "static String nextToken(Int)", NULL,
 };
+static const char *const password_encoder_members[] = {
+    "abstract String encode(String)", "abstract Boolean matches(String, String)", "Boolean upgradeEncoding(String)",
+    NULL,
+};
+#define ENCODER_MEMBERS(C)                                                                                        \
+    "String encode(String)", "Boolean matches(String, String)", "Boolean upgradeEncoding(String)",              \
+        "String toString()", "Int hashCode()", "Boolean equals(" C ")"
 static const char *const bcrypt_members[] = {
-    "BCryptPasswordEncoder()", "BCryptPasswordEncoder(Int)", "String encode(String)", "Boolean matches(String, String)",
-    "Boolean upgradeEncoding(String)",
-    "String toString()", "Int hashCode()", "Boolean equals(BCryptPasswordEncoder)", NULL,
+    "BCryptPasswordEncoder()", "BCryptPasswordEncoder(Int)", ENCODER_MEMBERS("BCryptPasswordEncoder"), NULL,
 };
 static const char *const pbkdf2_members[] = {
     "Pbkdf2PasswordEncoder()", "Pbkdf2PasswordEncoder(String)", "Pbkdf2PasswordEncoder(String, Int, Int)",
-    "String encode(String)", "Boolean matches(String, String)",
-    "String toString()", "Int hashCode()", "Boolean equals(Pbkdf2PasswordEncoder)", NULL,
+    "static Pbkdf2PasswordEncoder defaultsForSpringSecurity_v5_5()",
+    "static Pbkdf2PasswordEncoder defaultsForSpringSecurity_v5_8()", ENCODER_MEMBERS("Pbkdf2PasswordEncoder"), NULL,
 };
+static const char *const scrypt_members[] = {
+    "SCryptPasswordEncoder(Int, Int, Int, Int, Int)", "static SCryptPasswordEncoder defaultsForSpringSecurity_v4_1()",
+    "static SCryptPasswordEncoder defaultsForSpringSecurity_v5_8()", ENCODER_MEMBERS("SCryptPasswordEncoder"), NULL,
+};
+static const char *const argon2_members[] = {
+    "Argon2PasswordEncoder(Int, Int, Int, Int, Int)", "static Argon2PasswordEncoder defaultsForSpringSecurity_v5_2()",
+    "static Argon2PasswordEncoder defaultsForSpringSecurity_v5_8()", ENCODER_MEMBERS("Argon2PasswordEncoder"), NULL,
+};
+static const char *const noop_encoder_members[] = {
+    "static NoOpPasswordEncoder getInstance()", ENCODER_MEMBERS("NoOpPasswordEncoder"), NULL,
+};
+static const char *const delegating_encoder_members[] = {
+    "DelegatingPasswordEncoder(String, Map<String, PasswordEncoder>)",
+    "void setDefaultPasswordEncoderForMatches(PasswordEncoder)", ENCODER_MEMBERS("DelegatingPasswordEncoder"), NULL,
+};
+static const char *const encoder_factories_members[] = {"static PasswordEncoder createDelegatingPasswordEncoder()", NULL};
+static const char *const text_encryptor_members[] = {
+    "abstract String encrypt(String)", "abstract String decrypt(String)", NULL,
+};
+static const char *const encryptors_members[] = {
+    "static TextEncryptor delux(String, String)", "static TextEncryptor text(String, String)",
+    "static TextEncryptor noOpText()", NULL,
+};
+static const char *const string_key_generator_members[] = {"abstract String generateKey()", NULL};
+static const char *const key_generators_members[] = {"static StringKeyGenerator string()", NULL};
 
 static const LibDef security_defs[] = {
     {"DigestUtils", "DigestUtils", "coil.security.DigestUtils", "::coil::security::DigestUtils", {0}, 0, NULL, false,
@@ -4022,10 +4079,118 @@ static const LibDef security_defs[] = {
     {"Hex", "Hex", "coil.security.Hex", "::coil::security::Hex", {0}, 0, NULL, false, hex_members, true, NULL, false},
     {"SecureRandom", "SecureRandom", "coil.security.SecureRandom", "::coil::security::SecureRandom", {0}, 0, NULL,
      false, secure_random_members, true, NULL, false},
+    {"PasswordEncoder", "PasswordEncoder", "coil.security.PasswordEncoder", "::coil::security::PasswordEncoder", {0},
+     0, NULL, true, password_encoder_members, false, NULL, true},
     {"BCryptPasswordEncoder", "BCryptPasswordEncoder", "coil.security.BCryptPasswordEncoder",
-     "::coil::security::BCryptPasswordEncoder", {0}, 0, NULL, false, bcrypt_members, false, NULL, false},
+     "::coil::security::BCryptPasswordEncoder", {0}, 0, "PasswordEncoder", false, bcrypt_members, false, NULL, false},
     {"Pbkdf2PasswordEncoder", "Pbkdf2PasswordEncoder", "coil.security.Pbkdf2PasswordEncoder",
-     "::coil::security::Pbkdf2PasswordEncoder", {0}, 0, NULL, false, pbkdf2_members, false, NULL, false},
+     "::coil::security::Pbkdf2PasswordEncoder", {0}, 0, "PasswordEncoder", false, pbkdf2_members, false, NULL, false},
+    {"SCryptPasswordEncoder", "SCryptPasswordEncoder", "coil.security.SCryptPasswordEncoder",
+     "::coil::security::SCryptPasswordEncoder", {0}, 0, "PasswordEncoder", false, scrypt_members, false, NULL, false},
+    {"Argon2PasswordEncoder", "Argon2PasswordEncoder", "coil.security.Argon2PasswordEncoder",
+     "::coil::security::Argon2PasswordEncoder", {0}, 0, "PasswordEncoder", false, argon2_members, false, NULL, false},
+    {"NoOpPasswordEncoder", "NoOpPasswordEncoder", "coil.security.NoOpPasswordEncoder",
+     "::coil::security::NoOpPasswordEncoder", {0}, 0, "PasswordEncoder", false, noop_encoder_members, false, NULL,
+     false},
+    {"DelegatingPasswordEncoder", "DelegatingPasswordEncoder", "coil.security.DelegatingPasswordEncoder",
+     "::coil::security::DelegatingPasswordEncoder", {0}, 0, "PasswordEncoder", false, delegating_encoder_members,
+     false, NULL, false},
+    {"PasswordEncoderFactories", "PasswordEncoderFactories", "coil.security.PasswordEncoderFactories",
+     "::coil::security::PasswordEncoderFactories", {0}, 0, NULL, false, encoder_factories_members, true, NULL, false},
+    {"TextEncryptor", "TextEncryptor", "coil.security.TextEncryptor", "::coil::security::TextEncryptor", {0}, 0, NULL,
+     true, text_encryptor_members, false, NULL, true},
+    {"Encryptors", "Encryptors", "coil.security.Encryptors", "::coil::security::Encryptors", {0}, 0, NULL, false,
+     encryptors_members, true, NULL, false},
+    {"StringKeyGenerator", "StringKeyGenerator", "coil.security.StringKeyGenerator",
+     "::coil::security::StringKeyGenerator", {0}, 0, NULL, true, string_key_generator_members, false, NULL, true},
+    {"KeyGenerators", "KeyGenerators", "coil.security.KeyGenerators", "::coil::security::KeyGenerators", {0}, 0, NULL,
+     false, key_generators_members, true, NULL, false},
+};
+
+/* coil.security.jwt (runtime/include/coil/security/jwt.hpp). */
+static const char *const mac_algorithm_members[] = {
+    "String getName()", "String toString()", "Int hashCode()", "Boolean equals(MacAlgorithm)", NULL,
+};
+static const char *const mac_algorithm_fields[] = {"MacAlgorithm HS256", "MacAlgorithm HS384", "MacAlgorithm HS512", NULL};
+static const char *const jws_header_members[] = {
+    "static JwsHeader.Builder with(MacAlgorithm)", "static JwsHeader.Builder from(JwsHeader)",
+    "MacAlgorithm getAlgorithm()", "String getKeyId()", "String getType()", "String getContentType()",
+    "Map<String, Object> getHeaders()", "Object getHeader(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(JwsHeader)", NULL,
+};
+static const char *const jws_header_builder_members[] = {
+    "JwsHeader.Builder algorithm(MacAlgorithm)", "JwsHeader.Builder keyId(String)", "JwsHeader.Builder type(String)",
+    "JwsHeader.Builder contentType(String)", "JwsHeader.Builder header(String, Object)", "JwsHeader build()",
+    "String toString()", "Int hashCode()", "Boolean equals(JwsHeader.Builder)", NULL,
+};
+#define CLAIM_MEMBERS                                                                                           \
+    "Map<String, Object> getClaims()", "String getIssuer()", "String getSubject()", "List<String> getAudience()", \
+        "Instant getExpiresAt()", "Instant getNotBefore()", "Instant getIssuedAt()", "String getId()",           \
+        "Object getClaim(String)", "Boolean hasClaim(String)", "String getClaimAsString(String)",                 \
+        "Boolean getClaimAsBoolean(String)", "Instant getClaimAsInstant(String)",                                 \
+        "List<String> getClaimAsStringList(String)", "Map<String, Object> getClaimAsMap(String)"
+static const char *const jwt_claims_members[] = {
+    "static JwtClaimsSet.Builder builder()", "static JwtClaimsSet.Builder from(JwtClaimsSet)", CLAIM_MEMBERS,
+    "String toString()", "Int hashCode()", "Boolean equals(JwtClaimsSet)", NULL,
+};
+static const char *const jwt_claims_builder_members[] = {
+    "JwtClaimsSet.Builder issuer(String)", "JwtClaimsSet.Builder subject(String)",
+    "JwtClaimsSet.Builder audience(List<String>)", "JwtClaimsSet.Builder expiresAt(Instant)",
+    "JwtClaimsSet.Builder notBefore(Instant)", "JwtClaimsSet.Builder issuedAt(Instant)",
+    "JwtClaimsSet.Builder id(String)", "JwtClaimsSet.Builder claim(String, Object)",
+    "JwtClaimsSet.Builder claims(Map<Object, Object>)", "JwtClaimsSet build()",
+    "String toString()", "Int hashCode()", "Boolean equals(JwtClaimsSet.Builder)", NULL,
+};
+static const char *const jwt_parameters_members[] = {
+    "static JwtEncoderParameters from(JwtClaimsSet)", "static JwtEncoderParameters from(JwsHeader, JwtClaimsSet)",
+    "JwsHeader getJwsHeader()", "JwtClaimsSet getClaims()",
+    "String toString()", "Int hashCode()", "Boolean equals(JwtEncoderParameters)", NULL,
+};
+static const char *const jwt_members[] = {
+    "String getTokenValue()", "Map<String, Object> getHeaders()", CLAIM_MEMBERS,
+    "String toString()", "Int hashCode()", "Boolean equals(Jwt)", NULL,
+};
+static const char *const jwt_encoder_members[] = {"abstract Jwt encode(JwtEncoderParameters)", NULL};
+static const char *const jwt_decoder_members[] = {"abstract Jwt decode(String)", NULL};
+static const char *const nimbus_encoder_members[] = {
+    "static NimbusJwtEncoder.SecretKeyJwtEncoderBuilder withSecretKey(String)", "Jwt encode(JwtEncoderParameters)",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder)", NULL,
+};
+static const char *const secret_encoder_builder_members[] = {
+    "NimbusJwtEncoder.SecretKeyJwtEncoderBuilder algorithm(MacAlgorithm)", "NimbusJwtEncoder build()",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder.SecretKeyJwtEncoderBuilder)", NULL,
+};
+static const char *const nimbus_decoder_members[] = {
+    "static NimbusJwtDecoder.SecretKeyJwtDecoderBuilder withSecretKey(String)", "Jwt decode(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder)", NULL,
+};
+static const char *const secret_decoder_builder_members[] = {
+    "NimbusJwtDecoder.SecretKeyJwtDecoderBuilder macAlgorithm(MacAlgorithm)", "NimbusJwtDecoder build()",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder.SecretKeyJwtDecoderBuilder)", NULL,
+};
+
+#define JWT_CLASS(display, name, cpp, super, members, fields, iface)                                             \
+    {display, name, "coil.security.jwt." display, "::coil::security::jwt::" cpp, {0}, 0, super, iface, members, \
+     false, fields, iface}
+static const LibDef jwt_defs[] = {
+    JWT_CLASS("MacAlgorithm", "MacAlgorithm", "MacAlgorithm", NULL, mac_algorithm_members, mac_algorithm_fields, false),
+    JWT_CLASS("JwsHeader", "JwsHeader", "JwsHeader", NULL, jws_header_members, NULL, false),
+    JWT_CLASS("JwsHeader.Builder", "Builder", "JwsHeaderBuilder", NULL, jws_header_builder_members, NULL, false),
+    JWT_CLASS("JwtClaimsSet", "JwtClaimsSet", "JwtClaimsSet", NULL, jwt_claims_members, NULL, false),
+    JWT_CLASS("JwtClaimsSet.Builder", "Builder", "JwtClaimsSetBuilder", NULL, jwt_claims_builder_members, NULL, false),
+    JWT_CLASS("JwtEncoderParameters", "JwtEncoderParameters", "JwtEncoderParameters", NULL, jwt_parameters_members,
+              NULL, false),
+    JWT_CLASS("Jwt", "Jwt", "Jwt", NULL, jwt_members, NULL, false),
+    JWT_CLASS("JwtEncoder", "JwtEncoder", "JwtEncoder", NULL, jwt_encoder_members, NULL, true),
+    JWT_CLASS("JwtDecoder", "JwtDecoder", "JwtDecoder", NULL, jwt_decoder_members, NULL, true),
+    JWT_CLASS("NimbusJwtEncoder", "NimbusJwtEncoder", "NimbusJwtEncoder", "JwtEncoder", nimbus_encoder_members, NULL,
+              false),
+    JWT_CLASS("NimbusJwtEncoder.SecretKeyJwtEncoderBuilder", "SecretKeyJwtEncoderBuilder", "SecretKeyJwtEncoderBuilder",
+              NULL, secret_encoder_builder_members, NULL, false),
+    JWT_CLASS("NimbusJwtDecoder", "NimbusJwtDecoder", "NimbusJwtDecoder", "JwtDecoder", nimbus_decoder_members, NULL,
+              false),
+    JWT_CLASS("NimbusJwtDecoder.SecretKeyJwtDecoderBuilder", "SecretKeyJwtDecoderBuilder", "SecretKeyJwtDecoderBuilder",
+              NULL, secret_decoder_builder_members, NULL, false),
 };
 
 static const LibDef util_defs[] = {
@@ -4148,6 +4313,10 @@ static const struct {
     {"coil.boot.Service", LIB_COMPONENT},
     {"coil.boot.Repository", LIB_COMPONENT},
     {"coil.boot.Autowired", LIB_AUTOWIRED},
+    {"coil.boot.Configuration", LIB_COMPONENT},
+    {"coil.boot.Bean", LIB_BEAN},
+    {"coil.boot.Primary", LIB_PRIMARY},
+    {"coil.boot.Qualifier", LIB_QUALIFIER},
     {"coil.web.RestController", LIB_REST_CONTROLLER},
     {"coil.web.RouteMapping", LIB_ROUTE},
     {"coil.web.httpMethod.Get", LIB_ROUTE},
@@ -5425,6 +5594,12 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
             } else if (lk == LIB_PARAM) {
                 error(S, an->span, "@%s is only allowed on a parameter of a repository method",
                       qualname_str(S, &an->name));
+            } else if (lk == LIB_QUALIFIER || lk == LIB_VALUE) {
+                /* The container's: checked once constructors are chosen (prepare_injection). */
+                if (!ms->wires) ms->wires = zalloc(S, m->param_count * sizeof *ms->wires);
+                const Annotation **slot = lk == LIB_QUALIFIER ? &ms->wires[k].qualifier_ann : &ms->wires[k].value_ann;
+                if (*slot) error(S, an->span, "duplicate annotation '@%s'", qualname_str(S, &an->name));
+                *slot = an;
             } else if (lk != LIB_NONE) {
                 error(S, an->span, "annotation '@%s' cannot be used on a parameter", qualname_str(S, &an->name));
             }
@@ -5576,7 +5751,7 @@ static void generate_accessors(Sema *S, ClassSym *c, FieldVec *fields, MethodVec
             const AccessorSpec *cls = setter ? class_set : class_get;
             const AccessorSpec *spec = own->on ? own : (cls->on && !is_static) ? cls : NULL;
             if (!spec || spec->none || f->type.kind == TY_ERROR) continue;
-            if (setter && ((f->modifiers & MOD_FINAL) || f->autowired)) {
+            if (setter && ((f->modifiers & MOD_FINAL) || f->autowired || f->shared)) {
                 if (own->on) {
                     error(S, f->decl->name_span, "cannot generate a setter for final field '" SV_FMT "'",
                           SV_ARG(f->name));
@@ -5840,11 +6015,32 @@ static void check_autowired_field(Sema *S, ClassSym *c, FieldSym *f, const Annot
         error(S, f->decl->init->span, "@Autowired field '" SV_FMT "' cannot have an initializer", SV_ARG(f->name));
     } else if (f->type.kind == TY_ERROR) {
         /* reported */
-    } else if (f->type.kind != TY_OBJECT || f->type.cls->library != LIB_NONE) {
-        error(S, f->decl->type->span, "@Autowired field '" SV_FMT "' must have a component type, not '%s'",
+    } else if (f->type.kind != TY_OBJECT) {
+        error(S, f->decl->type->span, "@Autowired field '" SV_FMT "' must have a bean's type, not '%s'",
               SV_ARG(f->name), type_name(f->type));
     } else {
         f->autowired = true;
+    }
+}
+
+/* A @Bean method: its result is a bean of the application. Like Spring, any
+ * component can have them, not only a @Configuration class. */
+static void check_bean_method(Sema *S, ClassSym *c, MethodSym *m, const Annotation *a) {
+    if (!needs_component(S, c, a, "the container calls its @Bean methods")) return;
+    if (m->is_abstract || c->is_interface) {
+        error(S, m->decl->name_span, "@Bean method '" SV_FMT "' needs a body", SV_ARG(m->name));
+    } else if (m->tparam_count) {
+        error(S, m->decl->name_span, "@Bean method '" SV_FMT "' cannot have type parameters", SV_ARG(m->name));
+    } else if (m->varargs) {
+        error(S, m->decl->name_span, "@Bean method '" SV_FMT "' cannot take a variable number of arguments",
+              SV_ARG(m->name));
+    } else if (m->ret.kind == TY_ERROR) {
+        /* reported */
+    } else if (m->ret.kind != TY_OBJECT) {
+        error(S, m->decl->type->span, "@Bean method '" SV_FMT "' must return an object, not '%s'", SV_ARG(m->name),
+              type_name(m->ret));
+    } else {
+        m->bean_ann = a;
     }
 }
 
@@ -5942,12 +6138,20 @@ static void declare_members(Sema *S, ClassSym *c) {
         }
         if (k == LIB_COMPONENT || k == LIB_REST_CONTROLLER) {
             if (c->component_ann) {
-                error(S, a->span, "a class takes only one of @Component, @Service, @Repository and @RestController");
+                error(S, a->span, "a class takes only one of @Component, @Service, @Repository, @Configuration and "
+                                  "@RestController");
                 continue;
             }
             c->component_ann = a;
             c->is_component = true;
             c->is_controller = k == LIB_REST_CONTROLLER;
+            c->is_configuration = sv_eq_cstr(annotation_simple(a), "Configuration");
+            continue;
+        }
+        if (k == LIB_PRIMARY) {
+            if (a->arg_count) error(S, a->span, "@Primary takes no arguments");
+            if (c->primary_ann) error(S, a->span, "duplicate annotation '@Primary'");
+            c->primary_ann = a;
             continue;
         }
         if (k == LIB_ROUTE) {
@@ -5975,7 +6179,8 @@ static void declare_members(Sema *S, ClassSym *c) {
         if (k == LIB_VALUE || k == LIB_POST_CONSTRUCT || k == LIB_PRE_DESTROY || k == LIB_AUTOWIRED ||
             k == LIB_WEB_PARAM || k == LIB_ID || k == LIB_GENERATED || k == LIB_COLUMN || k == LIB_TRANSIENT ||
             k == LIB_QUERY || k == LIB_MODIFYING || k == LIB_PARAM || k == LIB_RELATION || k == LIB_JOIN_COLUMN ||
-            k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS) {
+            k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
+            k == LIB_BEAN || k == LIB_QUALIFIER) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -5995,6 +6200,10 @@ static void declare_members(Sema *S, ClassSym *c) {
     }
     if (c->prefix_ann && !c->is_controller) {
         error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
+    }
+    if (c->primary_ann && !c->is_component && !c->is_repository) {
+        error(S, c->primary_ann->span, "@Primary is only supported on a component, or a @Bean method");
+        c->primary_ann = NULL;
     }
     if (c->is_repository && (c->is_application || c->is_controller)) {
         error(S, d->name_span, "repository '%s' cannot be @%s", c->qualified,
@@ -6021,7 +6230,8 @@ static void declare_members(Sema *S, ClassSym *c) {
         const Annotation *value_ann = NULL, *post = NULL, *pre = NULL, *autowired = NULL, *route = NULL,
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
-                         *join_column = NULL, *join_table = NULL, *scheduled = NULL;
+                         *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
+                         *qualifier = NULL, *ctor_autowired = NULL;
         JsonInfo json = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
@@ -6051,6 +6261,17 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
                 if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
                 autowired = a;
+            } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_CONSTRUCTOR) {
+                if (ctor_autowired) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (a->arg_count) error(S, a->span, "@Autowired takes no arguments");
+                ctor_autowired = a;
+            } else if (lk == LIB_QUALIFIER && m->kind == MEMBER_FIELD) {
+                if (qualifier) error(S, a->span, "duplicate annotation '@%s'", an);
+                qualifier = a;
+            } else if ((lk == LIB_BEAN || lk == LIB_PRIMARY) && m->kind == MEMBER_METHOD) {
+                const Annotation **slot = lk == LIB_BEAN ? &bean : &primary;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
             } else if (lk == LIB_OVERRIDE && m->kind == MEMBER_METHOD) {
                 if (override_ann) error(S, a->span, "duplicate annotation '@%s'", an);
                 if (a->arg_count) error(S, a->span, "@Override takes no arguments");
@@ -6103,7 +6324,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_TRANSIENT || lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_PARAM ||
                        lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
-                       lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED) {
+                       lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
+                       lk == LIB_QUALIFIER) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -6132,6 +6354,9 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             if (m->compact && !c->is_record) error(S, m->name_span, "only a record has a compact constructor");
             MethodSym *ms = declare_method(S, c, m);
+            if (ctor_autowired && needs_component(S, c, ctor_autowired, "the container calls its constructor")) {
+                ms->autowired_ann = ctor_autowired;
+            }
             bool dup = false;
             for (size_t k = 0; k < ctors.len && !dup; k++) dup = same_params(ctors.items[k], ms);
             if (dup) {
@@ -6187,6 +6412,11 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->json = json;
             if (value_ann) check_value_field(S, c, f, value_ann);
             if (autowired) check_autowired_field(S, c, f, autowired, value_ann != NULL);
+            if (qualifier && !autowired) {
+                error(S, qualifier->span, "@Qualifier on a field needs @Autowired");
+            } else if (qualifier) {
+                f->wire.qualifier_ann = qualifier;
+            }
             vec_push(&fields, f);
             vec_push(&field_get, get);
             vec_push(&field_set, set);
@@ -6206,6 +6436,17 @@ static void declare_members(Sema *S, ClassSym *c) {
             if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
             if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
             if (scheduled && check_scheduled(S, c, ms, scheduled)) ms->scheduled_ann = scheduled;
+            if (bean) check_bean_method(S, c, ms, bean);
+            if (primary && !ms->bean_ann) {
+                if (bean) {
+                    /* reported */
+                } else {
+                    error(S, primary->span, "@Primary on a method needs @Bean");
+                }
+            } else if (primary) {
+                if (primary->arg_count) error(S, primary->span, "@Primary takes no arguments");
+                ms->primary_ann = primary;
+            }
             if ((m->modifiers & MOD_SYNCHRONIZED) && ms->is_abstract) {
                 error(S, m->name_span, "%s method '" SV_FMT "' cannot be 'synchronized'",
                       c->is_interface ? "interface" : "abstract", SV_ARG(m->name));
@@ -6268,16 +6509,25 @@ static void declare_members(Sema *S, ClassSym *c) {
     }
     for (size_t k = 0; k < ctors.len; k++) ctors.items[k]->overload = (unsigned)k + 1;
     if (is_bean_class(c) && !c->is_repository) {
-        /* Like Spring, the application class is instantiated as a bean. */
+        /* Like Spring: the @Autowired constructor, else the only one, else
+         * the no-argument one. The application class is a bean too. */
+        for (size_t k = 0; k < ctors.len; k++) {
+            if (!ctors.items[k]->autowired_ann) continue;
+            if (c->boot_ctor) {
+                error(S, ctors.items[k]->autowired_ann->span,
+                      "class '%s' has more than one @Autowired constructor; the container calls one", c->qualified);
+            } else {
+                c->boot_ctor = ctors.items[k];
+            }
+        }
+        if (!c->boot_ctor && ctors.len == 1) c->boot_ctor = ctors.items[0];
         for (size_t k = 0; k < ctors.len && !c->boot_ctor; k++) {
             if (ctors.items[k]->param_count == 0) c->boot_ctor = ctors.items[k];
         }
-        if (!c->boot_ctor && c->is_application) {
-            error(S, d->name_span, "@Application class '%s' needs a no-argument constructor", c->qualified);
-        } else if (!c->boot_ctor) {
-            error(S, d->name_span,
-                  "component '%s' needs a no-argument constructor (constructor injection is not supported yet)",
-                  c->qualified);
+        if (!c->boot_ctor) {
+            error(S, d->name_span, "%s '%s' has several constructors and none without parameters; mark the one the "
+                  "container calls with @Autowired",
+                  c->is_application ? "@Application class" : "component", c->qualified);
         }
     }
 
@@ -6690,7 +6940,7 @@ static void order_containment(Sema *S, ClassSym *c, ClassVec *out) {
     for (size_t i = 0; i < c->field_count; i++) {
         FieldSym *f = c->fields[i];
         if (is_static_field(f) || f->type.kind != TY_OBJECT || f->is_logger) continue;
-        if (f->autowired) continue; /* a shared reference, not contained */
+        if (f->autowired || f->shared) continue; /* a shared reference, not contained */
         order_field_type(S, c, f, f->type, out);
     }
     c->visit = 2;
@@ -6727,6 +6977,7 @@ static void check_method_body(Sema *S, MethodSym *m) {
         l.name = p->name;
         l.type = m->params[k];
         l.is_final = p->is_final;
+        l.shared = m->shared_params && m->shared_params[k];
         vec_push(&S->locals, l);
     }
     const Stmt *body = m->decl->body;
@@ -7971,6 +8222,48 @@ static void fold_scheduled(Sema *S, MethodSym *m) {
     m->schedule = text;
 }
 
+static const char *fold_qualifier(Sema *S, const Annotation *a) {
+    ArgSpec spec[] = {{"value", NULL, NULL}};
+    if (!annotation_args(S, a, spec, 1)) return NULL;
+    const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    if (spec[0].value && !name) return NULL; /* reported */
+    if (!name || !name[0]) {
+        error(S, a->span, "@Qualifier takes the bean's name: @Qualifier(\"userService\")");
+        return NULL;
+    }
+    return name;
+}
+
+/* The annotations of a bean's injection points, and @Bean's name. */
+static void fold_injection(Sema *S, ClassSym *c) {
+    for (size_t i = 0; i < c->field_count; i++) {
+        Wire *w = &c->fields[i]->wire;
+        if (w->qualifier_ann) w->qualifier = fold_qualifier(S, w->qualifier_ann);
+    }
+    for (size_t pass = 0; pass < 2; pass++) {
+        size_t n = pass ? c->method_count : c->ctor_count;
+        for (size_t j = 0; j < n; j++) {
+            MethodSym *m = pass ? c->methods[j] : c->ctors[j];
+            if (m->owner != c) continue;
+            for (size_t k = 0; m->wires && k < m->param_count; k++) {
+                Wire *w = &m->wires[k];
+                if (w->qualifier_ann) w->qualifier = fold_qualifier(S, w->qualifier_ann);
+                if (w->value_ann) {
+                    w->value = fold_string(S, w->value_ann, w->value_ann->args[0].value);
+                    if (!w->value) w->value_ann = NULL; /* reported */
+                }
+            }
+            if (!m->bean_ann) continue;
+            m->bean_name = arena_strndup(S->arena, m->name.ptr, m->name.len);
+            ArgSpec spec[] = {{"value", "name", NULL}};
+            if (annotation_args(S, m->bean_ann, spec, 1) && spec[0].value) {
+                const char *name = fold_string(S, m->bean_ann, spec[0].value);
+                if (name && name[0]) m->bean_name = name;
+            }
+        }
+    }
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -7994,6 +8287,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
             if (name && name[0]) c->bean_name = name;
         }
     }
+    fold_injection(S, c);
     c->route_prefix = "";
     if (c->prefix_ann) {
         ArgSpec spec[] = {{"value", "path", NULL}};
@@ -8015,32 +8309,128 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     fold_entity(S, c);
 }
 
-/* ---- Pass 6: components and their wiring ------------------------------------ */
+/* ---- Dependency injection: shared parameters and fields -------------------- */
 
-/* Field-injection cycles (Spring Boot 2.6+ refuses them at startup). */
-static void check_dependency_cycle(Sema *S, ClassSym *c, ClassVec *path) {
-    if (c->wire_visit == 2) return;
-    c->wire_visit = 1;
-    vec_push(path, c);
-    for (size_t i = 0; i < c->field_count; i++) {
-        FieldSym *f = c->fields[i];
-        if (!f->autowired || !is_bean_class(f->type.cls)) continue;
-        ClassSym *d = f->type.cls;
-        if (d->wire_visit == 1) {
-            StrBuf chain = {0};
-            size_t from = 0;
-            while (path->items[from] != d) from++;
-            for (size_t k = from; k < path->len; k++) sb_printf(&chain, "%s -> ", path->items[k]->qualified);
-            sb_append(&chain, d->qualified);
-            error_in(S, c->file, f->decl->name_span, "circular dependency between components: %s", chain.data);
-            sb_free(&chain);
+/* Can a value of type t be a bean, so that a parameter of it shares one?
+ * Project classes and interfaces that a component is, or that a @Bean method
+ * returns. */
+static bool is_component_type(Sema *S, Type t) {
+    if (t.kind != TY_OBJECT || t.cls->library != LIB_NONE || t.cls->tparam_count) return false;
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        if (is_bean_class(c) && !c->tparam_count && is_subtype(ty_cls(TY_OBJECT, c), t)) return true;
+        for (size_t k = 0; is_bean_class(c) && k < c->method_count; k++) {
+            const MethodSym *m = c->methods[k];
+            if (m->bean_ann && is_subtype(m->ret, t)) return true;
+        }
+    }
+    return false;
+}
+
+/* this.f = p, or f = p, as a top-level statement of a constructor: the
+ * field's name, if p is the parameter. */
+static bool sets_field_from(const Stmt *s, StrView param, const MethodSym *m, StrView *field) {
+    if (s->kind != STMT_EXPR || s->as.expr->kind != EXPR_ASSIGN || s->as.expr->as.assign.compound) return false;
+    const Expr *t = s->as.expr->as.assign.target, *v = s->as.expr->as.assign.value;
+    if (v->kind != EXPR_NAME || !sv_eq(v->as.name, param)) return false;
+    if (t->kind == EXPR_MEMBER && t->as.member.object->kind == EXPR_THIS && !t->as.member.object->outer) {
+        *field = t->as.member.name;
+        return true;
+    }
+    if (t->kind != EXPR_NAME) return false;
+    for (size_t k = 0; k < m->param_count; k++) {
+        if (sv_eq(m->decl->params[k].name, t->as.name)) return false; /* a parameter, not the field */
+    }
+    *field = t->as.name;
+    return true;
+}
+
+static void check_injected_params(Sema *S, ClassSym *c, MethodSym *m) {
+    bool injected = m->bean_ann || m == c->boot_ctor;
+    for (size_t k = 0; m->wires && k < m->param_count; k++) {
+        Wire *w = &m->wires[k];
+        const Annotation *a = w->qualifier_ann ? w->qualifier_ann : w->value_ann;
+        if (!a) continue;
+        if (!injected) {
+            error_in(S, c->file, a->span, "@%s on a parameter is only supported in the constructor that the container "
+                     "calls, or a @Bean method", qualname_str(S, &a->name));
+            w->qualifier_ann = w->value_ann = NULL;
             continue;
         }
-        check_dependency_cycle(S, d, path);
+        if (w->qualifier_ann && w->value_ann) {
+            error_in(S, c->file, w->value_ann->span, "a parameter cannot be both @Value and @Qualifier");
+            w->value_ann = NULL;
+        }
+        if (w->value_ann && (w->value_ann->arg_count != 1 ||
+                             (w->value_ann->args[0].name.len && !sv_eq_cstr(w->value_ann->args[0].name, "value")))) {
+            error_in(S, c->file, w->value_ann->span,
+                     "@Value takes one argument: a property expression such as \"${server.port}\"");
+            w->value_ann = NULL;
+        } else if (w->value_ann && m->params[k].kind != TY_ERROR && !value_type_ok(S, m->params[k])) {
+            error_in(S, c->file, m->decl->params[k].span,
+                     "@Value cannot convert to '%s'; use String, Int, Double, Float, Boolean, Char, or a List or Set "
+                     "of those", type_name(m->params[k]));
+            w->value_ann = NULL;
+        }
     }
-    path->len--;
-    c->wire_visit = 2;
+    if (!injected) return;
+    if (!m->wires) m->wires = zalloc(S, (m->param_count ? m->param_count : 1) * sizeof *m->wires);
+    for (size_t k = 0; k < m->param_count; k++) {
+        Type t = m->params[k];
+        if (m->wires[k].value_ann || t.kind == TY_ERROR || t.kind == TY_OBJECT) continue;
+        error_in(S, c->file, m->decl->params[k].span,
+                 "parameter '" SV_FMT "' of type '%s' needs @Value(\"${...}\"): the container passes beans, which are "
+                 "objects", SV_ARG(m->decl->params[k].name), type_name(t));
+    }
 }
+
+/* Before bodies are checked: which constructor and @Bean parameters share a
+ * bean, and which fields constructors set from them (those share it too). */
+static void prepare_injection(Sema *S) {
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        S->file = c->file;
+        bool plain = !c->is_record && !c->is_enum && !c->is_interface && !c->is_anon && !c->tparam_count;
+        for (size_t pass = 0; pass < 2; pass++) {
+            size_t n = pass ? c->method_count : c->ctor_count;
+            for (size_t j = 0; j < n; j++) {
+                MethodSym *m = pass ? c->methods[j] : c->ctors[j];
+                if (m->owner != c || !m->decl) continue;
+                if (pass && !m->bean_ann) {
+                    if (m->wires) check_injected_params(S, c, m); /* reports misplaced annotations */
+                    continue;
+                }
+                check_injected_params(S, c, m);
+                if (!plain && !m->bean_ann) continue;
+                for (size_t k = 0; k < m->param_count; k++) {
+                    if (m->wires && m->wires[k].value_ann) continue;
+                    if (!is_component_type(S, m->params[k])) continue;
+                    if (!m->shared_params) m->shared_params = zalloc(S, m->param_count * sizeof *m->shared_params);
+                    m->shared_params[k] = true;
+                }
+                if (pass || !m->shared_params || !m->decl->body) continue;
+                const Stmt *body = m->decl->body;
+                for (size_t k = 0; k < m->param_count; k++) {
+                    if (!m->shared_params[k]) continue;
+                    for (size_t st = 0; st < body->as.block.count; st++) {
+                        StrView name;
+                        if (!sets_field_from(body->as.block.items[st], m->decl->params[k].name, m, &name)) continue;
+                        for (size_t fi = 0; fi < c->field_count; fi++) {
+                            FieldSym *f = c->fields[fi];
+                            if (!sv_eq(f->name, name) || is_static_field(f) || f->autowired || f->value_ann || !f->decl ||
+                                f->decl->init) {
+                                continue;
+                            }
+                            if (is_component_type(S, f->type) && is_subtype(m->params[k], f->type)) f->shared = true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* ---- Pass 6: components and their wiring ------------------------------------ */
 
 /* Spring's scan order: by path, as a sorted directory listing has it
  * ("Bar.class" before "b/"). */
@@ -8153,6 +8543,212 @@ static void scan_entities(Sema *S, ClassSym *app) {
     vec_free(&found);
 }
 
+/* ---- Injection: which bean each injection point gets ------------------------ */
+
+typedef struct {
+    BeanDef *defs;
+    size_t count;
+    ClassSym *app;
+} Beans;
+
+/* Resolves one injection point of type t, as Spring does: by @Qualifier name;
+ * else the only bean of that type; else the @Primary one; else the one named
+ * like the field or parameter. `what` says where it is, as Spring's messages do. */
+static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name, const FileScope *file, Span span,
+                         const char *what) {
+    if (w->value_ann || t.kind != TY_OBJECT) return;
+    const char *tn = type_name(t);
+    const BeanDef *chosen = NULL;
+    if (w->qualifier) {
+        for (size_t i = 0; i < bs->count && !chosen; i++) {
+            if (strcmp(bs->defs[i].name, w->qualifier) == 0) chosen = &bs->defs[i];
+        }
+        if (!chosen) {
+            error_in(S, file, span, "%s required a bean of type '%s' named '%s' that could not be found in "
+                     "application '%s'", what, tn, w->qualifier, bs->app->qualified);
+            return;
+        }
+        if (!is_subtype(chosen->type, t)) {
+            error_in(S, file, span, "%s: bean '%s' is of type '%s', not '%s'", what, chosen->name,
+                     type_name(chosen->type), tn);
+            return;
+        }
+    } else {
+        Vec(const BeanDef *) found = {0};
+        for (size_t i = 0; i < bs->count; i++) {
+            if (is_subtype(bs->defs[i].type, t)) vec_push(&found, &bs->defs[i]);
+        }
+        if (found.len == 1) chosen = found.items[0];
+        for (size_t i = 0; found.len > 1 && i < found.len; i++) {
+            if (!found.items[i]->primary) continue;
+            if (chosen) {
+                error_in(S, file, span, "%s: more than one @Primary bean of type '%s' ('%s' and '%s')", what, tn,
+                         chosen->name, found.items[i]->name);
+                vec_free(&found);
+                return;
+            }
+            chosen = found.items[i];
+        }
+        for (size_t i = 0; found.len > 1 && !chosen && i < found.len; i++) {
+            if (sv_eq_cstr(name, found.items[i]->name)) chosen = found.items[i];
+        }
+        if (!found.len) {
+            error_in(S, file, span, "%s required a bean of type '%s' that could not be found: application '%s' scans "
+                     "package '%s' and its subpackages", what, tn, bs->app->qualified, bs->app->package);
+        } else if (!chosen) {
+            StrBuf names = {0};
+            for (size_t i = 0; i < found.len; i++) sb_printf(&names, "%s'%s'", i ? ", " : "", found.items[i]->name);
+            error_in(S, file, span, "%s required a single bean of type '%s', but %zu were found: %s; mark one with "
+                     "@Primary, or choose one with @Qualifier(\"name\")", what, tn, found.len, names.data);
+            sb_free(&names);
+        }
+        vec_free(&found);
+        if (!chosen) return;
+    }
+    if (w->bean && (strcmp(w->bean, chosen->name) != 0 || !type_eq(w->type, chosen->type))) {
+        error_in(S, file, span, "%s gets bean '%s' in application '%s', but '%s' in another; the applications must "
+                 "agree (choose one with @Qualifier(\"name\"))", what, chosen->name, bs->app->qualified, w->bean);
+        return;
+    }
+    w->bean = chosen->name;
+    w->type = chosen->type;
+}
+
+static const char *param_what(Sema *S, const MethodSym *m, size_t k) {
+    StrBuf b = {0};
+    if (m->bean_ann) {
+        sb_printf(&b, "Parameter %zu of method '" SV_FMT "' in '%s'", k, SV_ARG(m->name), m->owner->qualified);
+    } else {
+        sb_printf(&b, "Parameter %zu of constructor in '%s'", k, m->owner->qualified);
+    }
+    const char *out = arena_strndup(S->arena, b.data, b.len);
+    sb_free(&b);
+    return out;
+}
+
+static void resolve_params(Sema *S, const Beans *bs, MethodSym *m) {
+    for (size_t k = 0; m->wires && k < m->param_count; k++) {
+        resolve_wire(S, bs, &m->wires[k], m->params[k], m->decl->params[k].name, m->owner->file,
+                     m->decl->params[k].span, param_what(S, m, k));
+    }
+}
+
+/* What a bean needs first: the beans of its injection points, and a @Bean
+ * method's object. */
+typedef struct {
+    const char *bean;
+    const FileScope *file;
+    Span span;
+} WireEdge;
+typedef Vec(WireEdge) WireEdges;
+typedef Vec(BeanDef *) BeanPath;
+
+static void bean_edges(const BeanDef *d, WireEdges *out) {
+    out->len = 0;
+    const MethodSym *m = d->factory ? d->factory : d->cls->boot_ctor;
+    for (size_t k = 0; m && m->wires && k < m->param_count; k++) {
+        if (m->wires[k].bean) vec_push(out, ((WireEdge){m->wires[k].bean, m->owner->file, m->decl->params[k].span}));
+    }
+    if (d->factory && !is_static_method(d->factory) && d->cls->bean_name) {
+        vec_push(out, ((WireEdge){d->cls->bean_name, d->cls->file, d->factory->decl->name_span}));
+    }
+    for (size_t k = 0; !d->factory && k < d->cls->field_count; k++) {
+        const FieldSym *f = d->cls->fields[k];
+        if (f->autowired && f->wire.bean) vec_push(out, ((WireEdge){f->wire.bean, d->cls->file, f->decl->name_span}));
+    }
+}
+
+static BeanDef *bean_named(const Beans *bs, const char *name) {
+    for (size_t i = 0; i < bs->count; i++) {
+        if (strcmp(bs->defs[i].name, name) == 0) return &bs->defs[i];
+    }
+    return NULL;
+}
+
+/* Cycles between beans (Spring Boot 2.6+ refuses them at startup). */
+static void check_bean_cycle(Sema *S, const Beans *bs, BeanDef *d, BeanPath *path) {
+    if (d->visit == 2) return;
+    d->visit = 1;
+    vec_push(path, d);
+    WireEdges edges = {0};
+    bean_edges(d, &edges);
+    for (size_t i = 0; i < edges.len; i++) {
+        BeanDef *to = bean_named(bs, edges.items[i].bean);
+        if (!to) continue;
+        if (to->visit == 1) {
+            StrBuf chain = {0};
+            size_t from = 0;
+            while (path->items[from] != to) from++;
+            for (size_t k = from; k < path->len; k++) sb_printf(&chain, "%s -> ", path->items[k]->name);
+            sb_append(&chain, to->name);
+            error_in(S, edges.items[i].file, edges.items[i].span,
+                     "circular dependency between beans of application '%s': %s", bs->app->qualified, chain.data);
+            sb_free(&chain);
+            continue;
+        }
+        check_bean_cycle(S, bs, to, path);
+    }
+    vec_free(&edges);
+    path->len--;
+    d->visit = 2;
+}
+
+/* The application's bean definitions: its classes, then their @Bean methods.
+ * Then each injection point gets its bean. */
+static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
+    Vec(BeanDef) defs = {0};
+    for (size_t i = 0; i < classes->len; i++) {
+        ClassSym *c = classes->items[i];
+        if (!c->bean_name) continue;
+        BeanDef d = {c->bean_name, c, NULL, ty_cls(TY_OBJECT, c), c->primary_ann != NULL, 0};
+        vec_push(&defs, d);
+    }
+    for (size_t i = 0; i < classes->len; i++) {
+        ClassSym *c = classes->items[i];
+        for (size_t k = 0; k < c->method_count; k++) {
+            MethodSym *m = c->methods[k];
+            if (m->owner != c || !m->bean_ann || !m->bean_name) continue;
+            const BeanDef *same = NULL;
+            for (size_t j = 0; j < defs.len && !same; j++) {
+                if (strcmp(defs.items[j].name, m->bean_name) == 0) same = &defs.items[j];
+            }
+            if (same) {
+                error_in(S, c->file, m->bean_ann->span,
+                         "bean name '%s' of @Bean method '%s." SV_FMT "' is already the name of %s '%s' in application "
+                         "'%s'; name it with @Bean(\"...\")",
+                         m->bean_name, c->qualified, SV_ARG(m->name), same->factory ? "@Bean method" : "class",
+                         same->factory ? same->factory->owner->qualified : same->cls->qualified, app->qualified);
+                continue;
+            }
+            BeanDef d = {m->bean_name, c, m, m->ret, m->primary_ann != NULL, 0};
+            vec_push(&defs, d);
+        }
+    }
+    Beans bs = {defs.items, defs.len, app};
+    for (size_t i = 0; i < defs.len; i++) {
+        BeanDef *d = &defs.items[i];
+        if (d->factory) {
+            resolve_params(S, &bs, d->factory);
+            continue;
+        }
+        if (d->cls->boot_ctor && d->cls->boot_ctor->decl) resolve_params(S, &bs, d->cls->boot_ctor);
+        for (size_t k = 0; k < d->cls->field_count; k++) {
+            FieldSym *f = d->cls->fields[k];
+            if (!f->autowired) continue;
+            StrBuf what = {0};
+            sb_printf(&what, "Field '" SV_FMT "' in '%s'", SV_ARG(f->name), d->cls->qualified);
+            resolve_wire(S, &bs, &f->wire, f->type, f->name, d->cls->file, f->decl->type->span, what.data);
+            sb_free(&what);
+        }
+    }
+    BeanPath path = {0};
+    for (size_t i = 0; i < defs.len; i++) check_bean_cycle(S, &bs, &defs.items[i], &path);
+    vec_free(&path);
+    app->bean_defs = arena_memdup(S->arena, defs.items, defs.len * sizeof *defs.items);
+    app->bean_def_count = defs.len;
+    vec_free(&defs);
+}
+
 /* One application's context: the application class, then the components it
  * scans. Checks injection targets, bean names and mappings. */
 static void wire_application(Sema *S, ClassSym *app) {
@@ -8187,19 +8783,8 @@ static void wire_application(Sema *S, ClassSym *app) {
                      "repository '%s' is for entity '%s', which is not in package '%s' of application '%s', or below it",
                      b->qualified, b->entity_type.cls->qualified, app->package, app->qualified);
         }
-        for (size_t k = 0; k < b->field_count; k++) {
-            FieldSym *f = b->fields[k];
-            if (!f->autowired || !is_bean_class(f->type.cls)) continue;
-            bool found = false;
-            for (size_t j = 0; j < beans.len && !found; j++) found = beans.items[j] == f->type.cls;
-            if (!found) {
-                error_in(S, b->file, f->decl->name_span,
-                         "Field '" SV_FMT "' in '%s' required a bean of type '%s' that could not be found: "
-                         "application '%s' scans package '%s' and its subpackages",
-                         SV_ARG(f->name), b->qualified, f->type.cls->qualified, app->qualified, app->package);
-            }
-        }
     }
+    define_beans(S, app, &beans);
 
     /* Ambiguous mappings: the same method and path shape within this application. */
     Vec(MethodSym *) routes = {0};
@@ -8246,7 +8831,7 @@ static void find_monitors(Sema *S) {
         for (const ClassSym *s = c; s; s = s->superclass ? s->superclass->cls : NULL) {
             for (size_t k = 0; k < s->field_count; k++) {
                 const FieldSym *f = s->fields[k];
-                changes = changes || (f->changes && !is_static_field(f) && !f->autowired);
+                changes = changes || (f->changes && !is_static_field(f) && !f->autowired && !f->shared);
             }
             for (size_t k = 0; k < s->method_count; k++) changes = changes || s->methods[k]->kind == MK_SETTER;
         }
@@ -8257,26 +8842,6 @@ static void find_monitors(Sema *S) {
 }
 
 static void check_wiring(Sema *S) {
-    for (size_t i = 0; i < S->classes.len; i++) {
-        ClassSym *c = S->classes.items[i];
-        for (size_t k = 0; k < c->field_count; k++) {
-            FieldSym *f = c->fields[k];
-            if (f->autowired && !is_bean_class(f->type.cls)) {
-                error_in(S, c->file, f->decl->type->span,
-                         f->type.cls->is_interface
-                             ? "'%s' is not a component; inject the class that implements it, or let it extend "
-                               "JpaRepository<Entity, Id>"
-                             : "'%s' is not a component; annotate it with @Component, @Service or @Repository to "
-                               "inject it",
-                         f->type.cls->qualified);
-            }
-        }
-    }
-    ClassVec path = {0};
-    for (size_t i = 0; i < S->classes.len; i++) {
-        if (is_bean_class(S->classes.items[i])) check_dependency_cycle(S, S->classes.items[i], &path);
-    }
-    vec_free(&path);
     for (size_t i = 0; i < S->classes.len; i++) {
         if (!S->classes.items[i]->is_application) continue;
         wire_application(S, S->classes.items[i]);
@@ -8402,6 +8967,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_defs, sizeof security_defs / sizeof security_defs[0], LIB_UTIL);
+    make_lib_classes(&S, jwt_defs, sizeof jwt_defs / sizeof jwt_defs[0], LIB_UTIL);
     for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
         const char *q = annotation_defs[i].qualified;
         vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
@@ -8467,6 +9033,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
     for (size_t i = 0; i < S.classes.len; i++) declare_members(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) link_class(&S, S.classes.items[i]);
+    prepare_injection(&S);
     ClassVec def_order = {0};
     for (size_t i = 0; i < S.classes.len; i++) order_containment(&S, S.classes.items[i], &def_order);
     {

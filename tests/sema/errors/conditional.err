@@ -46,7 +46,7 @@ tests/sema/errors/conditional/src/c/Main.cl:32:9: error: operator '++' cannot be
 tests/sema/errors/conditional/src/c/Main.cl:33:9: error: cannot find symbol 'missing'
    33 |         missing--;
       |         ^~~~~~~
-tests/sema/errors/conditional/src/c/Main.cl:34:28: error: cannot assign to local variable 'i': a lambda uses it, so it must be final or effectively final
+tests/sema/errors/conditional/src/c/Main.cl:34:28: error: cannot assign to local variable 'i': a lambda or anonymous class uses it, so it must be final or effectively final
    34 |         Runnable q = () -> i++;
       |                            ^
 tests/sema/errors/conditional/src/c/Main.cl:35:9: error: method 'nothing()' expects 0 arguments, found 1

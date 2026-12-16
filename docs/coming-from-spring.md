@@ -60,10 +60,10 @@ version. Calling a method on a variable or field does act on the object itself, 
 
 | Shared, not copied | Because |
 | --- | --- |
-| `@Autowired` fields | Every component that injects `NoteService` sees the same one |
+| `@Autowired` fields, constructor and `@Bean` parameters of component types, and the fields a constructor sets from them | Every component that injects `NoteService` sees the same one |
 | `ApplicationContext`, `Environment`, `Request`, `Class` | They are handles to something the runtime owns |
 
-Only the `@Autowired` field itself is shared. `NoteService s = this.service;` copies the
+Only the injected field or parameter itself is shared. `NoteService s = this.service;` copies the
 whole service, including its data, so call methods on the field directly.
 
 ### What follows from this
@@ -143,7 +143,9 @@ local without an initializer starts as `null`, not `0`.
 | `@SpringBootApplication` | `@Application` | |
 | `SpringApplication.run` | `CoilApplication.run` | Also returns immediately. One program can run several applications |
 | `@Component`, `@Service`, `@Repository`, `@Value`, `@PostConstruct`, `@PreDestroy` | The same names in `coil.boot` | |
-| `@Autowired` | `@Autowired` | Fields only, and the field's type must be the component class or a repository, not another interface |
+| `@Autowired`, constructor injection | The same | Fields and constructors. Library-typed parameters get a copy of the bean |
+| `@Configuration`, `@Bean`, `@Qualifier`, `@Primary` | The same names in `coil.boot` | Calling a `@Bean` method directly creates a new object |
+| `ctx.getBean(Type.class)` | The same | Also `getBean(name, Type.class)`; not `getBean(name)` |
 | `application.properties` | `application.toml` | Compiled into the executable |
 | `spring.application.name`, `spring.main.*` | `coil.application.name`, `coil.main.*` | |
 | `logging.file.name`, `logging.logback.rollingpolicy.*` | [`[logs]`](applications.md#log-files) | `%d` works as in Logback. Rotation is by time, not by size |
@@ -157,7 +159,8 @@ local without an initializer starts as `null`, not `0`.
 | `spring.datasource.*`, `spring.jpa.hibernate.ddl-auto` | `database.*` | `ddl-auto` is `update` by default, and never drops anything |
 | HikariCP, `spring.datasource.hikari.*` | [BurnBabyBurn](database.md#the-connection-pool), `database.pool.*` | |
 | `@Scheduled`, `spring.task.scheduling.pool.size` | [`@Scheduled`](applications.md#scheduled-methods) in `coil.boot`, `coil.task.scheduling.pool.size` | |
-| `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder` | The same names in [`coil.security`](standard-library.md#security) | |
+| `PasswordEncoder` and its encoders, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators` | The same names in [`coil.security`](standard-library.md#security) | No ldap, MD4, MD5 or SHA encoders. The stored passwords and encrypted texts are Spring Security's |
+| `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC only (HS256, HS384, HS512). `withSecretKey` takes the secret as a `String` |
 | `DigestUtils`, `HmacUtils` of Commons Codec | The same names in `coil.security` | Texts only, as there are no byte arrays |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
@@ -178,9 +181,10 @@ local without an initializer starts as `null`, not `0`.
 
 ### Not available yet
 
-- Constructor injection, `@Bean`, `@Qualifier`, `@Primary`, injection by interface, `ctx.getBean`
+- Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
-- `@ExceptionHandler`, `@ResponseStatus`, validation, filters, Spring Security's logins and access rules, HTTPS, context paths
+- `@ExceptionHandler`, `@ResponseStatus`, validation, filters, Spring Security's logins and access rules (`SecurityFilterChain`), HTTPS, context paths
+- JWTs signed with RSA or EC keys, `JwtValidators` and JWK sets
 - Inheritance between entities, `@Embedded`, and lazy loading
 - JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers
 - `@Async`, AOP, testing support

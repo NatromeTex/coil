@@ -104,7 +104,7 @@ JsonProp *json_properties(const ClassSym *c, bool reading, size_t *count) {
     for (size_t i = 0; i < n; i++) {
         for (size_t k = 0; k < chain[i]->field_count; k++) {
             const FieldSym *f = chain[i]->fields[k];
-            if ((f->modifiers & MOD_STATIC) || f->autowired || f->is_logger) continue;
+            if ((f->modifiers & MOD_STATIC) || f->autowired || f->shared || f->is_logger) continue;
             char name[256];
             snprintf(name, sizeof name, SV_FMT, SV_ARG(f->name));
             raw_of(&raw, c, name)->field = f; /* it hides the superclass's */

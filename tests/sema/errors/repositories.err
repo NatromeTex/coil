@@ -124,12 +124,12 @@ tests/sema/errors/repositories/src/a/PersonRepository.cl:65:24: error: @Query me
 tests/sema/errors/repositories/src/a/Wrong.cl:5:18: error: repository 'a.Wrong' has ids of type 'String', but the @Id of entity 'a.Person' is 'Int'
     5 | public interface Wrong extends JpaRepository<Person, String> {
       |                  ^~~~~
-tests/sema/errors/repositories/src/a/Service1.cl:13:13: error: 'a.Plain' is not a component; inject the class that implements it, or let it extend JpaRepository<Entity, Id>
-   13 |     private Plain plain;
-      |             ^~~~~
 tests/sema/errors/repositories/src/a/Far.cl:6:18: error: repository 'a.Far' is for entity 'b.Elsewhere', which is not in package 'a' of application 'a.Main', or below it
     6 | public interface Far extends CrudRepository<Elsewhere, Int> {
       |                  ^~~
+tests/sema/errors/repositories/src/a/Service1.cl:13:13: error: Field 'plain' in 'a.Service1' required a bean of type 'a.Plain' that could not be found: application 'a.Main' scans package 'a' and its subpackages
+   13 |     private Plain plain;
+      |             ^~~~~
 tests/sema/errors/repositories/src/b/Elsewhere.cl:7:14: warning: entity 'b.Elsewhere' gets no table: it isn't in the package of an @Application class, or below it
     7 | public class Elsewhere {
       |              ^~~~~~~~~

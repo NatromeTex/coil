@@ -54,9 +54,10 @@ created are closed, and the program exits with code 1.
 | `getEnvironment()` | The settings, see [Configuration](#configuration) |
 | `close()` | Stops the application |
 | `isActive()`, `isRunning()`, `getId()`, `getStartupDate()` | Its state, name and start time (milliseconds) |
-| `containsBean(name)`, `getBeanDefinitionCount()`, `getBeanDefinitionNames()` | Which components it has |
+| `containsBean(name)`, `getBeanDefinitionCount()`, `getBeanDefinitionNames()` | Which beans it has |
+| `getBean(Type.class)`, `getBean(name, Type.class)` | A bean, see [Getting a bean in code](#getting-a-bean-in-code) |
 
-There is no `getBean`. `CoilApplication.exit(ctx)` closes the application and returns `0`.
+`CoilApplication.exit(ctx)` closes the application and returns `0`.
 
 ## Components
 
@@ -73,10 +74,12 @@ The application finds components in **its own package and the packages below it*
 `shop.ShopApp` as the application, `shop.orders.OrderService` is found and
 `billing.InvoiceService` is not.
 
-A component must be a concrete class with a no-argument constructor. The exception is an interface
-that extends `JpaRepository`, which Coil [implements for you](database.md#repositories).
+A component must be a concrete class. The exception is an interface that extends
+`JpaRepository`, which Coil [implements for you](database.md#repositories).
 
-### Injection with `@Autowired`
+### Constructor injection
+
+Give a component a constructor that takes the components it needs:
 
 ```java
 // src/shop/OrderRepository.cl
@@ -103,13 +106,15 @@ public class OrderRepository {
 // src/shop/OrderService.cl
 module shop;
 
-import coil.boot.Autowired;
 import coil.boot.Service;
 
 @Service
 public class OrderService {
-    @Autowired
-    OrderRepository repository;
+    private final OrderRepository repository;
+
+    public OrderService(OrderRepository repository) {
+        this.repository = repository;
+    }
 
     public Int place(String order) {
         repository.save(order);
@@ -118,19 +123,167 @@ public class OrderService {
 }
 ```
 
-- The field refers to the application's one `OrderRepository`, which everything that injects
-  it shares. This is the exception to Coil's rule that
+- The parameter refers to the application's one `OrderRepository`, which everything that
+  injects it shares. This is the exception to Coil's rule that
   [objects are copied](coming-from-spring.md#objects-are-values).
+- A field that the constructor sets from such a parameter (`this.repository = repository;`)
+  shares the component too. Only constructors can assign it.
 - Call methods on the field directly. `OrderRepository r = repository;` makes a separate
   copy, and orders saved to `r` are lost.
+- The container calls the constructor marked `@Autowired`. Without one it calls the only
+  constructor, or else the one without parameters.
+- A parameter of a builtin type needs [`@Value`](#reading-settings-with-value):
+  `OrderService(@Value("${shop.limit}") Int limit, OrderRepository repository)`.
+- This works for any class's constructor. `new OrderService(repository)` in a
+  [`@Bean` method](#bean-methods) shares `repository` too. A parameter shares when its type
+  is a component's class, an interface or superclass of one, or a type a `@Bean` method
+  returns.
+
+### Field injection with `@Autowired`
+
+```java
+@Service
+public class OrderService {
+    @Autowired
+    OrderRepository repository;
+}
+```
+
+- The field shares the component, like a constructor parameter does.
 - The field can't be assigned, can't be static and can't have an initializer.
-- Its type must be the component's class, or a [repository](database.md#repositories) interface.
-  Other interfaces can't be injected yet.
 - Injected fields are still `null` in the constructor. Use `@PostConstruct` for work that
   needs them.
 
+### Which bean is injected
+
+The type can be the component's class, an interface it implements, a superclass, a
+[repository](database.md#repositories) interface, or the type that a `@Bean` method returns.
+When several beans have that type:
+
+1. `@Qualifier("name")` on the field or parameter chooses one by name.
+2. Otherwise the bean marked `@Primary` is used.
+3. Otherwise the one whose name is the field's or parameter's name is used.
+
+```java
+// src/shop/Notifier.cl
+module shop;
+
+public interface Notifier {
+    String send(String text);
+}
+```
+
+```java
+// src/shop/MailNotifier.cl
+module shop;
+
+import coil.boot.Component;
+import coil.boot.Primary;
+
+@Component
+@Primary
+public class MailNotifier implements Notifier {
+    public String send(String text) {
+        return "mail: " + text;
+    }
+}
+```
+
+```java
+// src/shop/SmsNotifier.cl
+module shop;
+
+import coil.boot.Component;
+
+@Component
+public class SmsNotifier implements Notifier {
+    public String send(String text) {
+        return "sms: " + text;
+    }
+}
+```
+
+```java
+// src/shop/Alerts.cl
+module shop;
+
+import coil.boot.Qualifier;
+import coil.boot.Service;
+
+@Service
+public class Alerts {
+    private final Notifier usual;
+    private final Notifier urgent;
+
+    public Alerts(Notifier usual, @Qualifier("smsNotifier") Notifier urgent) {
+        this.usual = usual;   // MailNotifier: @Primary
+        this.urgent = urgent; // SmsNotifier
+    }
+}
+```
+
 Components are named after their class: `orderService`. Use `@Service("orders")` to choose
 another name, which you need when two components have the same simple name.
+
+### `@Bean` methods
+
+A `@Configuration` class creates beans from methods. That's useful for library classes, which
+you can't annotate:
+
+```java
+// src/shop/SecurityConfig.cl
+module shop;
+
+import coil.boot.Bean;
+import coil.boot.Configuration;
+import coil.security.BCryptPasswordEncoder;
+import coil.security.PasswordEncoder;
+
+@Configuration
+public class SecurityConfig {
+    @Bean
+    public PasswordEncoder passwordEncoder() {
+        return new BCryptPasswordEncoder();
+    }
+}
+```
+
+```java
+// src/shop/Accounts.cl
+module shop;
+
+import coil.boot.Service;
+import coil.security.PasswordEncoder;
+
+@Service
+public class Accounts {
+    private final PasswordEncoder encoder;
+
+    public Accounts(PasswordEncoder encoder) {
+        this.encoder = encoder;
+    }
+
+    public String hash(String password) {
+        return encoder.encode(password);
+    }
+}
+```
+
+- The bean is named after the method (`passwordEncoder`). Use `@Bean("name")` to choose
+  another name. `@Primary` works on the method too.
+- A `@Bean` method's parameters are injected like a constructor's.
+- Any component can have `@Bean` methods, and they can be `static`.
+- A parameter or field of a library type such as `PasswordEncoder` gets its own copy of the
+  bean. Only project classes and interfaces are shared.
+- Unlike Spring, calling one `@Bean` method from another creates a second object. Take the
+  bean as a parameter instead.
+
+### Getting a bean in code
+
+`ctx.getBean(OrderService.class)` and `ctx.getBean("orderService", OrderService.class)` return
+the application's bean. Methods you call on the result change the bean, and a variable you store
+it in has a copy. An interface or superclass works too; if several beans have it, the
+`@Primary` one is returned, else `NoUniqueBeanDefinitionException` is thrown.
 
 ### Checked when you compile
 
@@ -138,7 +291,8 @@ another name, which you need when two components have the same simple name.
 
 ```
 Field 'far' in 'g.Main' required a bean of type 'far.Far' that could not be found: application 'g.Main' scans package 'g' and its subpackages
-circular dependency between components: g.Repo -> g.Loop -> g.Repo
+Parameter 0 of constructor in 'g.Alerts' required a single bean of type 'g.Notifier', but 2 were found: 'mailNotifier', 'smsNotifier'; mark one with @Primary, or choose one with @Qualifier("name")
+circular dependency between beans of application 'g.Main': repo -> loop -> repo
 bean name 'dup' for class 'g.DupB' conflicts with class 'g.DupA' in application 'g.Main'; name one with @Service("...")
 ```
 

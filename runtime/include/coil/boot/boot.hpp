@@ -25,6 +25,7 @@
 #include <deque>
 #include <functional>
 #include <typeindex>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -67,13 +68,35 @@ class Context;
 
 namespace detail {
 
-// A bean definition of one context: created once, on first need.
+// A bean definition of one context: created once, on first need. `type` is
+// how it is stored: its class, or the return type of its @Bean method.
 struct BeanDef {
     String name, qualified;
     std::type_index type;
     std::function<std::shared_ptr<void>(Context &, BeanDef &)> create;
     std::shared_ptr<void> instance; // a shared_ptr<Nullable<T>>
     bool creating = false;
+    bool primary = false; // @Primary
+    // Hierarchy objects: the bean as a Poly, for getBean() by a supertype.
+    const Poly *(*poly)(const std::shared_ptr<void> &) = nullptr;
+    std::map<std::type_index, std::shared_ptr<void>> aliases; // getBean() by a supertype: Nullable<Super>
+};
+
+template <class B>
+auto poly_of() -> const Poly *(*)(const std::shared_ptr<void> &) {
+    if constexpr (std::is_base_of_v<Poly, B>) {
+        return [](const std::shared_ptr<void> &p) -> const Poly * {
+            const Nullable<B> &n = *static_cast<const Nullable<B> *>(p.get());
+            return n.is_null() ? nullptr : static_cast<const Poly *>(&n.unchecked());
+        };
+    } else {
+        return nullptr;
+    }
+}
+
+// A failure to inject a dependency, already described: not the constructor's.
+struct InjectionError : Panic {
+    explicit InjectionError(const Panic &p) : Panic(p) {}
 };
 
 inline const std::chrono::steady_clock::time_point process_start = std::chrono::steady_clock::now();
@@ -107,6 +130,7 @@ struct State {
     Int startup_date = 0;
     std::uint64_t number = 0;
     std::deque<BeanDef> beans;                     // in registration order
+    std::mutex aliases;                            // guards BeanDef::aliases
     std::vector<std::function<void()>> destroys;   // in creation order
     std::vector<web::Route> routes;
     std::unique_ptr<web::Server> server;
@@ -469,7 +493,13 @@ public:
     explicit Context(detail::State &s) : s_(s) {}
 
     template <class T>
-    void define(const char *name);
+    void define(const char *name, bool primary = false);
+    // A @Bean method's bean: make(ctx, injector) calls the method.
+    template <class R, class F>
+    void define_factory(const char *name, const char *qualified, const char *method, bool primary, F make);
+    // The bean with this name, stored as B (the compiler knows which).
+    template <class B>
+    std::shared_ptr<Nullable<B>> named(const char *name);
     template <class T>
     void route(const char *method, const char *path, const char *produces, const char *handler,
                void (*fn)(T &, web::Exchange &));
@@ -518,23 +548,65 @@ public:
 
     const detail::State &state() const { return ctx_.state(); }
 
-    // The shared bean (Spring's AutowiredFieldElement), created first if need be.
-    template <class D>
-    void autowire(const char *name, Shared<D> &slot) {
+    // An @Autowired field (Spring's AutowiredFieldElement): bean `bean`,
+    // stored as B, created first if need be.
+    template <class B, class D>
+    void autowire(const char *field, const char *bean, Shared<D> &slot) {
+        slot = share<D>(dependency<B>(bean, String("field '") + field + "'"));
+    }
+    // A constructor or @Bean method parameter of a component type: shares the bean.
+    template <class B, class D>
+    Shared<D> shared(const char *where, const char *bean) {
+        return share<D>(dependency<B>(bean, where));
+    }
+    // A parameter of a library type: a copy of the bean.
+    template <class B, class D>
+    Nullable<D> copy(const char *where, const char *bean) {
+        return Nullable<D>(*dependency<B>(bean, where));
+    }
+    // A parameter with @Value.
+    template <class F>
+    Nullable<F> value(const char *where, const char *expr) {
+        String text;
+        Nullable<F> out;
         try {
-            slot = Shared<D>(ctx_.template get<D>());
+            std::vector<String> visiting;
+            text = ctx_.state().resolve(expr, true, visiting);
+            detail::convert(text, out);
+        } catch (const Panic &e) {
+            throw detail::InjectionError(detail::fail("UnsatisfiedDependencyException",
+                                              "Error creating bean with name '" + bean_ +
+                                                  "': Unsatisfied dependency expressed through " + where + ": " +
+                                                  e.what()));
+        }
+        return out;
+    }
+
+private:
+    template <class D, class B>
+    static Shared<D> share(std::shared_ptr<Nullable<B>> b) {
+        if constexpr (std::is_same_v<D, B>) {
+            return Shared<D>(std::move(b));
+        } else {
+            return Shared<D>(Shared<D>::alias(b));
+        }
+    }
+
+    template <class B>
+    std::shared_ptr<Nullable<B>> dependency(const char *bean, const String &where) {
+        try {
+            return ctx_.named<B>(bean);
         } catch (const Panic &e) {
             String why = e.what();
             for (const char *p : {"BeanCreationException: ", "UnsatisfiedDependencyException: "}) {
                 if (why.compare(0, std::strlen(p), p) == 0) why = why.substr(std::strlen(p));
             }
-            throw detail::fail("UnsatisfiedDependencyException", "Error creating bean with name '" + bean_ +
-                                                                      "': Unsatisfied dependency expressed through field '" +
-                                                                      name + "': " + why);
+            throw detail::InjectionError(detail::fail("UnsatisfiedDependencyException",
+                                              "Error creating bean with name '" + bean_ +
+                                                  "': Unsatisfied dependency expressed through " + where + ": " + why));
         }
     }
 
-private:
     Panic error(const char *field, const String &why) const {
         return detail::fail("BeanCreationException", "Error creating bean with name '" + bean_ +
                                                          "': Injection of @Value field '" + field + "' failed; " + why);
@@ -544,9 +616,41 @@ private:
 };
 
 template <class T>
-void Context::define(const char *name) {
+void Context::define(const char *name, bool primary) {
     s_.beans.push_back(detail::BeanDef{name, T::coil_qualified, std::type_index(typeid(T)), &Context::create<T>, nullptr,
-                                       false});
+                                       false, false, nullptr, {}});
+    s_.beans.back().primary = primary;
+    s_.beans.back().poly = detail::poly_of<T>();
+}
+
+template <class R, class F>
+void Context::define_factory(const char *name, const char *qualified, const char *method, bool primary, F make) {
+    auto create = [make, method](Context &ctx, detail::BeanDef &d) -> std::shared_ptr<void> {
+        Injector inject(ctx, d.name);
+        try {
+            return std::make_shared<Nullable<R>>(make(ctx, inject));
+        } catch (const detail::InjectionError &) {
+            throw;
+        } catch (const Panic &e) {
+            throw detail::fail("BeanCreationException", "Error creating bean with name '" + d.name +
+                                                            "': Failed to instantiate [" + d.qualified +
+                                                            "]: Factory method '" + method + "' threw exception; " +
+                                                            e.what());
+        }
+    };
+    s_.beans.push_back(detail::BeanDef{name, qualified, std::type_index(typeid(R)), create, nullptr, false, false, nullptr, {}});
+    s_.beans.back().primary = primary;
+    s_.beans.back().poly = detail::poly_of<R>();
+}
+
+template <class B>
+std::shared_ptr<Nullable<B>> Context::named(const char *name) {
+    for (detail::BeanDef &d : s_.beans) {
+        if (d.name != name) continue;
+        if (d.type != std::type_index(typeid(B))) break; // the compiler resolved it: a bug if so
+        return std::static_pointer_cast<Nullable<B>>(instance(d));
+    }
+    throw detail::fail("NoSuchBeanDefinitionException", String("No bean named '") + name + "' available");
 }
 
 template <class T>
@@ -614,15 +718,17 @@ inline std::shared_ptr<void> Context::instance(detail::BeanDef &d) {
 template <class T>
 std::shared_ptr<void> Context::create(Context &ctx, detail::BeanDef &d) {
     auto bean = std::make_shared<Nullable<T>>();
+    Injector inject(ctx, d.name);
     try {
-        *bean = T::coil_boot_new();
+        *bean = T::coil_boot_new(inject); // the constructor's dependencies first
+    } catch (const detail::InjectionError &) {
+        throw;
     } catch (const Panic &e) {
         throw detail::fail("BeanCreationException", "Error creating bean with name '" + d.name +
                                                         "': Failed to instantiate [" + d.qualified +
                                                         "]: Constructor threw exception; " + e.what());
     }
     T &obj = bean->get("bean");
-    Injector inject(ctx, d.name);
     obj.coil_boot_inject(inject);
     obj.coil_boot_init(d.name);
     String name = d.name;
@@ -659,6 +765,67 @@ inline void destroy_call(const String &bean, const char *method, Fn &&fn) {
 }
 
 // ---- Environment / ApplicationContext (handles) -------------------------------
+
+namespace detail {
+
+// ApplicationContext.getBean: by type, which can be a supertype of the bean,
+// and by name if given.
+template <class T>
+Nullable<T> &find_bean(State &s, const String *name) {
+    auto matches = [](BeanDef &d) {
+        if (d.type == std::type_index(typeid(T))) return true;
+        if constexpr (std::is_base_of_v<Poly, T> && is_poly<T>::value) {
+            const Poly *p = d.poly ? d.poly(d.instance) : nullptr;
+            return p && dynamic_cast<const T *>(p) != nullptr;
+        }
+        return false;
+    };
+    const String type = rt::class_name_of<T>();
+    std::vector<BeanDef *> found;
+    for (BeanDef &d : s.beans) {
+        if (!d.instance || (name && d.name != *name)) continue;
+        if (matches(d)) {
+            found.push_back(&d);
+        } else if (name) {
+            throw fail("BeanNotOfRequiredTypeException", "Bean named '" + *name + "' is expected to be of type '" + type +
+                                                             "' but was actually of type '" + d.qualified + "'");
+        }
+    }
+    if (found.size() > 1) {
+        std::vector<BeanDef *> primary;
+        for (BeanDef *d : found) {
+            if (d->primary) primary.push_back(d);
+        }
+        if (primary.size() == 1) found = primary;
+    }
+    if (found.empty()) {
+        throw fail("NoSuchBeanDefinitionException",
+                   name ? "No bean named '" + *name + "' available" : "No qualifying bean of type '" + type + "' available");
+    }
+    if (found.size() > 1) {
+        String names;
+        for (BeanDef *d : found) names += (names.empty() ? "" : ",") + d->name;
+        throw fail("NoUniqueBeanDefinitionException", "No qualifying bean of type '" + type +
+                                                          "' available: expected single matching bean but found " +
+                                                          rt::str(static_cast<Int>(found.size())) + ": " + names);
+    }
+    BeanDef &d = *found[0];
+    if (d.type == std::type_index(typeid(T))) return *std::static_pointer_cast<Nullable<T>>(d.instance);
+    if constexpr (std::is_base_of_v<Poly, T> && is_poly<T>::value) {
+        std::lock_guard<std::mutex> lock(s.aliases);
+        std::shared_ptr<void> &slot = d.aliases[std::type_index(typeid(T))];
+        if (!slot) {
+            T *object = dynamic_cast<T *>(const_cast<Poly *>(d.poly(d.instance)));
+            auto holder = std::make_shared<std::pair<std::shared_ptr<void>, Nullable<T>>>(d.instance,
+                                                                                          Nullable<T>::borrow(object));
+            slot = std::shared_ptr<void>(holder, &holder->second);
+        }
+        return *static_cast<Nullable<T> *>(slot.get());
+    }
+    throw fail("NoSuchBeanDefinitionException", "No qualifying bean of type '" + type + "' available");
+}
+
+} // namespace detail
 
 class Environment : public Object {
 public:
@@ -720,6 +887,16 @@ public:
             if (d.name == n) return true;
         }
         return false;
+    }
+    // The bean itself, as with an @Autowired field: methods called on the
+    // result change the bean, and a variable that it is stored in has a copy.
+    template <class T>
+    Nullable<T> &getBean(const Nullable<lang::Class<T>> &) {
+        return detail::find_bean<T>(*s_, nullptr);
+    }
+    template <class T>
+    Nullable<T> &getBean(const Nullable<String> &name, const Nullable<lang::Class<T>> &) {
+        return detail::find_bean<T>(*s_, &rt::need(name, "getBean() name is null"));
     }
     Nullable<Int> getBeanDefinitionCount() { return static_cast<Int>(s_->beans.size()); }
     Nullable<util::List<String>> getBeanDefinitionNames() {

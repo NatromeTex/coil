@@ -37,7 +37,7 @@ tests/sema/errors/lambdas/src/l/Main.cl:79:39: error: missing return statement i
 tests/sema/errors/lambdas/src/l/Main.cl:82:48: error: cannot convert 'Int' to 'String' in lambda result
    82 |         Function<Int, String> badResult = x -> x + 1;
       |                                                ^~~~~
-tests/sema/errors/lambdas/src/l/Main.cl:86:9: error: cannot assign to local variable 'counter': a lambda uses it, so it must be final or effectively final
+tests/sema/errors/lambdas/src/l/Main.cl:86:9: error: cannot assign to local variable 'counter': a lambda or anonymous class uses it, so it must be final or effectively final
    86 |         counter = 1;
       |         ^~~~~~~
 tests/sema/errors/lambdas/src/l/Main.cl:89:42: error: local variable 'later' is assigned after its declaration, so a lambda cannot use it (variables a lambda uses must be final or effectively final)

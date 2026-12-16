@@ -303,6 +303,11 @@ static void emit_value(Gen *g, const Expr *e) {
 
 static void emit_any(Gen *g, const Expr *e) { emit_expr(g, e); }
 
+/* Set while emitting a shared bean's handle (::coil::Shared) rather than the bean. */
+static bool raw_shared;
+
+static bool is_shared_field(const FieldSym *f) { return f->autowired || f->shared; }
+
 /* A field's C++ name; renamed when a generated getter (Lombok's isActive()
  * for a Boolean field named isActive) has the same name. */
 static void emit_field_name(Gen *g, const FieldSym *f) {
@@ -331,7 +336,7 @@ static void emit_field_ref(Gen *g, const FieldSym *f, const Expr *object) {
         sb_append(g->out, "::");
     }
     emit_field_name(g, f);
-    if (f->autowired) sb_append(g->out, ".ref()"); /* the container's shared bean */
+    if (is_shared_field(f) && !raw_shared) sb_append(g->out, ".ref()"); /* the container's shared bean */
 }
 
 /* "..." Coil string literal -> ::coil::String("...", byte_count). */
@@ -369,6 +374,23 @@ static bool is_builtin_type(Type t) {
  * argument for a builtin-typed parameter is converted to exactly that type,
  * and C++ picks the overload sema chose. `recv`, if given, comes first: the
  * receiver of a builtin type's method ("s".length() -> length("s")). */
+/* A value for a ::coil::Shared<T>: the same bean when `v` is one (a shared
+ * parameter or field), else a copy of it that the handle owns. */
+static void emit_shared_value(Gen *g, Type t, const Expr *v) {
+    sb_append(g->out, "::coil::Shared<");
+    emit_type(g, t);
+    sb_append(g->out, ">(");
+    bool handle = (v->kind == EXPR_NAME && v->ref == REF_LOCAL && v->shared) ||
+                  ((v->kind == EXPR_NAME || v->kind == EXPR_MEMBER) && v->ref == REF_FIELD &&
+                   is_shared_field(v->sym.field) &&
+                   (v->kind == EXPR_NAME || (v->as.member.object->kind == EXPR_THIS && !v->as.member.object->outer)));
+    bool saved = raw_shared;
+    raw_shared = handle;
+    emit_any(g, v);
+    raw_shared = saved;
+    sb_append(g->out, ")");
+}
+
 static void emit_args_with(Gen *g, const Expr *e, const ExprList *args, const Expr *recv) {
     const MethodSym *m = e->kind == EXPR_CALL ? e->as.call.callee->sym.method : e->sym.method;
     bool library = m && m->owner->library != LIB_NONE && m->owner->library != LIB_LOGGER;
@@ -380,7 +402,9 @@ static void emit_args_with(Gen *g, const Expr *e, const ExprList *args, const Ex
     size_t fixed = e->packed ? e->pack_from : args->count;
     for (size_t i = 0; i < fixed; i++) {
         if (i) sb_append(g->out, ", ");
-        if (library && i < m->param_count && is_builtin_type(m->params[i])) {
+        if (m && m->shared_params && i < m->param_count && m->shared_params[i]) {
+            emit_shared_value(g, m->params[i], args->items[i]);
+        } else if (library && i < m->param_count && is_builtin_type(m->params[i])) {
             emit_storage_type(g, m->params[i]);
             sb_append(g->out, "(");
             emit_any(g, args->items[i]);
@@ -596,11 +620,11 @@ static void emit_binary_plain(Gen *g, const Expr *e) {
     }
     if (e->type.kind == TY_BOOL && (op == TOK_AMP || op == TOK_PIPE || op == TOK_CARET)) {
         /* Both sides are evaluated (emit_binary orders them). */
-        sb_append(g->out, "::coil::Boolean(");
+        sb_append(g->out, "::coil::Boolean((static_cast<int>(");
         emit_value(g, l);
-        sb_printf(g->out, " %s ", op_text(op));
+        sb_printf(g->out, ") %s static_cast<int>(", op_text(op));
         emit_value(g, r);
-        sb_append(g->out, ")");
+        sb_append(g->out, ")) != 0)");
         return;
     }
     const char *helper = e->type.kind == TY_INT ? int_helper(op) : NULL;
@@ -934,6 +958,7 @@ static void emit_expr(Gen *g, const Expr *e) {
             if (e->anon_capture) sb_printf(g->out, "%s->coil_cap_", self_of(g)); /* a copy the anonymous class keeps */
             emit_ident(g, e->as.name);
             if (e->local_id) sb_printf(g->out, "_coilp%u", e->local_id); /* a pattern variable */
+            if (e->shared && !raw_shared) sb_append(g->out, ".ref()"); /* a bean the parameter shares */
         }
         break;
     case EXPR_MEMBER: emit_field_ref(g, e->sym.field, e->as.member.object); break;
@@ -1033,6 +1058,18 @@ static void emit_expr(Gen *g, const Expr *e) {
             sb_append(g->out, "; }(");
             emit_target(g, e->as.assign.target);
             sb_append(g->out, ")");
+            break;
+        }
+        if ((e->as.assign.target->kind == EXPR_NAME || e->as.assign.target->kind == EXPR_MEMBER) &&
+            e->as.assign.target->ref == REF_FIELD && e->as.assign.target->sym.field->shared) {
+            /* A constructor sets a shared field: the bean of a shared parameter, or a copy. */
+            sb_append(g->out, "(");
+            raw_shared = true;
+            emit_target(g, e->as.assign.target);
+            raw_shared = false;
+            sb_append(g->out, " = ");
+            emit_shared_value(g, e->as.assign.target->type, e->as.assign.value);
+            sb_append(g->out, ").ref()");
             break;
         }
         sb_append(g->out, "(");
@@ -1434,6 +1471,10 @@ static void emit_switch(Gen *g, const SwitchBody *sw, int depth) {
         }
         indent(g, depth + 1);
         sb_append(g->out, "}\n");
+        if (!sw->arrow && (i + 1 < sw->case_count || default_case < 0)) {
+            indent(g, depth + 1);
+            sb_append(g->out, "[[fallthrough]];\n"); /* Java's cases fall through */
+        }
     }
     if (default_case < 0) {
         indent(g, depth + 1);
@@ -1640,7 +1681,13 @@ static void emit_params(Gen *g, const MethodSym *m) {
     for (size_t i = 0; i < m->param_count; i++) {
         if (i) sb_append(g->out, ", ");
         sb_append(g->out, "[[maybe_unused]] ");
-        emit_storage_type(g, m->params[i]);
+        if (m->shared_params && m->shared_params[i]) {
+            sb_append(g->out, "::coil::Shared<");
+            emit_type(g, m->params[i]);
+            sb_append(g->out, ">");
+        } else {
+            emit_storage_type(g, m->params[i]);
+        }
         sb_append(g->out, " ");
         emit_param_name(g, m, i);
     }
@@ -1708,7 +1755,7 @@ static bool reaches_database(const ClassSym *c) {
     for (; uses_data && c; c = c->superclass ? c->superclass->cls : NULL) {
         if (c->transactional) return true;
         for (size_t i = 0; i < c->field_count; i++) {
-            if (c->fields[i]->autowired && reaches_database(c->fields[i]->type.cls)) return true;
+            if (is_shared_field(c->fields[i]) && reaches_database(c->fields[i]->type.cls)) return true;
         }
     }
     return false;
@@ -1875,7 +1922,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     if (is_bean(c)) {
         sb_append(g->out, "    static ");
         emit_cls_ident(g, c);
-        sb_append(g->out, " coil_boot_new();\n"
+        sb_append(g->out, " coil_boot_new(::coil::boot::Injector &coil_inject);\n"
                           "    void coil_boot_inject(::coil::boot::Injector &coil_inject);\n"
                           "    void coil_boot_init(const ::coil::String &coil_bean);\n"
                           "    void coil_boot_destroy(const ::coil::String &coil_bean);\n");
@@ -1908,7 +1955,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_append(g->out, "    ");
         if (is_static(f->modifiers)) sb_append(g->out, "static ");
         if (is_const_field(f)) sb_append(g->out, "const ");
-        if (f->autowired) {
+        if (is_shared_field(f)) {
             sb_append(g->out, "::coil::Shared<");
             emit_type(g, f->type);
             sb_append(g->out, ">");
@@ -2216,6 +2263,41 @@ static void emit_c_string(Gen *g, const char *s) {
     sb_append(g->out, "\"");
 }
 
+/* The arguments the container passes to a bean's constructor or a @Bean
+ * method: beans, or @Value properties. */
+static void emit_injected_args(Gen *g, const MethodSym *m) {
+    sb_append(g->out, "(");
+    for (size_t k = 0; k < m->param_count; k++) {
+        const Wire *w = m->wires ? &m->wires[k] : NULL;
+        char where[160];
+        if (m->bean_ann) {
+            snprintf(where, sizeof where, "method '%.*s' parameter %zu", (int)m->name.len, m->name.ptr, k);
+        } else {
+            snprintf(where, sizeof where, "constructor parameter %zu", k);
+        }
+        if (k) sb_append(g->out, ", ");
+        if (w && w->value) {
+            sb_append(g->out, "coil_inject.value<");
+            emit_type(g, m->params[k]);
+            sb_printf(g->out, ">(\"%s\", ", where);
+            emit_c_string(g, w->value);
+            sb_append(g->out, ")");
+        } else if (w && w->bean) {
+            bool shared = m->shared_params && m->shared_params[k];
+            sb_printf(g->out, "coil_inject.%s<", shared ? "shared" : "copy");
+            emit_type(g, w->type);
+            sb_append(g->out, ", ");
+            emit_type(g, m->params[k]);
+            sb_printf(g->out, ">(\"%s\", ", where);
+            emit_c_string(g, w->bean);
+            sb_append(g->out, ")");
+        } else {
+            sb_append(g->out, "::coil::null"); /* in no application: never created */
+        }
+    }
+    sb_append(g->out, ")");
+}
+
 /* coil.boot hooks of an @Application class: create the bean, inject its
  * @Value fields, call its @PostConstruct / @PreDestroy methods. */
 static void emit_boot_support(Gen *g, const ClassSym *c) {
@@ -2224,8 +2306,13 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     Gen cg = {&cls, NULL, false, NULL, NULL};
     emit_cls_ident(&cg, c);
 
-    emit_def_head(g, c, cls.data, "coil_boot_new", NULL);
-    sb_printf(g->out, "{\n    return %s::coil_new%u();\n}\n\n", cls.data, c->boot_ctor->overload);
+    emit_class_template(g, c);
+    sb_printf(g->out, "%s ", cls.data);
+    emit_self_type(g, c);
+    sb_printf(g->out, "::coil_boot_new([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n    return %s::coil_new%u",
+              cls.data, c->boot_ctor->overload);
+    emit_injected_args(g, c->boot_ctor);
+    sb_append(g->out, ";\n}\n\n");
     sb_free(&cls);
 
     sb_append(g->out, "void ");
@@ -2238,7 +2325,14 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         if (f->autowired) {
-            sb_printf(g->out, "    coil_inject.autowire(\"" SV_FMT "\", this->", SV_ARG(f->name));
+            if (!f->wire.bean) continue; /* in no application: never created */
+            sb_append(g->out, "    coil_inject.autowire<");
+            emit_type(g, f->wire.type);
+            sb_append(g->out, ", ");
+            emit_type(g, f->type);
+            sb_printf(g->out, ">(\"" SV_FMT "\", ", SV_ARG(f->name));
+            emit_c_string(g, f->wire.bean);
+            sb_append(g->out, ", this->");
             emit_field_name(g, f);
             sb_append(g->out, ");\n");
             continue;
@@ -2508,18 +2602,44 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
     emit_ident(g, app->name);
     sb_append(g->out, "::coil_boot_context(::coil::boot::Context &coil_ctx) {\n");
     if (data) emit_entities(g, app);
-    for (size_t i = 0; i < app->bean_count; i++) {
-        bool repository = app->beans[i]->is_repository;
+    for (size_t i = 0; i < app->bean_def_count; i++) {
+        const BeanDef *d = &app->bean_defs[i];
+        if (d->factory) {
+            /* A @Bean method, called on its class's bean. */
+            const MethodSym *m = d->factory;
+            sb_append(g->out, "    coil_ctx.define_factory<");
+            emit_type(g, d->type);
+            sb_append(g->out, ">(");
+            emit_c_string(g, d->name);
+            sb_printf(g->out, ", \"%s\", \"" SV_FMT "\", %s,\n        []([[maybe_unused]] ::coil::boot::Context &coil_c, "
+                              "[[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n            return ",
+                      d->type.cls->qualified, SV_ARG(m->name), d->primary ? "true" : "false");
+            if (is_static(m->modifiers)) {
+                emit_class_name(g, d->cls);
+                sb_append(g->out, "::");
+            } else {
+                sb_append(g->out, "coil_c.named<");
+                emit_class_name(g, d->cls);
+                sb_append(g->out, ">(");
+                emit_c_string(g, d->cls->bean_name);
+                sb_append(g->out, ")->get(\"bean\").");
+            }
+            emit_method_name(g, m);
+            emit_injected_args(g, m);
+            sb_append(g->out, ";\n        });\n");
+            continue;
+        }
+        bool repository = d->cls->is_repository;
         sb_append(g->out, repository ? "    ::coil::boot::define_repository<" : "    coil_ctx.define<");
-        emit_class_name(g, app->beans[i]);
+        emit_class_name(g, d->cls);
         if (repository) {
             sb_append(g->out, ", ");
-            emit_class_name(g, app->beans[i]);
+            emit_class_name(g, d->cls);
             sb_append(g->out, "_coil_impl");
         }
         sb_append(g->out, repository ? ">(coil_ctx, " : ">(");
-        emit_c_string(g, app->beans[i]->bean_name);
-        sb_append(g->out, ");\n");
+        emit_c_string(g, d->name);
+        sb_append(g->out, d->primary && !repository ? ", true);\n" : ");\n");
     }
     for (size_t i = 0; i < app->bean_count; i++) {
         const ClassSym *b = app->beans[i];
@@ -2857,7 +2977,9 @@ static void emit_synthetic_body(Gen *g, const MethodSym *m) {
         emit_field_ref(g, m->field, NULL);
         break;
     case MK_SETTER:
+        raw_shared = true; /* a shared field gets its own copy, and the bean is left alone */
         emit_field_ref(g, m->field, NULL);
+        raw_shared = false;
         sb_append(g->out, " = ");
         emit_ident(g, m->field->name);
         break;

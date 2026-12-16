@@ -10,7 +10,8 @@ behaviour. This page lists what exists. `coil.boot` is described in
 | no import needed | `String`, `Int`, `Double`, `Float`, `Boolean`, `Char`, `Object`, `Class`, `Runnable`, `Comparable` |
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
 | `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
-| `coil.security` | `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
+| `coil.security` | `PasswordEncoder`, `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `SCryptPasswordEncoder`, `Argon2PasswordEncoder`, `DelegatingPasswordEncoder`, `NoOpPasswordEncoder`, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators`, `StringKeyGenerator`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
+| `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm` |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -183,28 +184,36 @@ seed it gives the same numbers as Java's.
 
 ## Security
 
-`coil.security` works with texts, which it hashes and encodes as UTF-8.
+`coil.security` works with texts, which it hashes, encrypts and encodes as UTF-8. Its classes
+are Spring Security's and Commons Codec's, and what they store can be read by them.
 
-**Passwords.** Store what `encode` returns, and check a login with `matches`:
+### Passwords
+
+Store what `encode` returns, and check a login with `matches`:
 
 ```java
 // src/shop/Logins.cl
 module shop;
 
 import coil.boot.Component;
-import coil.security.BCryptPasswordEncoder;
+import coil.security.PasswordEncoder;
+import coil.security.PasswordEncoderFactories;
 import coil.security.SecureRandom;
 
 @Component
 public class Logins {
-    private BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+    private PasswordEncoder encoder = PasswordEncoderFactories.createDelegatingPasswordEncoder();
 
     public String register(String password) {
-        return encoder.encode(password);        // $2a$10$...
+        return encoder.encode(password);        // {bcrypt}$2a$10$...
     }
 
     public Boolean login(String password, String stored) {
         return encoder.matches(password, stored);
+    }
+
+    public Boolean needsNewHash(String stored) {
+        return encoder.upgradeEncoding(stored); // made by an older encoder, or with lower costs
     }
 
     public String newToken() {
@@ -213,25 +222,141 @@ public class Logins {
 }
 ```
 
+Each encoder is a `PasswordEncoder`, with `encode(password)`, `matches(password, stored)` and
+`upgradeEncoding(stored)`. Your own classes can implement it too.
+
+| Class | Creating one | Stores |
+| --- | --- | --- |
+| `BCryptPasswordEncoder` | `new BCryptPasswordEncoder([strength])` | `$2a$10$...` |
+| `Pbkdf2PasswordEncoder` | `new Pbkdf2PasswordEncoder([secret[, saltLength, iterations]])`, `defaultsForSpringSecurity_v5_5()`, `defaultsForSpringSecurity_v5_8()` | Hex digits |
+| `SCryptPasswordEncoder` | `new SCryptPasswordEncoder(cpuCost, memoryCost, parallelization, keyLength, saltLength)`, `defaultsForSpringSecurity_v4_1()`, `defaultsForSpringSecurity_v5_8()` | `$e0801$...` |
+| `Argon2PasswordEncoder` | `new Argon2PasswordEncoder(saltLength, hashLength, parallelism, memory, iterations)`, `defaultsForSpringSecurity_v5_2()`, `defaultsForSpringSecurity_v5_8()` | `$argon2id$v=19$m=16384,t=2,p=1$...` |
+| `DelegatingPasswordEncoder` | `new DelegatingPasswordEncoder(idForEncode, encoders)`, `setDefaultPasswordEncoderForMatches(encoder)` | `{id}` and what that encoder stores |
+| `NoOpPasswordEncoder` | `getInstance()` | The password itself. Only for tests |
+| `PasswordEncoderFactories` | `createDelegatingPasswordEncoder()` | Spring Security's default: `{bcrypt}` for new passwords |
+
+- `PasswordEncoderFactories.createDelegatingPasswordEncoder()` checks passwords stored by
+  Spring Security with the ids `bcrypt`, `noop`, `pbkdf2`, `scrypt` and `argon2`, also with
+  `@SpringSecurity_v5_8`. It has no `ldap`, `MD4`, `MD5`, `SHA-1` or `SHA-256` encoders, so
+  `matches` throws an `IllegalArgumentException` for them, as for any unknown id.
+- `strength` of bcrypt is 4 to 31, 10 by default, and each step takes twice as long. bcrypt
+  takes passwords of up to 72 bytes. `encode` throws an `IllegalArgumentException` for longer
+  ones.
+- The `memory` of Argon2 is in KiB. With the default, each `encode` and `matches` uses 16 MiB,
+  and scrypt's default uses 64 MiB. That is what makes them hard to guess, so size your server
+  for the logins that run at the same time.
+- `cpuCost` of scrypt must be a power of 2. `memoryCost` and `parallelization` are at most 255,
+  so that they fit Spring Security's format.
+
+### Hashes and encodings
+
 | Class | Members |
 | --- | --- |
-| `BCryptPasswordEncoder` | `new BCryptPasswordEncoder([strength])`, `encode(password)`, `matches(password, encoded)`, `upgradeEncoding(encoded)` |
-| `Pbkdf2PasswordEncoder` | `new Pbkdf2PasswordEncoder([secret[, saltLength, iterations]])`, `encode(password)`, `matches(password, encoded)` |
-| `DigestUtils` | `md5Hex(s)`, `sha1Hex(s)`, `sha224Hex(s)`, `sha256Hex(s)`, `sha384Hex(s)`, `sha512Hex(s)`, `isEqual(a, b)` |
+| `DigestUtils` | `md5Hex(s)`, `sha1Hex(s)`, `sha224Hex(s)`, `sha256Hex(s)`, `sha384Hex(s)`, `sha512Hex(s)`, `sha3_224Hex(s)`, `sha3_256Hex(s)`, `sha3_384Hex(s)`, `sha3_512Hex(s)`, `isEqual(a, b)` |
 | `HmacUtils` | `hmacMd5Hex(key, s)`, `hmacSha1Hex`, `hmacSha256Hex`, `hmacSha384Hex`, `hmacSha512Hex`, `hmacSha256Base64`, `hmacSha512Base64` |
 | `SecureRandom` | `nextInt([bound])`, `nextHex(bytes)`, `nextToken(bytes)`, which is URL-safe. All static |
 | `Base64` | `encode(s)`, `decode(s)`, `encodeUrlSafe(s)`, `decodeUrlSafe(s)` |
 | `Hex` | `encode(s)`, `decode(s)` |
 
-- The encoders are Spring Security's: each can check what the other framework stored.
-  `strength` is 4 to 31, 10 by default, and each step takes twice as long.
-- bcrypt takes passwords of up to 72 bytes. `encode` throws an `IllegalArgumentException` for
-  longer ones.
 - MD5 and SHA-1 are broken. Use them only where another system asks for them, and none of
   `DigestUtils` for passwords.
 - Compare tokens and signatures with `DigestUtils.isEqual`, whose time doesn't tell how much was
   right.
-- There is no encryption, such as AES, and no JWT yet.
+
+### Encryption
+
+`Encryptors` makes a `TextEncryptor` from a password and a salt. It encrypts with AES-256, and
+writes hex digits:
+
+```java
+String salt = KeyGenerators.string().generateKey();     // 16 hex digits: store it with the data
+TextEncryptor encryptor = Encryptors.delux("a long password", salt);
+String sealed = encryptor.encrypt("4111 1111 1111 1111");
+String card = encryptor.decrypt(sealed);
+```
+
+| Member | |
+| --- | --- |
+| `Encryptors.delux(password, salt)` | AES-256-GCM. A changed text fails to decrypt. Prefer it |
+| `Encryptors.text(password, salt)` | AES-256-CBC, which doesn't notice changes |
+| `Encryptors.noOpText()` | Changes nothing. Only for tests |
+| `TextEncryptor` | `encrypt(text)`, `decrypt(encrypted)`. Your own classes can implement it |
+| `KeyGenerators.string()` | A `StringKeyGenerator`, whose `generateKey()` gives 8 random bytes as hex digits |
+
+- The salt must be hex digits. The key is made from the password and the salt as in Spring
+  Security, so Spring and Coil can read each other's texts.
+- Each `encrypt` uses a new random IV, so the same text gives a different result each time.
+- `decrypt` throws an `IllegalStateException` for a wrong password or a changed text.
+
+### JWT
+
+`coil.security.jwt` makes and checks JSON Web Tokens signed with a secret, with Spring
+Security's classes:
+
+```java
+// src/shop/Tokens.cl
+module shop;
+
+import coil.boot.Component;
+import coil.security.jwt.Jwt;
+import coil.security.jwt.JwtClaimsSet;
+import coil.security.jwt.JwtDecoder;
+import coil.security.jwt.JwtEncoder;
+import coil.security.jwt.JwtEncoderParameters;
+import coil.security.jwt.NimbusJwtDecoder;
+import coil.security.jwt.NimbusJwtEncoder;
+import coil.util.Instant;
+import coil.util.List;
+
+@Component
+public class Tokens {
+    private static final String SECRET = "at least 32 bytes of secret, for HS256";
+    private JwtEncoder encoder = NimbusJwtEncoder.withSecretKey(SECRET).build();
+    private JwtDecoder decoder = NimbusJwtDecoder.withSecretKey(SECRET).build();
+
+    public String issue(String user) {
+        Instant now = Instant.now();
+        JwtClaimsSet claims = JwtClaimsSet.builder()
+            .issuer("shop")
+            .subject(user)
+            .audience(List.of("web"))
+            .issuedAt(now)
+            .expiresAt(now.plusSeconds(3600))
+            .claim("scope", "orders")
+            .build();
+        return encoder.encode(JwtEncoderParameters.from(claims)).getTokenValue();
+    }
+
+    public String user(String token) {
+        Jwt jwt = decoder.decode(token);       // BadJwtException if it isn't valid
+        return jwt.getSubject();
+    }
+}
+```
+
+| Class | Members |
+| --- | --- |
+| `NimbusJwtEncoder` | `withSecretKey(secret)`, then `.algorithm(MacAlgorithm)` and `.build()`; `encode(parameters)` |
+| `NimbusJwtDecoder` | `withSecretKey(secret)`, then `.macAlgorithm(MacAlgorithm)` and `.build()`; `decode(token)` |
+| `JwtEncoder`, `JwtDecoder` | Interfaces with `encode` and `decode`. A lambda or your own class can be one |
+| `JwtClaimsSet.builder()` | `issuer`, `subject`, `audience(list)`, `issuedAt`, `expiresAt`, `notBefore`, `id`, `claim(name, value)`, `claims(map)`, `build()` |
+| `JwsHeader.with(MacAlgorithm)` | `type`, `keyId`, `contentType`, `header(name, value)`, `build()` |
+| `JwtEncoderParameters` | `from(claims)`, `from(header, claims)` |
+| `Jwt` and `JwtClaimsSet` | `getSubject`, `getIssuer`, `getAudience`, `getIssuedAt`, `getExpiresAt`, `getNotBefore`, `getId`, `getClaims`, `getClaim(name)`, `getClaimAsString`, `getClaimAsBoolean`, `getClaimAsInstant`, `getClaimAsStringList`, `getClaimAsMap`, `hasClaim`. `Jwt` also has `getTokenValue` and `getHeaders` |
+| `MacAlgorithm` | `HS256` (the default), `HS384`, `HS512` |
+
+- The secret is a `String`, used as its UTF-8 bytes. It must have at least as many bits as the
+  algorithm: 32 bytes for HS256, 48 for HS384 and 64 for HS512. `build()` throws an
+  `IllegalArgumentException` otherwise.
+- `claims(map)` takes a `Map<Object, Object>`, and names each claim by its key's `toString()`.
+- Times are `Instant`s in Coil and seconds in the token. When a token is read, `aud` becomes a
+  `List<String>`, and other numbers `Int` or `Double`, lists `List<Object>` and objects
+  `Map<String, Object>`.
+- `decode` checks the signature and the algorithm, and then `exp` and `nbf` with 60 seconds of
+  leeway, as Spring does. It throws a `BadJwtException`, or for the times a
+  `JwtValidationException`. `encode` throws a `JwtEncodingException`. All three are
+  `JwtException`s.
+- Tokens signed with RSA or EC keys, `JwtValidators` and JWK sets aren't available yet.
 
 ## Logging
 

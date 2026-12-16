@@ -19,9 +19,9 @@ tests/sema/errors/types/src/t/Main.cl:15:13: error: a record cannot declare inst
 tests/sema/errors/types/src/t/Main.cl:29:9: error: only a record has a compact constructor
    29 |         Holder {}
       |         ^~~~~~
-tests/sema/errors/types/src/t/Main.cl:54:43: error: class 't.Main$4' must be declared abstract or implement 'run()' of 'Runnable'
+tests/sema/errors/types/src/t/Main.cl:54:32: error: anonymous class 't.Main$4' must implement 'run()' of 'Runnable'
    54 |         Runnable missing = new Runnable() {
-      |                                           ^
+      |                                ^~~~~~~~
 tests/sema/errors/types/src/t/Main.cl:39:23: error: enum 't.Main.Color' cannot be instantiated; use one of its constants
    39 |         Color c = new Color();
       |                       ^~~~~
@@ -34,7 +34,7 @@ tests/sema/errors/types/src/t/Main.cl:41:23: error: constructor 'Point(Int, Int)
 tests/sema/errors/types/src/t/Main.cl:42:35: error: 't.Main.Color' has no field 'BLUE'
    42 |         Main.Color g = Main.Color.BLUE;
       |                                   ^~~~
-tests/sema/errors/types/src/t/Main.cl:49:41: error: local variable 'local' is assigned after its declaration, so a lambda cannot use it (variables a lambda uses must be final or effectively final)
+tests/sema/errors/types/src/t/Main.cl:49:41: error: local variable 'local' is assigned after its declaration, so an anonymous class cannot use it (variables an anonymous class uses must be final or effectively final)
    49 |             public void run() { Int q = local + count; }
       |                                         ^~~~~
 tests/sema/errors/types/src/t/Main.cl:49:49: error: 't.Main$2' is created in a static context, so it has no 't.Main' object to use

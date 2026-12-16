@@ -179,24 +179,26 @@ public:
     template <class U, bool P, std::enable_if_t<std::is_base_of_v<T, U> && !std::is_same_v<T, U>, int> = 0>
     Nullable(const Nullable<U, P> &o) : p_(o.is_null() ? nullptr : clone(o.unchecked())) {}
     Nullable(const Nullable &o) : p_(o.p_ ? clone(*o.p_) : nullptr) {}
-    Nullable(Nullable &&o) noexcept : p_(o.p_) { o.p_ = nullptr; }
+    Nullable(Nullable &&o) noexcept : p_(o.p_), owned_(o.owned_) { o.p_ = nullptr; }
     Nullable &operator=(const Nullable &o) {
         if (this != &o) {
             T *n = o.p_ ? clone(*o.p_) : nullptr;
-            delete p_;
+            release();
             p_ = n;
+            owned_ = true;
         }
         return *this;
     }
     Nullable &operator=(Nullable &&o) noexcept {
         if (this != &o) {
-            delete p_;
+            release();
             p_ = o.p_;
+            owned_ = o.owned_;
             o.p_ = nullptr;
         }
         return *this;
     }
-    ~Nullable() { delete p_; }
+    ~Nullable() { release(); }
 
     bool is_null() const { return p_ == nullptr; }
 
@@ -216,13 +218,25 @@ public:
         n.p_ = p;
         return n;
     }
+    // Refers to an object that something else owns: a bean, seen through one
+    // of its interfaces (Shared). Copies of it are copies of the object.
+    static Nullable borrow(T *p) {
+        Nullable n;
+        n.p_ = p;
+        n.owned_ = false;
+        return n;
+    }
 
 private:
     template <class U>
     static T *clone(const U &v) {
         return static_cast<T *>(v.coil_clone());
     }
+    void release() {
+        if (owned_) delete p_;
+    }
     T *p_ = nullptr;
+    bool owned_ = true;
 };
 
 // ---- Shared (@Autowired) ----------------------------------------------------
@@ -231,17 +245,40 @@ private:
 // copying it into a variable copies the bean, as every other read does. An
 // object that the container did not create has a null reference.
 
+//
+// Constructor and @Bean parameters of component types are Shared too, and so
+// are the fields a constructor sets from them. Passing a plain value where a
+// Shared is expected shares a copy of it, owned by the handle.
+
 template <class T>
 class Shared {
 public:
     Shared() = default;
     explicit Shared(std::shared_ptr<Nullable<T>> p) : p_(std::move(p)) {}
+    Shared(const Nullable<T> &v) : p_(std::make_shared<Nullable<T>>(v)) {}
+    Shared(NullT) : p_(std::make_shared<Nullable<T>>()) {}
+    // A bean seen as one of its supertypes: the same object.
+    template <class U, std::enable_if_t<!std::is_same_v<U, T> && std::is_base_of_v<T, U>, int> = 0>
+    Shared(const Shared<U> &o) : p_(alias(o.handle())) {}
 
     Nullable<T> &ref() const {
         if (p_) return *p_;
         thread_local Nullable<T> none;
         none = null;
         return none;
+    }
+    const std::shared_ptr<Nullable<T>> &handle() const { return p_; }
+
+    // A Nullable<T> that refers to the object `from` holds, and keeps it alive.
+    template <class U>
+    static std::shared_ptr<Nullable<T>> alias(const std::shared_ptr<Nullable<U>> &from) {
+        if (!from) return nullptr;
+        if (from->is_null()) return std::make_shared<Nullable<T>>();
+        static_assert(is_poly<T>::value, "a supertype that a bean is shared as holds subclass objects");
+        T *object = &from->get("bean");
+        auto holder = std::make_shared<std::pair<std::shared_ptr<Nullable<U>>, Nullable<T>>>(
+            from, Nullable<T>::borrow(object));
+        return std::shared_ptr<Nullable<T>>(holder, &holder->second);
     }
 
 private:
@@ -787,4 +824,5 @@ int run_main(F &&body) {
 #include <coil/data/repository.hpp>
 #include <coil/boot/convert.hpp>
 #include <coil/web/web.hpp>
+#include <coil/security/jwt.hpp>
 #include <coil/boot/boot.hpp>

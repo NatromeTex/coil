@@ -1,0 +1,28 @@
+ INFO j.Main : eyJhbGciOiJIUzI1NiJ9.eyJpc3MiOiJjb2lsIiwic3ViIjoiYWxpY2UiLCJhdWQiOlsid2ViIiwiYXBwIl0sImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwLCJyb2xlIjoiYWRtaW4ifQ._wHZN2jnvtvXhGVytdhTJ05lvtKCTfIWcZuyhi1cPmE
+ INFO j.Main : {alg=HS256} alice 2100-01-01T00:00:00Z
+ INFO j.Main : coil alice [web, app] 2023-11-14T22:13:20Z
+ INFO j.Main : admin true false
+ INFO j.Main : {iss=coil, sub=alice, aud=[web, app], iat=2023-11-14T22:13:20Z, exp=2100-01-01T00:00:00Z, role=admin}
+ INFO j.Main : 1234567890 true [one] 2018-01-18T01:30:22Z
+ INFO j.Main : John Doe JWT
+ INFO j.Main : {alg=HS256, typ=JWT, kid=k1} [a, b] 3
+ INFO j.Main : read write k1
+ INFO j.Main : eyJhbGciOiJIUzUxMiJ9.eyJzdWIiOiJjYXJvbCJ9.T37xjIVlFSIIkqbxisRAzi0IQSAgAYa_M1kVEav9Xc0PtfKXds4Q5GjqzHW08cTGW3vyr4Fm6_sFLMDv2Jp0SA
+ INFO j.Main : carol
+ INFO j.Main : alice
+ INFO j.Main : expired: JwtValidationException: An error occurred while attempting to decode the Jwt: Jwt expired at 2001-09-09T01:46:40Z
+ INFO j.Main : not yet: JwtValidationException: An error occurred while attempting to decode the Jwt: Jwt used before 2100-01-01T00:00:00Z
+ INFO j.Main : signature: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Invalid signature
+ INFO j.Main : other secret: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Invalid signature
+ INFO j.Main : algorithm: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO j.Main : dots: BadJwtException: An error occurred while attempting to decode the Jwt: Invalid JWT serialization: Missing dot delimiter(s)
+ INFO j.Main : none: BadJwtException: An error occurred while attempting to decode the Jwt: Unsupported algorithm of none
+ INFO j.Main : json: BadJwtException: An error occurred while attempting to decode the Jwt: Header is not a valid JSON object
+ INFO j.Main : short key: IllegalArgumentException: The secret length must be at least 256 bits
+ INFO j.Main : short key HS512: IllegalArgumentException: The secret length must be at least 512 bits
+ INFO j.Main : empty claims: IllegalArgumentException: claims cannot be empty
+ INFO j.Main : null claim: IllegalArgumentException: value cannot be null
+ INFO j.Main : caught as JwtException: An error occurred while attempting to decode the Jwt: Invalid JWT serialization: Missing dot delimiter(s)
+ INFO j.Main : true HS384
+--- stderr
+--- exit 0

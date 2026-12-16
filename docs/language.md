@@ -718,6 +718,10 @@ Throwable
         ├── DateTimeException
         │   └── DateTimeParseException, UnsupportedTemporalTypeException
         ├── BeansException and its subclasses
+        ├── JwtException
+        │   ├── JwtEncodingException
+        │   └── BadJwtException
+        │       └── JwtValidationException
         └── WebServerException
             └── PortInUseException
 ```
