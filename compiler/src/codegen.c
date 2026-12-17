@@ -2276,7 +2276,9 @@ static void emit_injected_args(Gen *g, const MethodSym *m) {
             snprintf(where, sizeof where, "constructor parameter %zu", k);
         }
         if (k) sb_append(g->out, ", ");
-        if (w && w->value) {
+        if (w && w->builtin) {
+            sb_append(g->out, w->builtin);
+        } else if (w && w->value) {
             sb_append(g->out, "coil_inject.value<");
             emit_type(g, m->params[k]);
             sb_printf(g->out, ">(\"%s\", ", where);
@@ -2596,7 +2598,7 @@ static void emit_entities(Gen *g, const ClassSym *app) {
 
 /* An @Application's context: its beans in registration order, then the
  * handler methods of its controllers. */
-static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
+static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) {
     open_namespace(g, app->package);
     sb_append(g->out, "void ");
     emit_ident(g, app->name);
@@ -2682,6 +2684,9 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data) {
             sb_append(g->out, "(); });\n");
         }
     }
+    if (web || app->web_security) {
+        sb_printf(g->out, "    ::coil::security::detail::install(coil_ctx, %s);\n", app->web_security ? "true" : "false");
+    }
     sb_append(g->out, "}\n}\n\n");
 }
 
@@ -2695,9 +2700,21 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
     sb_append(g->out, " &coil_bean, [[maybe_unused]] ::coil::web::Exchange &coil_x) {\n");
     for (size_t k = 0; k < m->param_count; k++) {
         const HandlerParam *hp = &m->hparams[k];
-        sb_printf(g->out, "    auto coil_a%zu = coil_x.", k);
+        sb_printf(g->out, "    auto coil_a%zu = ", k);
+        if (hp->kind != HP_AUTHENTICATION && hp->kind != HP_PRINCIPAL && hp->kind != HP_CSRF) {
+            sb_append(g->out, "coil_x.");
+        }
         switch (hp->kind) {
         case HP_REQUEST: sb_append(g->out, "request()"); break;
+        case HP_RESPONSE: sb_append(g->out, "response_handle()"); break;
+        case HP_CSRF: sb_append(g->out, "::coil::security::detail::csrf_param()"); break;
+        case HP_AUTHENTICATION:
+        case HP_PRINCIPAL:
+            sb_printf(g->out, "::coil::security::detail::%s<",
+                      hp->kind == HP_PRINCIPAL ? "principal_param" : "authentication_param");
+            emit_type(g, m->params[k]);
+            sb_append(g->out, ">()");
+            break;
         case HP_BODY:
             if (m->params[k].kind == TY_STRING) {
                 sb_printf(g->out, "body(%s)", hp->required ? "true" : "false");
@@ -3131,7 +3148,18 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
                       "msg.unchecked());\n}\n\n"
                       /* Before the static fields, whose initializers may catch. */
                       "[[maybe_unused]] static const bool coil_throwables = "
-                      "::coil::rt::set_make_throwable(&coil_make_throwable);\n}\n\n");
+                      "::coil::rt::set_make_throwable(&coil_make_throwable);\n\n"
+                      /* coil.security asks whether a thrown object is an AuthenticationException, ... */
+                      "static bool coil_instance_of(const ::coil::Any &v, const char *cls) {\n"
+                      "    [[maybe_unused]] ::coil::ObjView o = v.view();\n");
+    for (size_t i = 0; i < prog->class_count; i++) {
+        const ClassSym *c = prog->classes[i];
+        if (!c->prelude) continue;
+        sb_printf(g->out, "    if (std::strcmp(cls, \"%s\") == 0) return o.as<%s>() != nullptr;\n", c->display, c->display);
+    }
+    sb_append(g->out, "    return false;\n}\n"
+                      "[[maybe_unused]] static const bool coil_instance_hook = "
+                      "::coil::security::detail::set_instance_of(&coil_instance_of);\n}\n\n");
 }
 
 /* A @Transactional method's body: returning commits, and so does throwing a
@@ -3161,6 +3189,40 @@ static void emit_transactional(Gen *g, const MethodSym *m, const Program *prog) 
     sb_append(g->out, ");\n}");
 }
 
+/* @PreAuthorize, @Secured, @RolesAllowed: the check before the body. Opens a block. */
+static void emit_method_security(Gen *g, const MethodSym *m) {
+    sb_append(g->out, "{\n    ::coil::security::detail::");
+    if (m->pre_authorize) {
+        sb_append(g->out, "pre_authorize(");
+        emit_c_string(g, m->pre_authorize);
+        sb_append(g->out, ", {");
+        const char *sep = "";
+        for (size_t k = 0; m->decl && k < m->param_count; k++) {
+            StrView n = m->decl->params[k].name;
+            bool used = false;
+            for (const char *p = strchr(m->pre_authorize, '#'); p && !used; p = strchr(p + 1, '#')) {
+                char after = p[1 + n.len];
+                used = strncmp(p + 1, n.ptr, n.len) == 0 &&
+                       !((after >= 'a' && after <= 'z') || (after >= 'A' && after <= 'Z') ||
+                         (after >= '0' && after <= '9') || after == '_');
+            }
+            if (!used) continue;
+            sb_printf(g->out, "%s{\"" SV_FMT "\", ::coil::rt::str(", sep, SV_ARG(n));
+            emit_param_name(g, m, k);
+            sb_append(g->out, ")}");
+            sep = ", ";
+        }
+        sb_append(g->out, "});\n    ");
+    } else {
+        sb_append(g->out, "secured({");
+        for (size_t i = 0; i < m->secured_count; i++) {
+            if (i) sb_append(g->out, ", ");
+            emit_c_string(g, m->secured[i]);
+        }
+        sb_append(g->out, "});\n    ");
+    }
+}
+
 static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     if (!has_cpp_method(m) || !has_body(m)) return;
     g->src = m->owner->src;
@@ -3176,6 +3238,8 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     emit_params(g, m);
     sb_append(g->out, " ");
     const char *monitor = m->kind == MK_BRIDGE ? NULL : locked_by(m);
+    bool secured = m->kind != MK_BRIDGE && m->security_ann && (m->pre_authorize || m->secured_count);
+    if (secured) emit_method_security(g, m);
     if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
     if (m->kind == MK_BRIDGE) {
         sb_append(g->out, "{\n    return this->");
@@ -3193,6 +3257,7 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         emit_synthetic_body(g, m);
     }
     if (monitor) sb_append(g->out, "\n}");
+    if (secured) sb_append(g->out, "\n}");
     sb_append(g->out, "\n}\n\n");
 }
 
@@ -3322,7 +3387,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         emit_object_support(&g, c);
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k], prog);
         if (is_bean(c)) emit_boot_support(&g, c);
-        if (c->is_application) emit_boot_context(&g, c, data);
+        if (c->is_application) emit_boot_context(&g, c, data, prog->uses_web);
         if (prog->uses_web) {
             emit_json(&g, c);
             emit_json_read(&g, c);

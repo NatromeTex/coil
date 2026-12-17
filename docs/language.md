@@ -722,6 +722,21 @@ Throwable
         │   ├── JwtEncodingException
         │   └── BadJwtException
         │       └── JwtValidationException
+        ├── AuthenticationException
+        │   ├── BadCredentialsException, UsernameNotFoundException,
+        │   │   InsufficientAuthenticationException, AuthenticationCredentialsNotFoundException,
+        │   │   ProviderNotFoundException
+        │   ├── AuthenticationServiceException
+        │   │   └── InternalAuthenticationServiceException
+        │   ├── AccountStatusException
+        │   │   └── DisabledException, LockedException, AccountExpiredException,
+        │   │       CredentialsExpiredException
+        │   └── OAuth2AuthenticationException
+        │       └── InvalidBearerTokenException
+        ├── AccessDeniedException
+        │   ├── AuthorizationDeniedException
+        │   └── CsrfException
+        │       └── InvalidCsrfTokenException, MissingCsrfTokenException
         └── WebServerException
             └── PortInUseException
 ```

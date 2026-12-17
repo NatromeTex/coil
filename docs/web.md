@@ -92,6 +92,8 @@ Handler methods can't be static.
 | `@RequestBody Book book` | The body, read as [JSON](#json) |
 | `@RequestBody String text` | The body as it is |
 | `Request request` | The whole request |
+| `Response response` | The response, to set headers or the status: see [Filters](security.md#filters) |
+| `Authentication auth`, `Principal user`, `@AuthenticationPrincipal UserDetails user` | Who is calling: see [Web security](security.md#who-is-calling) |
 
 The name defaults to the parameter's name. Give another one as the argument:
 `@PathVariable("id") Int bookId`.
@@ -119,8 +121,9 @@ type, and a missing or unconvertible one answers `400` before your method runs.
 
 `coil.http.Request` has `getMethod()`, `getRequestURI()`, `getQueryString()`,
 `getParameter(name)`, `getParameterValues(name)`, `getParameterNames()`, `getHeader(name)`,
-`getHeaderNames()`, `getContentType()`, `getContentLength()`, `getRemoteAddr()` and
-`getBody()`.
+`getHeaderNames()`, `getContentType()`, `getContentLength()`, `getRemoteAddr()`,
+`getBody()`, `getServletPath()`, and `getAttribute(name)`, `setAttribute(name, value)` and
+`removeAttribute(name)` for values that [filters](security.md#filters) pass along.
 
 ## Responses
 
@@ -280,6 +283,9 @@ Errors have Spring Boot's body:
 | `405` | The path exists, for another method |
 | `413` | The body is larger than 2 MB |
 | `500` | An [exception](language.md#exceptions) left your handler. It is logged, and the server keeps running |
+
+With [web security](security.md) on, its own `401` and `403` answers have this body only for
+users who logged in.
 
 A response you build yourself, such as `ResponseEntity.notFound()`, has only the body you give
 it. You can't register an exception handler yet, so catch exceptions in the handler method and

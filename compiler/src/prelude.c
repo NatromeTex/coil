@@ -93,6 +93,27 @@ static const char *const classes[][2] = {
     {"JwtValidationException", "BadJwtException"},
     {"WebServerException", "RuntimeException"},
     {"PortInUseException", "WebServerException"},
+    /* coil.security (runtime/include/coil/security/web.hpp: detail::parent_of) */
+    {"AuthenticationException", "RuntimeException"},
+    {"BadCredentialsException", "AuthenticationException"},
+    {"UsernameNotFoundException", "AuthenticationException"},
+    {"InsufficientAuthenticationException", "AuthenticationException"},
+    {"AuthenticationCredentialsNotFoundException", "AuthenticationException"},
+    {"AuthenticationServiceException", "AuthenticationException"},
+    {"InternalAuthenticationServiceException", "AuthenticationServiceException"},
+    {"ProviderNotFoundException", "AuthenticationException"},
+    {"AccountStatusException", "AuthenticationException"},
+    {"DisabledException", "AccountStatusException"},
+    {"LockedException", "AccountStatusException"},
+    {"AccountExpiredException", "AccountStatusException"},
+    {"CredentialsExpiredException", "AccountStatusException"},
+    {"OAuth2AuthenticationException", "AuthenticationException"},
+    {"InvalidBearerTokenException", "OAuth2AuthenticationException"},
+    {"AccessDeniedException", "RuntimeException"},
+    {"AuthorizationDeniedException", "AccessDeniedException"},
+    {"CsrfException", "AccessDeniedException"},
+    {"InvalidCsrfTokenException", "CsrfException"},
+    {"MissingCsrfTokenException", "CsrfException"},
 };
 
 const CompilationUnit *prelude_unit(Arena *arena, Diag *diag) {

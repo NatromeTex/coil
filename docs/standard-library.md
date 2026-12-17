@@ -2,8 +2,9 @@
 
 The library follows `java.lang`, `java.util` and `java.time`, with the same method names and
 behaviour. This page lists what exists. `coil.boot` is described in
-[Applications](applications.md), `coil.web`, `coil.http` and `coil.json` in [Web](web.md), and `coil.data` in
-[Databases](database.md).
+[Applications](applications.md), `coil.web`, `coil.http` and `coil.json` in [Web](web.md), `coil.data` in
+[Databases](database.md), and the logins and access rules of `coil.security` in
+[Web security](security.md).
 
 | Package | Contents |
 | --- | --- |
@@ -11,7 +12,7 @@ behaviour. This page lists what exists. `coil.boot` is described in
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
 | `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
 | `coil.security` | `PasswordEncoder`, `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `SCryptPasswordEncoder`, `Argon2PasswordEncoder`, `DelegatingPasswordEncoder`, `NoOpPasswordEncoder`, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators`, `StringKeyGenerator`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
-| `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm` |
+| `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm`; for resource servers `JwtAuthenticationToken`, `JwtAuthenticationConverter`, `JwtGrantedAuthoritiesConverter` |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -185,7 +186,8 @@ seed it gives the same numbers as Java's.
 ## Security
 
 `coil.security` works with texts, which it hashes, encrypts and encodes as UTF-8. Its classes
-are Spring Security's and Commons Codec's, and what they store can be read by them.
+are Spring Security's and Commons Codec's, and what they store can be read by them. Securing
+an application's requests is described in [Web security](security.md).
 
 ### Passwords
 

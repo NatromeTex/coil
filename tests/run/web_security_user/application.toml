@@ -1,0 +1,12 @@
+name = "web_security_user"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"
+
+[coil.security.user]
+name = "admin"
+password = "s3cret"
+roles = "ADMIN, OPS"

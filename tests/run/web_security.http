@@ -1,0 +1,98 @@
+GET /public/hello
+###
+GET /public/blocked
+###
+GET /me
+###
+GET /me
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /me
+Authorization: Basic YW5uOndyb25n
+###
+GET /principal
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /public/hello
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /admin/stats
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /admin/stats
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /notes/ann
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /notes/bob
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /notes/ann
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /count
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /open
+Authorization: Basic YW5uOnNlY3JldA==
+###
+DELETE /notes/7
+Authorization: Basic YW5uOnNlY3JldA==
+###
+DELETE /notes/7
+Authorization: Basic Ym9iOmFkbWlu
+###
+POST /api/notes
+Authorization: Basic YW5uOnNlY3JldA==
+
+buy milk
+###
+POST /form
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /me
+Accept: text/html
+###
+GET /login
+Cookie: <jar>
+###
+POST /login
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=nope&_csrf=<csrf>
+###
+GET /login?error
+Cookie: <jar>
+###
+POST /login
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=secret&_csrf=<csrf>
+###
+GET /me?continue
+Cookie: <jar>
+###
+POST /form
+Cookie: <jar>
+###
+GET /login
+Cookie: <jar>
+###
+POST /form
+Cookie: <jar>
+X-CSRF-TOKEN: <csrf>
+###
+GET /logout
+Cookie: <jar>
+###
+POST /logout
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+_csrf=<csrf>
+###
+GET /me
+Cookie: <jar>

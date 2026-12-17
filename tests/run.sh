@@ -103,7 +103,29 @@ export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
 #                  body. ":2 GET /x" goes to the second server started; a
 #                  "RAW" block sends its lines as they are, each ending CRLF.
 #                  "PARALLEL 20 GET /x" sends 20 at once, and counts the answers.
+#                  Cookies the server sets are kept: "<jar>" in a request
+#                  becomes them ("Cookie: <jar>"), and "<csrf>" the last CSRF
+#                  token seen (a login page's hidden input, or an XSRF-TOKEN
+#                  cookie).
 byte_length() { local LC_ALL=C; REPLY=${#1}; }
+
+jar_file="" csrf_file="" resp_file=""
+# keep_cookies <response file>: Set-Cookie headers update the jar; a CSRF token
+# in the response becomes "<csrf>".
+keep_cookies() {
+    local line name value token
+    while IFS= read -r line; do
+        [[ $line =~ ^Set-Cookie:\ ([^=]+)=([^\;]*) ]] || continue
+        name=${BASH_REMATCH[1]}
+        value=${BASH_REMATCH[2]}
+        grep -v "^$name=" "$jar_file" >"$jar_file.new"
+        mv "$jar_file.new" "$jar_file"
+        [[ -n $value && $line != *"Max-Age=0"* ]] && echo "$name=$value" >>"$jar_file"
+        [ "$name" = XSRF-TOKEN ] && [ -n "$value" ] && echo "$value" >"$csrf_file"
+    done <"$1"
+    token=$(sed -nE 's/.*name="_csrf" type="hidden" value="([^"]*)".*/\1/p' "$1" | tail -1)
+    [ -n "$token" ] && echo "$token" >"$csrf_file"
+}
 
 http_one() { # http_one <port...> -- <block lines...>
     local ports=() first idx=1 port req l h headers=() body="" inbody=0
@@ -133,11 +155,16 @@ http_one() { # http_one <port...> -- <block lines...>
         echo
         return
     fi
+    local jar="" csrf="" c
+    while IFS= read -r c; do jar+="${jar:+; }$c"; done <"$jar_file"
+    read -r csrf <"$csrf_file"
     if [ "$first" = RAW ]; then
         req=""
         for l in "$@"; do req+="$l"$'\r\n'; done
     else
         for l in "$@"; do
+            l=${l//<jar>/$jar}
+            l=${l//<csrf>/$csrf}
             if [ $inbody = 1 ]; then
                 body+="${body:+$'\n'}$l"
             elif [ -z "$l" ]; then
@@ -155,8 +182,12 @@ http_one() { # http_one <port...> -- <block lines...>
     fi
     if exec 3<>"/dev/tcp/127.0.0.1/$port"; then
         printf %s "$req" >&3
-        timeout 5 cat <&3 | tr -d '\r' | grep -v '^Date: '
+        local rf=$resp_file.$BASHPID # PARALLEL requests run at once
+        timeout 5 cat <&3 | tr -d '\r' | grep -v '^Date: ' >"$rf"
         exec 3<&-
+        cat "$rf"
+        keep_cookies "$rf"
+        rm -f "$rf"
     fi
     echo
 }
@@ -164,6 +195,7 @@ http_one() { # http_one <port...> -- <block lines...>
 run_http() { # run_http <spec> <ports...>
     local spec=$1 lines=() line
     shift
+    jar_file=$(mktemp) csrf_file=$(mktemp) resp_file=$(mktemp)
     while IFS= read -r line || [ -n "$line" ]; do
         if [ "$line" = "###" ]; then
             [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
@@ -173,6 +205,7 @@ run_http() { # run_http <spec> <ports...>
         fi
     done < <(sed '1{/^wait /d}' "$spec")
     [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
+    rm -f "$jar_file" "$csrf_file" "$resp_file"
 }
 
 # Timestamps, PIDs, ports and startup times vary from run to run.
@@ -182,6 +215,10 @@ mask() {
         -e 's/in [0-9]+\.[0-9]{3} seconds \(process running for [0-9]+\.[0-9]{3}\)/in <t> seconds (process running for <t>)/' \
         -e 's/(port|Port) [0-9]+/\1 <port>/g' \
         -e 's/"timestamp":"[^"]*"/"timestamp":"<t>"/g' \
+        -e 's/JSESSIONID=[0-9A-F]{32}/JSESSIONID=<session>/g' \
+        -e 's/XSRF-TOKEN=[0-9a-f-]{36}/XSRF-TOKEN=<token>/g' \
+        -e 's/name="_csrf" type="hidden" value="[^"]*"/name="_csrf" type="hidden" value="<csrf>"/g' \
+        -e 's/generated security password: [0-9a-f-]{36}/generated security password: <password>/' \
         "$@"
 }
 

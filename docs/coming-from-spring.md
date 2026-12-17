@@ -162,6 +162,10 @@ local without an initializer starts as `null`, not `0`.
 | `PasswordEncoder` and its encoders, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators` | The same names in [`coil.security`](standard-library.md#security) | No ldap, MD4, MD5 or SHA encoders. The stored passwords and encrypted texts are Spring Security's |
 | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC only (HS256, HS384, HS512). `withSecretKey` takes the secret as a `String` |
 | `DigestUtils`, `HmacUtils` of Commons Codec | The same names in `coil.security` | Texts only, as there are no byte arrays |
+| `SecurityFilterChain`, `HttpSecurity` and its configurers, `UserDetailsService`, `User`, `InMemoryUserDetailsManager`, `AuthenticationManager`, `SecurityContextHolder` | The same names in [`coil.security`](security.md) | The starter alone doesn't turn security on: see [Turning it on](security.md#turning-it-on) |
+| `@EnableMethodSecurity`, `@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@AuthenticationPrincipal` | The same names in `coil.security` | `@PreAuthorize` has a [part of SpEL](security.md#method-security) |
+| `spring.security.user.*`, `server.servlet.session.timeout` | `coil.security.user.*`, the same | |
+| `HttpServletResponse`, `Filter`, `FilterChain`, `OncePerRequestFilter`, `HttpMethod` | `Response`, `Filter`, `FilterChain`, `HttpMethod` in `coil.http`; `OncePerRequestFilter` in `coil.web` | See [Filters](security.md#filters) |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
 ### Behaves differently
@@ -172,6 +176,8 @@ local without an initializer starts as `null`, not `0`.
   component's methods change its fields, Coil lets only one thread at a time into them. See
   [Threads](web.md#threads).
 - **Scheduling is always on.** There is no `@EnableScheduling`.
+- **Web security is on only when you configure it**, with `@EnableWebSecurity` or a
+  security bean. `@PreAuthorize` also checks calls from within the same class.
 - **A `void` handler answers an empty `200`.**
 - **Entities are copies.** `save` returns the entity with its new id, and doesn't change the one
   you passed. There is no dirty checking: changes are stored only when you call `save`. See
@@ -183,7 +189,9 @@ local without an initializer starts as `null`, not `0`.
 
 - Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
-- `@ExceptionHandler`, `@ResponseStatus`, validation, filters, Spring Security's logins and access rules (`SecurityFilterChain`), HTTPS, context paths
+- `@ExceptionHandler`, `@ResponseStatus`, validation, HTTPS, context paths, CORS
+- Remember-me, OAuth2 login and clients, custom `AuthenticationEntryPoint` and
+  `AccessDeniedHandler`, success and failure handlers, `@PostAuthorize`
 - JWTs signed with RSA or EC keys, `JwtValidators` and JWK sets
 - Inheritance between entities, `@Embedded`, and lazy loading
 - JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers

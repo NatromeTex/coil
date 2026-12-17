@@ -33,6 +33,7 @@ typedef struct {
     const Annotation *qualifier_ann; /* @Qualifier("name") */
     const char *qualifier;           /* its folded name */
     const Annotation *value_ann;     /* a parameter's @Value */
+    const char *builtin;  /* what the container makes for it (HttpSecurity, ...): a C++ expression */
 } Wire;
 
 /* A bean of an application's context: a scanned class, or a @Bean method's result. */
@@ -138,6 +139,10 @@ typedef enum {
     LIB_JSON_IGNORE,  /* coil.json.JsonIgnore */
     LIB_JSON_PROPERTY, /* coil.json.JsonProperty */
     LIB_JSON_ALIAS,   /* coil.json.JsonAlias */
+    LIB_ENABLE_WEB_SECURITY,    /* coil.security.EnableWebSecurity */
+    LIB_ENABLE_METHOD_SECURITY, /* coil.security.EnableMethodSecurity */
+    LIB_METHOD_SECURITY,        /* coil.security.PreAuthorize / Secured / RolesAllowed */
+    LIB_AUTH_PRINCIPAL,         /* coil.security.AuthenticationPrincipal */
 } LibraryKind;
 
 /* How a handler method's parameter gets its value. */
@@ -147,6 +152,10 @@ typedef enum {
     HP_PARAM,   /* @RequestParam, or a builtin-typed parameter without annotation */
     HP_HEADER,  /* @RequestHeader */
     HP_BODY,    /* @RequestBody */
+    HP_RESPONSE,       /* coil.http.Response */
+    HP_AUTHENTICATION, /* coil.security.Authentication or Principal: the user, null if anonymous */
+    HP_PRINCIPAL,      /* @AuthenticationPrincipal: the authentication's principal */
+    HP_CSRF,           /* coil.security.CsrfToken */
 } HandlerParamKind;
 
 typedef struct {
@@ -251,6 +260,11 @@ struct MethodSym {
     const Annotation **query_params; /* per parameter: its @Param, or NULL */
     const char **param_names;       /* per parameter: the name :name refers to */
     const Annotation *transactional_ann; /* @Transactional, its own or its class's */
+    /* Method security (coil.security): checked before the body runs. */
+    const Annotation *security_ann;  /* @PreAuthorize, @Secured or @RolesAllowed, its own or its class's */
+    const char *pre_authorize;       /* @PreAuthorize's expression, folded */
+    const char **secured;            /* @Secured / @RolesAllowed: the authorities, any of which will do */
+    size_t secured_count;
     JsonInfo json;
 };
 
@@ -340,6 +354,11 @@ struct ClassSym {
     size_t bean_count;
     BeanDef *bean_defs;             /* @Application: all its beans (classes, then @Bean methods) */
     size_t bean_def_count;
+    bool web_security;              /* @Application: requests go through coil.security's filter chain */
+    /* coil.security */
+    const Annotation *enable_web_security_ann, *enable_method_security_ann;
+    const Annotation *security_ann; /* @PreAuthorize, @Secured or @RolesAllowed on the class */
+    bool lib_extendable;            /* a library class a project class may extend (OncePerRequestFilter) */
     const Annotation *primary_ann;  /* @Primary */
     bool is_configuration;          /* @Configuration */
     const Annotation *entity_ann;   /* @Entity */

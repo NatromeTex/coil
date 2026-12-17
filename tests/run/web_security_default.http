@@ -1,0 +1,6 @@
+GET /hello
+###
+GET /hello
+Accept: text/html,application/xhtml+xml
+###
+POST /hello

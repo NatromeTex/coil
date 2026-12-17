@@ -487,6 +487,8 @@ An element of an array is `shop.regions[0]`.
 | `coil.main.keep-alive` | `false` | Keep running without a web server |
 | `coil.task.scheduling.pool.size` | `1` | Threads for [`@Scheduled` methods](#scheduled-methods) |
 | `coil.main.web-application-type` | `servlet` | `none` starts no web server |
+| `coil.security.user.name`, `.password`, `.roles` | `user`, generated | The [generated user](security.md#turning-it-on) |
+| `server.servlet.session.timeout` | `30m` | How long an idle [login session](security.md#sessions) lasts |
 
 Coil sets `coil.application.name` and `coil.application.version` from the `name` and `version`
 in `application.toml`, and `local.server.port` to the port in use.

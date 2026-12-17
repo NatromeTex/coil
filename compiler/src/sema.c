@@ -109,6 +109,11 @@ typedef struct {
      * infers `new List<>()` and `List.of()` type arguments. */
     const Expr *expect_expr;
     Type expect;
+    /* @EnableMethodSecurity somewhere in the program, and what it turns on. */
+    const Annotation *method_security_ann;
+    const ClassSym *method_security_cls;
+    bool pre_post_enabled, secured_enabled, jsr250_enabled;
+    Vec(const Annotation *) security_warned; /* method security annotations already warned about */
 } Sema;
 
 /* Types built during checking (substitutions) live in this arena. */
@@ -1725,7 +1730,9 @@ static Type check_class_lit(Sema *S, Expr *e) {
         error(S, t->span, "cannot find class '%s'", path ? path : "?");
         return set_type(e, ty(TY_ERROR));
     }
-    if (c->library != LIB_NONE) {
+    bool filter_class = c->library != LIB_NONE && strncmp(c->qualified, "coil.security.", 14) == 0 &&
+                        strlen(c->qualified) > 6 && strcmp(c->qualified + strlen(c->qualified) - 6, "Filter") == 0;
+    if (c->library != LIB_NONE && !filter_class) {
         error(S, e->span, "'.class' is only supported for project classes, not '%s'", class_label(c));
         return set_type(e, ty(TY_ERROR));
     }
@@ -4255,7 +4262,36 @@ static const char *const request_members[] = {
     "String getMethod()", "String getRequestURI()", "String getQueryString()", "String getParameter(String)",
     "List<String> getParameterValues(String)", "List<String> getParameterNames()", "String getHeader(String)",
     "List<String> getHeaderNames()", "String getContentType()", "Int getContentLength()", "String getRemoteAddr()",
-    "String getBody()", "String toString()", "Int hashCode()", "Boolean equals(Request)", NULL,
+    "String getBody()", "String getServletPath()", "Object getAttribute(String)", "void setAttribute(String, Object)",
+    "void removeAttribute(String)", "String toString()", "Int hashCode()", "Boolean equals(Request)", NULL,
+};
+static const char *const response_members[] = {
+    "void setStatus(Int)", "Int getStatus()", "void setHeader(String, String)", "void addHeader(String, String)",
+    "String getHeader(String)", "Boolean containsHeader(String)", "void setContentType(String)",
+    "String getContentType()", "void setCharacterEncoding(String)", "void sendError(Int)",
+    "void sendError(Int, String)", "void sendRedirect(String)", "PrintWriter getWriter()", "Boolean isCommitted()",
+    "String toString()", "Int hashCode()", "Boolean equals(Response)", NULL,
+};
+static const char *const print_writer_members[] = {
+    "void write(String)", "void print(String)", "void println(String)", "void println()", "void flush()",
+    "void close()", "String toString()", "Int hashCode()", "Boolean equals(PrintWriter)", NULL,
+};
+static const char *const http_method_members[] = {
+    "static HttpMethod valueOf(String)", "String name()", "Boolean matches(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(HttpMethod)", NULL,
+};
+static const char *const http_method_fields[] = {
+    "HttpMethod GET", "HttpMethod HEAD", "HttpMethod POST", "HttpMethod PUT", "HttpMethod PATCH",
+    "HttpMethod DELETE", "HttpMethod OPTIONS", "HttpMethod TRACE", NULL,
+};
+static const char *const filter_chain_members[] = {
+    "void doFilter(Request, Response)", "String toString()", "Int hashCode()", "Boolean equals(FilterChain)", NULL,
+};
+static const char *const filter_members[] = {"abstract void doFilter(Request, Response, FilterChain)", NULL};
+static const char *const once_filter_members[] = {
+    "void doFilter(Request, Response, FilterChain)",
+    "protected abstract void doFilterInternal(Request, Response, FilterChain)",
+    "protected Boolean shouldNotFilter(Request)", NULL,
 };
 static const char *const response_entity_members[] = {
     "ResponseEntity(Int)", "ResponseEntity(T, Int)",
@@ -4297,7 +4333,330 @@ static const LibDef web_defs[] = {
      true, http_status_fields, false},
     {"MediaType", "MediaType", "coil.web.MediaType", "::coil::web::MediaType", {0}, 0, NULL, false, no_members, true,
      media_type_fields, false},
+    {"Response", "Response", "coil.http.Response", "::coil::http::Response", {0}, 0, NULL, false, response_members,
+     false, NULL, false},
+    {"PrintWriter", "PrintWriter", "coil.http.PrintWriter", "::coil::http::PrintWriter", {0}, 0, NULL, false,
+     print_writer_members, false, NULL, false},
+    {"HttpMethod", "HttpMethod", "coil.http.HttpMethod", "::coil::http::HttpMethod", {0}, 0, NULL, false,
+     http_method_members, false, http_method_fields, false},
+    {"FilterChain", "FilterChain", "coil.http.FilterChain", "::coil::http::FilterChain", {0}, 0, NULL, false,
+     filter_chain_members, false, NULL, false},
+    {"Filter", "Filter", "coil.http.Filter", "::coil::http::Filter", {0}, 0, NULL, true, filter_members, false, NULL,
+     true},
+    {"OncePerRequestFilter", "OncePerRequestFilter", "coil.web.OncePerRequestFilter", "::coil::web::OncePerRequestFilter",
+     {0}, 0, "Filter", true, once_filter_members, false, NULL, true},
 };
+
+/* coil.security's users, authentication and context (runtime/include/coil/security/web.hpp). */
+#define LIB_OBJECT_MEMBERS(C) "String toString()", "Int hashCode()", "Boolean equals(" C ")"
+static const char *const principal_members[] = {"abstract String getName()", NULL};
+static const char *const granted_authority_members[] = {"abstract String getAuthority()", NULL};
+static const char *const simple_authority_members[] = {
+    "SimpleGrantedAuthority(String)", "String getAuthority()", LIB_OBJECT_MEMBERS("SimpleGrantedAuthority"), NULL,
+};
+static const char *const user_details_members[] = {
+    "abstract Collection<GrantedAuthority> getAuthorities()", "abstract String getPassword()",
+    "abstract String getUsername()", "Boolean isAccountNonExpired()", "Boolean isAccountNonLocked()",
+    "Boolean isCredentialsNonExpired()", "Boolean isEnabled()", NULL,
+};
+static const char *const authentication_members[] = {
+    "abstract String getName()", "abstract Collection<GrantedAuthority> getAuthorities()", "abstract Object getCredentials()",
+    "abstract Object getDetails()", "abstract Object getPrincipal()", "abstract Boolean isAuthenticated()",
+    "abstract void setAuthenticated(Boolean)", NULL,
+};
+static const char *const user_details_service_members[] = {"abstract UserDetails loadUserByUsername(String)", NULL};
+static const char *const authenticate_members[] = {"abstract Authentication authenticate(Authentication)", NULL};
+static const char *const marker_members[] = {NULL};
+#define TOKEN_MEMBERS(C)                                                                                          \
+    "Collection<GrantedAuthority> getAuthorities()", "Object getCredentials()", "Object getDetails()",           \
+        "Object getPrincipal()", "Boolean isAuthenticated()", "void setAuthenticated(Boolean)", "String getName()", \
+        "void setDetails(Object)", "void eraseCredentials()", LIB_OBJECT_MEMBERS(C)
+static const char *const password_token_members[] = {
+    "UsernamePasswordAuthenticationToken(Object, Object)",
+    "UsernamePasswordAuthenticationToken(Object, Object, Collection<GrantedAuthority>)",
+    "static UsernamePasswordAuthenticationToken unauthenticated(Object, Object)",
+    "static UsernamePasswordAuthenticationToken authenticated(Object, Object, Collection<GrantedAuthority>)",
+    TOKEN_MEMBERS("UsernamePasswordAuthenticationToken"), NULL,
+};
+static const char *const anonymous_token_members[] = {
+    "AnonymousAuthenticationToken(String, Object, Collection<GrantedAuthority>)", "Int getKeyHash()",
+    TOKEN_MEMBERS("AnonymousAuthenticationToken"), NULL,
+};
+static const char *const user_members[] = {
+    "User(String, String, Collection<GrantedAuthority>)",
+    "User(String, String, Boolean, Boolean, Boolean, Boolean, Collection<GrantedAuthority>)",
+    "static User.UserBuilder withUsername(String)", "static User.UserBuilder builder()",
+    "static User.UserBuilder withDefaultPasswordEncoder()", "static User.UserBuilder withUserDetails(UserDetails)",
+    "Collection<GrantedAuthority> getAuthorities()", "String getPassword()", "String getUsername()",
+    "Boolean isAccountNonExpired()", "Boolean isAccountNonLocked()", "Boolean isCredentialsNonExpired()",
+    "Boolean isEnabled()", "void eraseCredentials()", LIB_OBJECT_MEMBERS("User"), NULL,
+};
+static const char *const user_builder_members[] = {
+    "User.UserBuilder username(String)", "User.UserBuilder password(String)",
+    "User.UserBuilder passwordEncoder(Function<String, String>)", "User.UserBuilder roles(String...)",
+    "User.UserBuilder authorities(String...)", "User.UserBuilder authorities(Collection<GrantedAuthority>)",
+    "User.UserBuilder accountExpired(Boolean)", "User.UserBuilder accountLocked(Boolean)",
+    "User.UserBuilder credentialsExpired(Boolean)", "User.UserBuilder disabled(Boolean)", "UserDetails build()",
+    LIB_OBJECT_MEMBERS("User.UserBuilder"), NULL,
+};
+static const char *const in_memory_users_members[] = {
+    "InMemoryUserDetailsManager()", "InMemoryUserDetailsManager(UserDetails...)",
+    "UserDetails loadUserByUsername(String)", "void createUser(UserDetails)", "void updateUser(UserDetails)",
+    "void deleteUser(String)", "Boolean userExists(String)", "void changePassword(String, String)",
+    LIB_OBJECT_MEMBERS("InMemoryUserDetailsManager"), NULL,
+};
+static const char *const security_context_members[] = {
+    "Authentication getAuthentication()", "void setAuthentication(Authentication)",
+    LIB_OBJECT_MEMBERS("SecurityContext"), NULL,
+};
+static const char *const context_holder_members[] = {
+    "static SecurityContext getContext()", "static void setContext(SecurityContext)", "static void clearContext()",
+    "static SecurityContext createEmptyContext()", NULL,
+};
+static const char *const dao_provider_members[] = {
+    "DaoAuthenticationProvider()", "DaoAuthenticationProvider(PasswordEncoder)",
+    "void setUserDetailsService(UserDetailsService)", "void setPasswordEncoder(PasswordEncoder)",
+    "Authentication authenticate(Authentication)", LIB_OBJECT_MEMBERS("DaoAuthenticationProvider"), NULL,
+};
+static const char *const provider_manager_members[] = {
+    "ProviderManager(AuthenticationProvider...)", "Authentication authenticate(Authentication)",
+    LIB_OBJECT_MEMBERS("ProviderManager"), NULL,
+};
+static const char *const web_details_members[] = {
+    "String getRemoteAddress()", "String getSessionId()", LIB_OBJECT_MEMBERS("WebAuthenticationDetails"), NULL,
+};
+static const char *const web_details_source_members[] = {
+    "WebAuthenticationDetailsSource()", "WebAuthenticationDetails buildDetails(Request)",
+    LIB_OBJECT_MEMBERS("WebAuthenticationDetailsSource"), NULL,
+};
+static const char *const auth_configuration_members[] = {
+    "AuthenticationManager getAuthenticationManager()", LIB_OBJECT_MEMBERS("AuthenticationConfiguration"), NULL,
+};
+static const char *const csrf_token_members[] = {
+    "String getHeaderName()", "String getParameterName()", "String getToken()", LIB_OBJECT_MEMBERS("CsrfToken"), NULL,
+};
+static const char *const session_csrf_repo_members[] = {
+    "HttpSessionCsrfTokenRepository()", LIB_OBJECT_MEMBERS("HttpSessionCsrfTokenRepository"), NULL,
+};
+static const char *const cookie_csrf_repo_members[] = {
+    "CookieCsrfTokenRepository()", "static CookieCsrfTokenRepository withHttpOnlyFalse()",
+    "void setCookieName(String)", "void setHeaderName(String)", "void setParameterName(String)",
+    "void setCookiePath(String)", LIB_OBJECT_MEMBERS("CookieCsrfTokenRepository"), NULL,
+};
+static const char *const session_policy_members[] = {"String name()", LIB_OBJECT_MEMBERS("SessionCreationPolicy"), NULL};
+static const char *const session_policy_fields[] = {
+    "SessionCreationPolicy ALWAYS", "SessionCreationPolicy NEVER", "SessionCreationPolicy IF_REQUIRED",
+    "SessionCreationPolicy STATELESS", NULL,
+};
+
+#define SEC_CLASS(display, name, cpp, super, iface, members, static_only, fields)                                 \
+    {display, name, "coil.security." display, "::coil::security::" cpp, {0}, 0, super, iface, members, static_only, \
+     fields, iface}
+static const LibDef security_auth_defs[] = {
+    SEC_CLASS("Principal", "Principal", "Principal", NULL, true, principal_members, false, NULL),
+    SEC_CLASS("GrantedAuthority", "GrantedAuthority", "GrantedAuthority", NULL, true, granted_authority_members, false,
+              NULL),
+    SEC_CLASS("SimpleGrantedAuthority", "SimpleGrantedAuthority", "SimpleGrantedAuthority", "GrantedAuthority", false,
+              simple_authority_members, false, NULL),
+    SEC_CLASS("UserDetails", "UserDetails", "UserDetails", NULL, true, user_details_members, false, NULL),
+    SEC_CLASS("Authentication", "Authentication", "Authentication", "Principal", true, authentication_members, false,
+              NULL),
+    SEC_CLASS("UserDetailsService", "UserDetailsService", "UserDetailsService", NULL, true,
+              user_details_service_members, false, NULL),
+    SEC_CLASS("AuthenticationManager", "AuthenticationManager", "AuthenticationManager", NULL, true,
+              authenticate_members, false, NULL),
+    SEC_CLASS("AuthenticationProvider", "AuthenticationProvider", "AuthenticationProvider", NULL, true,
+              authenticate_members, false, NULL),
+    SEC_CLASS("UsernamePasswordAuthenticationToken", "UsernamePasswordAuthenticationToken",
+              "UsernamePasswordAuthenticationToken", "Authentication", false, password_token_members, false, NULL),
+    SEC_CLASS("AnonymousAuthenticationToken", "AnonymousAuthenticationToken", "AnonymousAuthenticationToken",
+              "Authentication", false, anonymous_token_members, false, NULL),
+    SEC_CLASS("User", "User", "User", "UserDetails", false, user_members, false, NULL),
+    SEC_CLASS("User.UserBuilder", "UserBuilder", "UserBuilder", NULL, false, user_builder_members, false, NULL),
+    SEC_CLASS("InMemoryUserDetailsManager", "InMemoryUserDetailsManager", "InMemoryUserDetailsManager",
+              "UserDetailsService", false, in_memory_users_members, false, NULL),
+    SEC_CLASS("SecurityContext", "SecurityContext", "SecurityContext", NULL, false, security_context_members, false,
+              NULL),
+    SEC_CLASS("SecurityContextHolder", "SecurityContextHolder", "SecurityContextHolder", NULL, false,
+              context_holder_members, true, NULL),
+    SEC_CLASS("DaoAuthenticationProvider", "DaoAuthenticationProvider", "DaoAuthenticationProvider",
+              "AuthenticationProvider", false, dao_provider_members, false, NULL),
+    SEC_CLASS("ProviderManager", "ProviderManager", "ProviderManager", "AuthenticationManager", false,
+              provider_manager_members, false, NULL),
+    SEC_CLASS("WebAuthenticationDetails", "WebAuthenticationDetails", "WebAuthenticationDetails", NULL, false,
+              web_details_members, false, NULL),
+    SEC_CLASS("WebAuthenticationDetailsSource", "WebAuthenticationDetailsSource", "WebAuthenticationDetailsSource",
+              NULL, false, web_details_source_members, false, NULL),
+    SEC_CLASS("AuthenticationConfiguration", "AuthenticationConfiguration", "AuthenticationConfiguration", NULL, false,
+              auth_configuration_members, false, NULL),
+    SEC_CLASS("CsrfToken", "CsrfToken", "CsrfToken", NULL, false, csrf_token_members, false, NULL),
+    SEC_CLASS("CsrfTokenRepository", "CsrfTokenRepository", "CsrfTokenRepository", NULL, true, marker_members, false,
+              NULL),
+    SEC_CLASS("HttpSessionCsrfTokenRepository", "HttpSessionCsrfTokenRepository", "HttpSessionCsrfTokenRepository",
+              "CsrfTokenRepository", false, session_csrf_repo_members, false, NULL),
+    SEC_CLASS("CookieCsrfTokenRepository", "CookieCsrfTokenRepository", "CookieCsrfTokenRepository",
+              "CsrfTokenRepository", false, cookie_csrf_repo_members, false, NULL),
+    SEC_CLASS("SessionCreationPolicy", "SessionCreationPolicy", "SessionCreationPolicy", NULL, false,
+              session_policy_members, false, session_policy_fields),
+};
+
+/* coil.security.jwt's authentication (runtime/include/coil/security/websecurity.hpp). */
+static const char *const jwt_authorities_converter_members[] = {
+    "JwtGrantedAuthoritiesConverter()", "void setAuthoritiesClaimName(String)", "void setAuthorityPrefix(String)",
+    "void setAuthoritiesClaimDelimiter(String)", "Collection<GrantedAuthority> convert(Jwt)",
+    LIB_OBJECT_MEMBERS("JwtGrantedAuthoritiesConverter"), NULL,
+};
+static const char *const jwt_token_members[] = {
+    "JwtAuthenticationToken(Jwt)", "JwtAuthenticationToken(Jwt, Collection<GrantedAuthority>)",
+    "JwtAuthenticationToken(Jwt, Collection<GrantedAuthority>, String)", "Jwt getToken()",
+    "Map<String, Object> getTokenAttributes()", TOKEN_MEMBERS("JwtAuthenticationToken"), NULL,
+};
+static const char *const jwt_converter_members[] = {
+    "JwtAuthenticationConverter()", "void setJwtGrantedAuthoritiesConverter(JwtGrantedAuthoritiesConverter)",
+    "void setPrincipalClaimName(String)", "JwtAuthenticationToken convert(Jwt)",
+    LIB_OBJECT_MEMBERS("JwtAuthenticationConverter"), NULL,
+};
+static const LibDef jwt_auth_defs[] = {
+    JWT_CLASS("JwtGrantedAuthoritiesConverter", "JwtGrantedAuthoritiesConverter", "JwtGrantedAuthoritiesConverter",
+              NULL, jwt_authorities_converter_members, NULL, false),
+    JWT_CLASS("JwtAuthenticationToken", "JwtAuthenticationToken", "JwtAuthenticationToken", "Authentication",
+              jwt_token_members, NULL, false),
+    JWT_CLASS("JwtAuthenticationConverter", "JwtAuthenticationConverter", "JwtAuthenticationConverter", NULL,
+              jwt_converter_members, NULL, false),
+};
+
+/* HttpSecurity and its configurers (runtime/include/coil/security/websecurity.hpp). */
+static const char *const customizer_members[] = {"abstract void customize(T)", "static Customizer<T> withDefaults()", NULL};
+#define CONFIGURER_MEMBERS(C) "HttpSecurity disable()", LIB_OBJECT_MEMBERS(C)
+static const char *const abstract_configurer_members[] = {CONFIGURER_MEMBERS("AbstractHttpConfigurer"), NULL};
+static const char *const csrf_configurer_members[] = {
+    "CsrfConfigurer ignoringRequestMatchers(String...)", "CsrfConfigurer csrfTokenRepository(CsrfTokenRepository)",
+    CONFIGURER_MEMBERS("CsrfConfigurer"), NULL,
+};
+static const char *const basic_configurer_members[] = {
+    "HttpBasicConfigurer realmName(String)", CONFIGURER_MEMBERS("HttpBasicConfigurer"), NULL,
+};
+static const char *const form_configurer_members[] = {
+    "FormLoginConfigurer loginPage(String)", "FormLoginConfigurer loginProcessingUrl(String)",
+    "FormLoginConfigurer defaultSuccessUrl(String)", "FormLoginConfigurer defaultSuccessUrl(String, Boolean)",
+    "FormLoginConfigurer failureUrl(String)", "FormLoginConfigurer usernameParameter(String)",
+    "FormLoginConfigurer passwordParameter(String)", "FormLoginConfigurer permitAll()",
+    "FormLoginConfigurer permitAll(Boolean)", CONFIGURER_MEMBERS("FormLoginConfigurer"), NULL,
+};
+static const char *const logout_configurer_members[] = {
+    "LogoutConfigurer logoutUrl(String)", "LogoutConfigurer logoutSuccessUrl(String)",
+    "LogoutConfigurer invalidateHttpSession(Boolean)", "LogoutConfigurer clearAuthentication(Boolean)",
+    "LogoutConfigurer deleteCookies(String...)", "LogoutConfigurer permitAll()", "LogoutConfigurer permitAll(Boolean)",
+    CONFIGURER_MEMBERS("LogoutConfigurer"), NULL,
+};
+static const char *const headers_configurer_members[] = {
+    "HeadersConfigurer frameOptions(Customizer<HeadersConfigurer.FrameOptionsConfig>)",
+    "HeadersConfigurer cacheControl(Customizer<HeadersConfigurer.CacheControlConfig>)",
+    CONFIGURER_MEMBERS("HeadersConfigurer"), NULL,
+};
+static const char *const frame_options_members[] = {
+    "HeadersConfigurer sameOrigin()", "HeadersConfigurer deny()", "HeadersConfigurer disable()",
+    LIB_OBJECT_MEMBERS("HeadersConfigurer.FrameOptionsConfig"), NULL,
+};
+static const char *const cache_control_members[] = {
+    "HeadersConfigurer disable()", LIB_OBJECT_MEMBERS("HeadersConfigurer.CacheControlConfig"), NULL,
+};
+static const char *const session_configurer_members[] = {
+    "SessionManagementConfigurer sessionCreationPolicy(SessionCreationPolicy)",
+    CONFIGURER_MEMBERS("SessionManagementConfigurer"), NULL,
+};
+static const char *const exception_configurer_members[] = {
+    "ExceptionHandlingConfigurer accessDeniedPage(String)", CONFIGURER_MEMBERS("ExceptionHandlingConfigurer"), NULL,
+};
+static const char *const anonymous_configurer_members[] = {CONFIGURER_MEMBERS("AnonymousConfigurer"), NULL};
+static const char *const jwt_configurer_members[] = {
+    "OAuth2ResourceServerConfigurer.JwtConfigurer decoder(JwtDecoder)",
+    "OAuth2ResourceServerConfigurer.JwtConfigurer jwtAuthenticationConverter(JwtAuthenticationConverter)",
+    CONFIGURER_MEMBERS("OAuth2ResourceServerConfigurer.JwtConfigurer"), NULL,
+};
+static const char *const resource_server_members[] = {
+    "OAuth2ResourceServerConfigurer jwt(Customizer<OAuth2ResourceServerConfigurer.JwtConfigurer>)",
+    CONFIGURER_MEMBERS("OAuth2ResourceServerConfigurer"), NULL,
+};
+#define REGISTRY "AuthorizeHttpRequestsConfigurer.AuthorizationManagerRequestMatcherRegistry"
+static const char *const authorized_url_members[] = {
+    REGISTRY " permitAll()", REGISTRY " denyAll()", REGISTRY " authenticated()", REGISTRY " fullyAuthenticated()",
+    REGISTRY " anonymous()", REGISTRY " hasRole(String)", REGISTRY " hasAnyRole(String...)",
+    REGISTRY " hasAuthority(String)", REGISTRY " hasAnyAuthority(String...)",
+    LIB_OBJECT_MEMBERS("AuthorizeHttpRequestsConfigurer.AuthorizedUrl"), NULL,
+};
+static const char *const registry_members[] = {
+    "AuthorizeHttpRequestsConfigurer.AuthorizedUrl requestMatchers(String...)",
+    "AuthorizeHttpRequestsConfigurer.AuthorizedUrl requestMatchers(HttpMethod, String...)",
+    "AuthorizeHttpRequestsConfigurer.AuthorizedUrl requestMatchers(HttpMethod)",
+    "AuthorizeHttpRequestsConfigurer.AuthorizedUrl anyRequest()", LIB_OBJECT_MEMBERS(REGISTRY), NULL,
+};
+static const char *const filter_chain_bean_members[] = {LIB_OBJECT_MEMBERS("SecurityFilterChain"), NULL};
+static const char *const http_security_members[] = {
+    "HttpSecurity authorizeHttpRequests(Customizer<" REGISTRY ">)",
+    "HttpSecurity httpBasic(Customizer<HttpBasicConfigurer>)", "HttpSecurity formLogin(Customizer<FormLoginConfigurer>)",
+    "HttpSecurity logout(Customizer<LogoutConfigurer>)", "HttpSecurity csrf(Customizer<CsrfConfigurer>)",
+    "HttpSecurity headers(Customizer<HeadersConfigurer>)",
+    "HttpSecurity sessionManagement(Customizer<SessionManagementConfigurer>)",
+    "HttpSecurity exceptionHandling(Customizer<ExceptionHandlingConfigurer>)",
+    "HttpSecurity anonymous(Customizer<AnonymousConfigurer>)",
+    "HttpSecurity oauth2ResourceServer(Customizer<OAuth2ResourceServerConfigurer>)",
+    "HttpSecurity securityMatcher(String...)", "HttpSecurity userDetailsService(UserDetailsService)",
+    "HttpSecurity authenticationProvider(AuthenticationProvider)",
+    "HttpSecurity authenticationManager(AuthenticationManager)", "<C> HttpSecurity addFilterBefore(Filter, Class<C>)",
+    "<C> HttpSecurity addFilterAfter(Filter, Class<C>)", "<C> HttpSecurity addFilterAt(Filter, Class<C>)",
+    "SecurityFilterChain build()", LIB_OBJECT_MEMBERS("HttpSecurity"), NULL,
+};
+#define FILTER_CLASS(N) SEC_CLASS(#N, #N, #N, NULL, false, filter_class_members, false, NULL)
+static const char *const filter_class_members[] = {"String toString()", "Int hashCode()", NULL};
+static const LibDef security_config_defs[] = {
+    {"Customizer", "Customizer", "coil.security.Customizer", "::coil::security::Customizer", {"T"}, 1, NULL, true,
+     customizer_members, false, NULL, true},
+    SEC_CLASS("AbstractHttpConfigurer", "AbstractHttpConfigurer", "AbstractHttpConfigurer", NULL, false,
+              abstract_configurer_members, false, NULL),
+    SEC_CLASS("CsrfConfigurer", "CsrfConfigurer", "CsrfConfigurer", "AbstractHttpConfigurer", false,
+              csrf_configurer_members, false, NULL),
+    SEC_CLASS("HttpBasicConfigurer", "HttpBasicConfigurer", "HttpBasicConfigurer", "AbstractHttpConfigurer", false,
+              basic_configurer_members, false, NULL),
+    SEC_CLASS("FormLoginConfigurer", "FormLoginConfigurer", "FormLoginConfigurer", "AbstractHttpConfigurer", false,
+              form_configurer_members, false, NULL),
+    SEC_CLASS("LogoutConfigurer", "LogoutConfigurer", "LogoutConfigurer", "AbstractHttpConfigurer", false,
+              logout_configurer_members, false, NULL),
+    SEC_CLASS("HeadersConfigurer", "HeadersConfigurer", "HeadersConfigurer", "AbstractHttpConfigurer", false,
+              headers_configurer_members, false, NULL),
+    SEC_CLASS("HeadersConfigurer.FrameOptionsConfig", "FrameOptionsConfig", "FrameOptionsConfig", NULL, false,
+              frame_options_members, false, NULL),
+    SEC_CLASS("HeadersConfigurer.CacheControlConfig", "CacheControlConfig", "CacheControlConfig", NULL, false,
+              cache_control_members, false, NULL),
+    SEC_CLASS("SessionManagementConfigurer", "SessionManagementConfigurer", "SessionManagementConfigurer",
+              "AbstractHttpConfigurer", false, session_configurer_members, false, NULL),
+    SEC_CLASS("ExceptionHandlingConfigurer", "ExceptionHandlingConfigurer", "ExceptionHandlingConfigurer",
+              "AbstractHttpConfigurer", false, exception_configurer_members, false, NULL),
+    SEC_CLASS("AnonymousConfigurer", "AnonymousConfigurer", "AnonymousConfigurer", "AbstractHttpConfigurer", false,
+              anonymous_configurer_members, false, NULL),
+    SEC_CLASS("OAuth2ResourceServerConfigurer.JwtConfigurer", "JwtConfigurer", "JwtConfigurer",
+              "AbstractHttpConfigurer", false, jwt_configurer_members, false, NULL),
+    SEC_CLASS("OAuth2ResourceServerConfigurer", "OAuth2ResourceServerConfigurer", "OAuth2ResourceServerConfigurer",
+              "AbstractHttpConfigurer", false, resource_server_members, false, NULL),
+    SEC_CLASS("AuthorizeHttpRequestsConfigurer.AuthorizedUrl", "AuthorizedUrl", "AuthorizedUrl", NULL, false,
+              authorized_url_members, false, NULL),
+    SEC_CLASS(REGISTRY, "AuthorizationManagerRequestMatcherRegistry", "AuthorizationManagerRequestMatcherRegistry",
+              NULL, false, registry_members, false, NULL),
+    SEC_CLASS("SecurityFilterChain", "SecurityFilterChain", "SecurityFilterChain", NULL, false,
+              filter_chain_bean_members, false, NULL),
+    SEC_CLASS("HttpSecurity", "HttpSecurity", "HttpSecurity", NULL, false, http_security_members, false, NULL),
+    FILTER_CLASS(SecurityContextHolderFilter),
+    FILTER_CLASS(CsrfFilter),
+    FILTER_CLASS(LogoutFilter),
+    FILTER_CLASS(UsernamePasswordAuthenticationFilter),
+    FILTER_CLASS(BearerTokenAuthenticationFilter),
+    FILTER_CLASS(BasicAuthenticationFilter),
+    FILTER_CLASS(AnonymousAuthenticationFilter),
+    FILTER_CLASS(ExceptionTranslationFilter),
+    FILTER_CLASS(AuthorizationFilter),
+};
+#undef FILTER_CLASS
+#undef REGISTRY
 
 /* Library annotations beyond coil.Logger/Getter/Setter. */
 static const struct {
@@ -4347,6 +4706,12 @@ static const struct {
     {"coil.data.Modifying", LIB_MODIFYING},
     {"coil.data.Param", LIB_PARAM},
     {"coil.data.Transactional", LIB_TRANSACTIONAL},
+    {"coil.security.EnableWebSecurity", LIB_ENABLE_WEB_SECURITY},
+    {"coil.security.EnableMethodSecurity", LIB_ENABLE_METHOD_SECURITY},
+    {"coil.security.PreAuthorize", LIB_METHOD_SECURITY},
+    {"coil.security.Secured", LIB_METHOD_SECURITY},
+    {"coil.security.RolesAllowed", LIB_METHOD_SECURITY},
+    {"coil.security.AuthenticationPrincipal", LIB_AUTH_PRINCIPAL},
 };
 
 /* Methods of the builtin types (java.lang's String, Long, Double, ...). The
@@ -4481,6 +4846,11 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     m->owner = owner;
     m->modifiers = MOD_PUBLIC;
     m->kind = MK_USER;
+    if (strncmp(sig, "protected ", 10) == 0) {
+        m->modifiers = MOD_PROTECTED;
+        sp.p += 10;
+        sig += 10;
+    }
     if (strncmp(sig, "static ", 7) == 0) {
         m->modifiers |= MOD_STATIC;
         sp.p += 7;
@@ -4609,6 +4979,7 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Page") == 0) S->page_cls = c;
         if (strcmp(d->display, "Sort") == 0) S->sort_cls = c;
         if (strcmp(d->display, "Pageable") == 0) S->pageable_cls = c;
+        if (strcmp(d->qualified, "coil.web.OncePerRequestFilter") == 0) c->lib_extendable = true;
     }
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
@@ -5310,7 +5681,7 @@ static void resolve_headers(Sema *S, ClassSym *c) {
         }
     }
     const ClassDecl *d = c->decl;
-    Vec(Type) sup = {0};
+    Vec(Type) sup = {0}, lib_bases = {0};
     size_t nsuper = 0;
     for (size_t i = 0; i < d->extend_count; i++) {
         const TypeRef *ext = d->extends[i];
@@ -5321,6 +5692,9 @@ static void resolve_headers(Sema *S, ClassSym *c) {
             /* extends Object: what every class does */
         } else if (twice) {
             error(S, ext->span, "repeated superclass '%s'", class_label(t.cls));
+        } else if (t.kind == TY_OBJECT && t.cls->lib_extendable && !c->is_interface) {
+            /* An abstract library class (OncePerRequestFilter): in C++ an interface with code. */
+            vec_push(&lib_bases, t);
         } else if (t.kind == TY_OBJECT && t.cls->library != LIB_NONE) {
             error(S, ext->span, "cannot extend library class '%s'", class_label(t.cls));
         } else if (t.kind == TY_OBJECT && t.cls->is_interface) {
@@ -5356,6 +5730,8 @@ static void resolve_headers(Sema *S, ClassSym *c) {
         }
         vec_push(&sup, t);
     }
+    for (size_t i = 0; i < lib_bases.len; i++) vec_push(&sup, lib_bases.items[i]);
+    vec_free(&lib_bases);
     c->supers = sup.len ? arena_memdup(S->arena, sup.items, sup.len * sizeof *sup.items) : NULL;
     c->super_count = sup.len;
     c->superclass = nsuper ? &c->supers[0] : NULL;
@@ -5434,7 +5810,7 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
                                                 : sv_eq_cstr(arg->name, "joinColumns") ||
                                                       sv_eq_cstr(arg->name, "inverseJoinColumns");
-        if (c->library == LIB_JSON_ALIAS && arg->is_list) continue;
+        if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY) && arg->is_list) continue;
         if (takes && (c->library == LIB_RELATION || c->library == LIB_JOIN_TABLE)) continue;
         error(S, arg->span, "@%s takes no %s here", name, arg->nested ? "annotation" : "list");
         return LIB_NONE;
@@ -5576,14 +5952,14 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
         for (size_t a = 0; a < p->annotation_count; a++) {
             const Annotation *an = &p->annotations[a];
             LibraryKind lk = resolve_annotation(S, an);
-            if (lk == LIB_WEB_PARAM) {
+            if (lk == LIB_WEB_PARAM || lk == LIB_AUTH_PRINCIPAL) {
                 if (!ms->param_anns) {
                     ms->param_anns = arena_alloc(S->arena, m->param_count * sizeof *ms->param_anns);
                     for (size_t j = 0; j < m->param_count; j++) ms->param_anns[j] = NULL;
                 }
                 if (ms->param_anns[k]) {
-                    error(S, an->span, "a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader "
-                                       "and @RequestBody");
+                    error(S, an->span, "a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader, "
+                                       "@RequestBody and @AuthenticationPrincipal");
                 } else {
                     ms->param_anns[k] = an;
                 }
@@ -6001,6 +6377,18 @@ static bool check_transactional(Sema *S, const ClassSym *c, const MethodSym *m, 
     return true;
 }
 
+/* @PreAuthorize, @Secured, @RolesAllowed: on a component's methods, as
+ * Spring's proxies check them. */
+static bool check_method_security(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
+    if (!needs_component(S, c, a, "the container checks its callers")) return false;
+    if (m && ((m->modifiers & MOD_STATIC) || m->is_abstract)) {
+        error(S, a->span, "@%s method '" SV_FMT "' must not be %s", qualname_str(S, &a->name), SV_ARG(m->name),
+              m->is_abstract ? "abstract" : "static");
+        return false;
+    }
+    return true;
+}
+
 static void check_autowired_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a, bool has_value) {
     if (!needs_component(S, c, a, "the container injects its fields")) return;
     if (a->arg_count) {
@@ -6078,18 +6466,33 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         if (!pa) {
             if (t.kind == TY_OBJECT && t.cls == S->request_cls) {
                 hp->kind = HP_REQUEST;
+            } else if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.http.Response")) {
+                hp->kind = HP_RESPONSE;
+            } else if (t.kind == TY_OBJECT && is_subtype(t, ty_cls(TY_OBJECT, find_class(S, "coil.security.Principal")))) {
+                hp->kind = HP_AUTHENTICATION; /* Spring: the request's user */
+            } else if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.security.CsrfToken")) {
+                hp->kind = HP_CSRF;
             } else if (is_builtin_kind(t)) {
                 hp->kind = HP_PARAM; /* Spring: a simple type is an optional @RequestParam */
                 hp->required = false;
             } else if (t.kind != TY_ERROR) {
                 error(S, p->span,
                       "parameter '" SV_FMT "' of handler '" SV_FMT "' needs @PathVariable, @RequestParam, "
-                      "@RequestHeader or @RequestBody",
+                      "@RequestHeader, @RequestBody or @AuthenticationPrincipal",
                       SV_ARG(p->name), SV_ARG(m->name));
             }
             continue;
         }
         StrView ps = annotation_simple(pa);
+        if (sv_eq_cstr(ps, "AuthenticationPrincipal")) {
+            hp->kind = HP_PRINCIPAL;
+            hp->required = false;
+            if (t.kind != TY_OBJECT && t.kind != TY_STRING && t.kind != TY_ERROR) {
+                error(S, p->type->span, "@AuthenticationPrincipal needs an object type, such as UserDetails, not '%s'",
+                      type_name(t));
+            }
+            continue;
+        }
         hp->kind = sv_eq_cstr(ps, "PathVariable")    ? HP_PATH
                    : sv_eq_cstr(ps, "RequestHeader") ? HP_HEADER
                    : sv_eq_cstr(ps, "RequestBody")   ? HP_BODY
@@ -6176,11 +6579,25 @@ static void declare_members(Sema *S, ClassSym *c) {
             c->transactional_ann = a;
             continue;
         }
+        if (k == LIB_ENABLE_WEB_SECURITY || k == LIB_ENABLE_METHOD_SECURITY || k == LIB_METHOD_SECURITY) {
+            const Annotation **slot = k == LIB_ENABLE_WEB_SECURITY      ? &c->enable_web_security_ann
+                                      : k == LIB_ENABLE_METHOD_SECURITY ? &c->enable_method_security_ann
+                                                                        : &c->security_ann;
+            if (*slot && k == LIB_METHOD_SECURITY) {
+                error(S, a->span, "a class takes only one of @PreAuthorize, @Secured and @RolesAllowed");
+            } else if (*slot) {
+                error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            } else {
+                *slot = a;
+            }
+            if (k == LIB_ENABLE_WEB_SECURITY && a->arg_count) error(S, a->span, "@EnableWebSecurity takes no arguments");
+            continue;
+        }
         if (k == LIB_VALUE || k == LIB_POST_CONSTRUCT || k == LIB_PRE_DESTROY || k == LIB_AUTOWIRED ||
             k == LIB_WEB_PARAM || k == LIB_ID || k == LIB_GENERATED || k == LIB_COLUMN || k == LIB_TRANSIENT ||
             k == LIB_QUERY || k == LIB_MODIFYING || k == LIB_PARAM || k == LIB_RELATION || k == LIB_JOIN_COLUMN ||
             k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
-            k == LIB_BEAN || k == LIB_QUALIFIER) {
+            k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -6218,6 +6635,7 @@ static void declare_members(Sema *S, ClassSym *c) {
     }
     unsigned routes = 0;
     bool all_transactional = c->transactional_ann && check_transactional(S, c, NULL, c->transactional_ann);
+    if (c->security_ann && !check_method_security(S, c, NULL, c->security_ann)) c->security_ann = NULL;
 
     FieldVec fields = {0};
     MethodVec methods = {0}, ctors = {0};
@@ -6231,7 +6649,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
-                         *qualifier = NULL, *ctor_autowired = NULL;
+                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL;
         JsonInfo json = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
@@ -6313,6 +6731,9 @@ static void declare_members(Sema *S, ClassSym *c) {
                 }
                 *slot = a;
                 json.given = true;
+            } else if (lk == LIB_METHOD_SECURITY && m->kind == MEMBER_METHOD) {
+                if (security) error(S, a->span, "a method takes only one of @PreAuthorize, @Secured and @RolesAllowed");
+                else security = a;
             } else if ((lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_TRANSACTIONAL) &&
                        m->kind == MEMBER_METHOD) {
                 const Annotation **slot = lk == LIB_QUERY ? &query : lk == LIB_MODIFYING ? &modifying : &transactional;
@@ -6325,7 +6746,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
                        lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
-                       lk == LIB_QUALIFIER) {
+                       lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -6462,6 +6883,12 @@ static void declare_members(Sema *S, ClassSym *c) {
                 ms->transactional_ann = c->transactional_ann; /* like Spring's proxies: the public methods */
             }
             c->transactional = c->transactional || ms->transactional_ann;
+            if (security) {
+                if (check_method_security(S, c, ms, security)) ms->security_ann = security;
+            } else if (c->security_ann && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) && !ms->is_abstract &&
+                       !post && !pre && !bean) {
+                ms->security_ann = c->security_ann; /* like Spring's proxies: the public methods */
+            }
             if (route) {
                 declare_handler(S, c, ms, route, &routes);
             } else {
@@ -7240,6 +7667,8 @@ static bool route_has_var(const char *path, const char *name) {
     return false;
 }
 
+static void fold_bool(Sema *S, const Annotation *a, const ArgSpec *arg, bool *out);
+
 static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
     ArgSpec rs[] = {{"value", "path", NULL}, {"produces", NULL, NULL}};
     if (!annotation_args(S, m->route_ann, rs, 2)) return;
@@ -7251,6 +7680,12 @@ static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
         HandlerParam *hp = &m->hparams[k];
         if (!hp->ann) continue;
         const Annotation *pa = hp->ann;
+        if (hp->kind == HP_PRINCIPAL) {
+            ArgSpec none[] = {{"errorOnInvalidType", NULL, NULL}};
+            bool error_on_invalid;
+            if (annotation_args(S, pa, none, 1)) fold_bool(S, pa, &none[0], &error_on_invalid);
+            continue;
+        }
         /* name, required, defaultValue: as many as the annotation takes */
         ArgSpec ps[] = {{"value", "name", NULL}, {"required", NULL, NULL}, {"defaultValue", NULL, NULL}};
         Expr *name = NULL, *required = NULL, *def = NULL;
@@ -8264,6 +8699,108 @@ static void fold_injection(Sema *S, ClassSym *c) {
     }
 }
 
+/* @EnableMethodSecurity: which annotations it turns on, program-wide. */
+static void fold_method_security_flags(Sema *S) {
+    S->pre_post_enabled = true;
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        const Annotation *a = c->enable_method_security_ann;
+        if (!a) continue;
+        S->file = c->file;
+        S->cls = c;
+        if (S->method_security_ann) {
+            error(S, a->span, "@EnableMethodSecurity is already on class '%s'; one is enough",
+                  S->method_security_cls->qualified);
+            continue;
+        }
+        S->method_security_ann = a;
+        S->method_security_cls = c;
+        ArgSpec spec[] = {{"prePostEnabled", NULL, NULL}, {"securedEnabled", NULL, NULL}, {"jsr250Enabled", NULL, NULL}};
+        if (!annotation_args(S, a, spec, 3)) continue;
+        bool *flags[] = {&S->pre_post_enabled, &S->secured_enabled, &S->jsr250_enabled};
+        for (size_t k = 0; k < 3; k++) {
+            if (spec[k].value) fold_bool(S, a, &spec[k], flags[k]);
+        }
+    }
+}
+
+/* "#name" in an expression: a parameter of the method. */
+static void check_expression_params(Sema *S, const MethodSym *m, const Annotation *a, const char *expr) {
+    for (const char *p = strchr(expr, '#'); p; p = strchr(p + 1, '#')) {
+        const char *s = p + 1;
+        size_t n = 0;
+        while ((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= 'A' && s[n] <= 'Z') || (s[n] >= '0' && s[n] <= '9') ||
+               s[n] == '_') {
+            n++;
+        }
+        bool found = false;
+        for (size_t k = 0; k < m->param_count && !found; k++) {
+            found = m->decl && m->decl->params[k].name.len == n && memcmp(m->decl->params[k].name.ptr, s, n) == 0;
+        }
+        if (!found) {
+            error(S, a->span, "@%s refers to '#%.*s', which is not a parameter of method '" SV_FMT "'",
+                  qualname_str(S, &a->name), (int)n, s, SV_ARG(m->name));
+        }
+    }
+}
+
+/* @PreAuthorize("expression"), @Secured({"ROLE_A", ...}), @RolesAllowed({"A", ...}). */
+static void fold_method_security(Sema *S, MethodSym *m) {
+    const Annotation *a = m->security_ann;
+    if (!a) return;
+    StrView simple = annotation_simple(a);
+    bool pre = sv_eq_cstr(simple, "PreAuthorize"), jsr = sv_eq_cstr(simple, "RolesAllowed");
+    bool on = pre ? S->pre_post_enabled : jsr ? S->jsr250_enabled : S->secured_enabled;
+    if (!S->method_security_ann || !on) {
+        bool warned = false;
+        for (size_t i = 0; i < S->security_warned.len && !warned; i++) warned = S->security_warned.items[i] == a;
+        if (!warned) {
+            vec_push(&S->security_warned, a);
+            const char *how = pre ? "@EnableMethodSecurity" : jsr ? "@EnableMethodSecurity(jsr250Enabled = true)"
+                                                                 : "@EnableMethodSecurity(securedEnabled = true)";
+            warning_in(S, S->file, a->span, "@%s is not checked: it needs %s on a class", qualname_str(S, &a->name),
+                       how);
+        }
+        m->security_ann = NULL;
+        return;
+    }
+    ArgSpec spec[] = {{"value", NULL, NULL}};
+    if (!annotation_args(S, a, spec, 1)) {
+        m->security_ann = NULL;
+        return;
+    }
+    if (pre) {
+        const char *e = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+        if (!spec[0].value) error(S, a->span, "@PreAuthorize needs an expression, such as \"hasRole('ADMIN')\"");
+        if (!e) {
+            m->security_ann = NULL;
+            return;
+        }
+        m->pre_authorize = e;
+        check_expression_params(S, m, a, e);
+        return;
+    }
+    const AnnotationArg *arg = a->arg_count ? &a->args[0] : NULL;
+    size_t n = !arg ? 0 : arg->is_list ? arg->list_count : 1;
+    m->secured = zalloc(S, (n + 1) * sizeof *m->secured);
+    for (size_t i = 0; i < n; i++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+        const char *name = one->nested ? NULL : fold_string(S, a, one->value);
+        if (one->nested) error(S, one->span, "@%s needs authorities, as Strings", qualname_str(S, &a->name));
+        if (!name) continue;
+        if (jsr && strncmp(name, "ROLE_", 5) != 0) {
+            /* Jsr250AuthorizationManager: a role without the prefix gets it. */
+            size_t len = strlen(name);
+            char *r = arena_alloc(S->arena, len + 6);
+            memcpy(r, "ROLE_", 5);
+            memcpy(r + 5, name, len + 1);
+            name = r;
+        }
+        m->secured[m->secured_count++] = name;
+    }
+    if (!n) error(S, a->span, "@%s needs at least one %s", qualname_str(S, &a->name), jsr ? "role" : "authority");
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -8300,6 +8837,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
         if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
         fold_query(S, c, c->methods[i]);
         fold_scheduled(S, c->methods[i]);
+        if (c->methods[i]->owner == c) fold_method_security(S, c->methods[i]);
     }
     if (c->transactional_ann) {
         ArgSpec spec[] = {{"readOnly", NULL, NULL}};
@@ -8557,6 +9095,14 @@ typedef struct {
 static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name, const FileScope *file, Span span,
                          const char *what) {
     if (w->value_ann || t.kind != TY_OBJECT) return;
+    if (!w->qualifier && t.cls == find_class(S, "coil.security.HttpSecurity")) {
+        w->builtin = "::coil::security::HttpSecurity()"; /* a new one for each @Bean method */
+        return;
+    }
+    if (!w->qualifier && t.cls == find_class(S, "coil.security.AuthenticationConfiguration")) {
+        w->builtin = "::coil::security::AuthenticationConfiguration(coil_inject.state())";
+        return;
+    }
     const char *tn = type_name(t);
     const BeanDef *chosen = NULL;
     if (w->qualifier) {
@@ -8739,6 +9285,20 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
             sb_printf(&what, "Field '" SV_FMT "' in '%s'", SV_ARG(f->name), d->cls->qualified);
             resolve_wire(S, &bs, &f->wire, f->type, f->name, d->cls->file, f->decl->type->span, what.data);
             sb_free(&what);
+        }
+    }
+    /* coil.security guards the application's requests when it configures it. */
+    static const char *const security_types[] = {
+        "coil.security.SecurityFilterChain", "coil.security.UserDetailsService", "coil.security.AuthenticationProvider",
+        "coil.security.AuthenticationManager",
+    };
+    for (size_t i = 0; i < classes->len; i++) app->web_security = app->web_security || classes->items[i]->enable_web_security_ann;
+    for (size_t i = 0; i < defs.len && !app->web_security; i++) {
+        for (size_t k = 0; k < sizeof security_types / sizeof security_types[0]; k++) {
+            ClassSym *sc = find_class(S, security_types[k]);
+            if (sc && defs.items[i].type.kind == TY_OBJECT && is_subtype(defs.items[i].type, ty_cls(TY_OBJECT, sc))) {
+                app->web_security = true;
+            }
         }
     }
     BeanPath path = {0};
@@ -8968,6 +9528,9 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_defs, sizeof security_defs / sizeof security_defs[0], LIB_UTIL);
     make_lib_classes(&S, jwt_defs, sizeof jwt_defs / sizeof jwt_defs[0], LIB_UTIL);
+    make_lib_classes(&S, security_auth_defs, sizeof security_auth_defs / sizeof security_auth_defs[0], LIB_UTIL);
+    make_lib_classes(&S, jwt_auth_defs, sizeof jwt_auth_defs / sizeof jwt_auth_defs[0], LIB_UTIL);
+    make_lib_classes(&S, security_config_defs, sizeof security_config_defs / sizeof security_config_defs[0], LIB_UTIL);
     for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
         const char *q = annotation_defs[i].qualified;
         vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
@@ -9050,6 +9613,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
     check_entry(&S);
     for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
+    fold_method_security_flags(&S);
     for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
         if (S.classes.items[i]->table) fold_relations(&S, S.classes.items[i]);
@@ -9126,5 +9690,6 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_free(&S.locals);
     vec_free(&S.slots);
     vec_free(&S.thrown);
+    vec_free(&S.security_warned);
     return diag->errors == errors_before;
 }

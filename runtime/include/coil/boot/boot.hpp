@@ -133,6 +133,7 @@ struct State {
     std::mutex aliases;                            // guards BeanDef::aliases
     std::vector<std::function<void()>> destroys;   // in creation order
     std::vector<web::Route> routes;
+    web::Server::Handler handler; // set by coil.security: wraps dispatch()
     std::unique_ptr<web::Server> server;
     Scheduler scheduler;
     std::vector<std::pair<String, String>> server_props; // local.server.port
@@ -514,6 +515,8 @@ public:
     void refresh();
     bool has_routes() const { return has_routes_; }
     detail::State &state() { return s_; }
+    // Runs once every bean exists, with the routes and @Scheduled methods.
+    void after_refresh(std::function<void()> f) { binders_.push_back(std::move(f)); }
 
 private:
     std::shared_ptr<void> instance(detail::BeanDef &d);
@@ -983,7 +986,7 @@ inline ApplicationContext start(const std::vector<String> &argv) {
         try {
             ctx.refresh();
             if (web) {
-                s->server = std::make_unique<web::Server>(s->routes);
+                s->server = std::make_unique<web::Server>(s->routes, s->handler);
                 s->server->bind(s->property_or("server.address", ""), port.unchecked());
                 s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
                 s->server->start(static_cast<std::size_t>(positive(*s, "server.threads.max", 200)));
@@ -1055,3 +1058,6 @@ public:
 
 } // namespace boot
 } // namespace coil
+
+// Web security needs the boot context; included last, whichever header came first.
+#include <coil/security/web.hpp>

@@ -1,0 +1,5 @@
+GET /hello
+Authorization: Basic YWRtaW46czNjcmV0
+###
+GET /hello
+Authorization: Basic dXNlcjpzM2NyZXQ=

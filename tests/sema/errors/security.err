@@ -1,0 +1,31 @@
+tests/sema/errors/security/src/s/App.cl:60:23: error: cannot extend library class 'BCryptPasswordEncoder'
+   60 | class Encoder extends BCryptPasswordEncoder {}
+      |                       ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:18:1: error: @EnableWebSecurity takes no arguments
+   18 | @EnableWebSecurity(debug = true)
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:32:5: error: a method takes only one of @PreAuthorize, @Secured and @RolesAllowed
+   32 |     @Secured("ROLE_A")
+      |     ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:35:5: error: @PreAuthorize method 'shared' must not be static
+   35 |     @PreAuthorize("isAuthenticated()")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:42:26: error: @AuthenticationPrincipal is only allowed on a parameter of a handler method (@Get, @Post, ...)
+   42 |     public String helper(@AuthenticationPrincipal UserDetails user) { return ""; }
+      |                          ^~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:47:5: error: @PreAuthorize is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (the container checks its callers)
+   47 |     @PreAuthorize("permitAll")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:54:46: error: @AuthenticationPrincipal needs an object type, such as UserDetails, not 'Int'
+   54 |     public String x(@AuthenticationPrincipal Int id, Request r) { return ""; }
+      |                                              ^~~
+tests/sema/errors/security/src/s/App.cl:57:1: error: @EnableMethodSecurity is already on class 's.App'; one is enough
+   57 | @EnableMethodSecurity
+      | ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:28:5: error: @PreAuthorize refers to '#owner', which is not a parameter of method 'of'
+   28 |     @PreAuthorize("#owner == authentication.name")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security/src/s/App.cl:39:5: warning: @Secured is not checked: it needs @EnableMethodSecurity(securedEnabled = true) on a class
+   39 |     @Secured("ROLE_A")
+      |     ^~~~~~~~~~~~~~~~~~
+coil: 9 errors

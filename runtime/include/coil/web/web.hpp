@@ -137,6 +137,14 @@ struct RequestData {
     String body;
     std::vector<std::pair<String, String>> params; // query, then a form body
     std::uint64_t number = 0;
+    std::vector<std::pair<String, Any>> attributes; // Request.setAttribute
+
+    const Any *attribute(const String &name) const {
+        for (const auto &a : attributes) {
+            if (a.first == name) return &a.second;
+        }
+        return nullptr;
+    }
 
     const String *header(const String &name) const {
         for (const auto &h : headers) {
@@ -225,6 +233,28 @@ public:
     }
     Nullable<String> getRemoteAddr() { return d_->remote; }
     Nullable<String> getBody() { return d_->body; }
+    Nullable<String> getServletPath() { return d_->path; }
+    Nullable<Any> getAttribute(const Nullable<String> &name) {
+        const Any *a = d_->attribute(rt::need(name, "getAttribute() name is null"));
+        return a ? Nullable<Any>(*a) : Nullable<Any>();
+    }
+    void setAttribute(const Nullable<String> &name, const Nullable<Any> &value) {
+        const String &n = rt::need(name, "setAttribute() name is null");
+        if (value.is_null()) return removeAttribute(n);
+        for (auto &a : d_->attributes) {
+            if (a.first == n) {
+                a.second = value.unchecked();
+                return;
+            }
+        }
+        d_->attributes.emplace_back(n, value.unchecked());
+    }
+    void removeAttribute(const Nullable<String> &name) {
+        const String &n = rt::need(name, "removeAttribute() name is null");
+        auto &v = d_->attributes;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const auto &a) { return a.first == n; }), v.end());
+    }
+    const std::shared_ptr<detail::RequestData> &coil_data() const { return d_; }
 
     String coil_str() const { return "Request[" + d_->method + " " + d_->path + "]"; }
     bool coil_eq(const Request &o) const { return d_ == o.d_; }
@@ -1049,6 +1079,255 @@ struct Response {
     bool has_body = false;
 };
 
+namespace detail {
+inline void error_response(Response &r, Int status, const String &path);
+}
+
+} // namespace web
+
+namespace http {
+
+// coil.http.Response (the Servlet API's HttpServletResponse): a handle on the
+// response being written, for filters and handler methods.
+class PrintWriter;
+
+class Response : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    Response() = default;
+    Response(web::Response *r, String path) : r_(r), path_(std::move(path)) {}
+
+    void setStatus(const Nullable<Int> &code) { res().status = rt::need(code, "setStatus() code is null"); }
+    Nullable<Int> getStatus() { return res().status; }
+    void setHeader(const Nullable<String> &name, const Nullable<String> &value) {
+        const String &n = rt::need(name, "setHeader() name is null");
+        if (detail::iequals(n, "Content-Type")) return setContentType(value);
+        auto &h = res().headers;
+        h.erase(std::remove_if(h.begin(), h.end(), [&](const auto &p) { return detail::iequals(p.first, n); }), h.end());
+        if (!value.is_null()) h.emplace_back(n, value.unchecked());
+    }
+    void addHeader(const Nullable<String> &name, const Nullable<String> &value) {
+        const String &n = rt::need(name, "addHeader() name is null");
+        if (detail::iequals(n, "Content-Type")) return setContentType(value);
+        if (!value.is_null()) res().headers.emplace_back(n, value.unchecked());
+    }
+    Nullable<String> getHeader(const Nullable<String> &name) {
+        const String &n = rt::need(name, "getHeader() name is null");
+        if (detail::iequals(n, "Content-Type")) return getContentType();
+        for (const auto &h : res().headers) {
+            if (detail::iequals(h.first, n)) return h.second;
+        }
+        return null;
+    }
+    Nullable<Boolean> containsHeader(const Nullable<String> &name) { return !getHeader(name).is_null(); }
+    void setContentType(const Nullable<String> &type) { res().content_type = type.is_null() ? String() : type.unchecked(); }
+    Nullable<String> getContentType() {
+        return res().content_type.empty() ? Nullable<String>() : Nullable<String>(res().content_type);
+    }
+    void setCharacterEncoding(const Nullable<String> &charset) {
+        String &t = res().content_type;
+        if (charset.is_null() || t.empty()) return;
+        std::size_t semi = t.find(';');
+        t = t.substr(0, semi) + ";charset=" + charset.unchecked();
+    }
+    // An error page: Spring Boot's JSON error body, as for any other error.
+    void sendError(const Nullable<Int> &code) {
+        web::detail::error_response(res(), rt::need(code, "sendError() code is null"), path_);
+        committed_ = true;
+    }
+    void sendError(const Nullable<Int> &code, const Nullable<String> &) { sendError(code); }
+    void sendRedirect(const Nullable<String> &location) {
+        web::Response &r = res();
+        r = web::Response();
+        r.status = 302;
+        r.headers.emplace_back("Location", rt::need(location, "sendRedirect() location is null"));
+        committed_ = true;
+    }
+    Nullable<PrintWriter> getWriter();
+    Nullable<Boolean> isCommitted() { return committed_ || res().has_body; }
+
+    String coil_str() const { return "Response[" + rt::str(r_ ? r_->status : Int(0)) + "]"; }
+    bool coil_eq(const Response &o) const { return r_ == o.r_; }
+    Int coil_hash() const { return static_cast<Int>(reinterpret_cast<std::uintptr_t>(r_) >> 4); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<Response> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+    web::Response &res() {
+        if (!r_) throw Panic("IllegalStateException: the response is no longer being written");
+        return *r_;
+    }
+
+private:
+    web::Response *r_ = nullptr;
+    String path_;
+    bool committed_ = false;
+};
+
+// java.io.PrintWriter, as Response.getWriter() gives it: writes the body.
+class PrintWriter : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    PrintWriter() = default;
+    explicit PrintWriter(web::Response *r) : r_(r) {}
+
+    void write(const Nullable<String> &s) { append(rt::str(s)); }
+    void print(const Nullable<String> &s) { append(rt::str(s)); }
+    void println(const Nullable<String> &s) { append(rt::str(s) + "\n"); }
+    void println() { append("\n"); }
+    void flush() {}
+    void close() {}
+
+    String coil_str() const { return "PrintWriter"; }
+    bool coil_eq(const PrintWriter &o) const { return r_ == o.r_; }
+    Int coil_hash() const { return static_cast<Int>(reinterpret_cast<std::uintptr_t>(r_) >> 4); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<PrintWriter> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    void append(const String &s) {
+        if (!r_) throw Panic("IllegalStateException: the response is no longer being written");
+        r_->has_body = true;
+        r_->body += s;
+        if (r_->content_type.empty()) r_->content_type = "text/plain;charset=UTF-8";
+    }
+    web::Response *r_ = nullptr;
+};
+
+inline Nullable<PrintWriter> Response::getWriter() {
+    committed_ = true;
+    return PrintWriter(&res());
+}
+
+#ifdef DELETE
+#undef DELETE // <windows.h>'s
+#endif
+
+// Spring's HttpMethod: GET, POST, ... (a class with constants).
+class HttpMethod : public Object {
+public:
+    static constexpr bool coil_handle = true; // copies are the same constant
+    static constexpr const char *coil_qualified = "coil.http.HttpMethod";
+    static const Nullable<HttpMethod> GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS, TRACE;
+
+    HttpMethod() = default;
+    explicit HttpMethod(String name) : name_(std::move(name)) {}
+
+    static Nullable<HttpMethod> valueOf(const Nullable<String> &name) {
+        return HttpMethod(rt::need(name, "Name must not be null"));
+    }
+    Nullable<String> name() { return name_; }
+    Nullable<Boolean> matches(const Nullable<String> &method) { return !method.is_null() && method.unchecked() == name_; }
+
+    String coil_str() const { return name_; }
+    bool coil_eq(const HttpMethod &o) const { return name_ == o.name_; }
+    Int coil_hash() const { return rt::jhash(name_); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<HttpMethod> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+    const String &text() const { return name_; }
+
+private:
+    String name_;
+};
+
+inline const Nullable<HttpMethod> HttpMethod::GET = HttpMethod("GET");
+inline const Nullable<HttpMethod> HttpMethod::HEAD = HttpMethod("HEAD");
+inline const Nullable<HttpMethod> HttpMethod::POST = HttpMethod("POST");
+inline const Nullable<HttpMethod> HttpMethod::PUT = HttpMethod("PUT");
+inline const Nullable<HttpMethod> HttpMethod::PATCH = HttpMethod("PATCH");
+inline const Nullable<HttpMethod> HttpMethod::DELETE = HttpMethod("DELETE");
+inline const Nullable<HttpMethod> HttpMethod::OPTIONS = HttpMethod("OPTIONS");
+inline const Nullable<HttpMethod> HttpMethod::TRACE = HttpMethod("TRACE");
+
+// The Servlet API's FilterChain: doFilter() runs the rest of the chain.
+class FilterChain : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    using Next = std::function<void(Nullable<Request>, Nullable<Response>)>;
+    FilterChain() = default;
+    explicit FilterChain(std::shared_ptr<Next> next) : next_(std::move(next)) {}
+
+    void doFilter(const Nullable<Request> &request, const Nullable<Response> &response) {
+        if (!next_) throw Panic("IllegalStateException: the filter chain has ended");
+        (*next_)(request, response);
+    }
+
+    String coil_str() const { return "FilterChain"; }
+    bool coil_eq(const FilterChain &o) const { return next_ == o.next_; }
+    Int coil_hash() const { return static_cast<Int>(reinterpret_cast<std::uintptr_t>(next_.get()) >> 4); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<FilterChain> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    std::shared_ptr<Next> next_;
+};
+
+// The Servlet API's Filter. A project class can implement it, or extend
+// coil.web.OncePerRequestFilter; a lambda can be one.
+class Filter : public virtual Poly {
+public:
+    virtual void doFilter(Nullable<Request> request, Nullable<Response> response, Nullable<FilterChain> chain) = 0;
+    Filter *coil_clone() const override = 0;
+};
+
+} // namespace http
+
+template <>
+struct is_poly<http::Filter> : std::true_type {};
+
+namespace http {
+
+template <class L>
+class Filter_coil_fn final : public rt::LambdaBase<Filter> {
+public:
+    Filter_coil_fn(const char *owner, L f) : rt::LambdaBase<Filter>(owner), f_(std::move(f)) {}
+    void doFilter(Nullable<Request> a, Nullable<Response> b, Nullable<FilterChain> c) override { f_(a, b, c); }
+    Filter_coil_fn *coil_clone() const override { return new Filter_coil_fn(*this); }
+
+private:
+    L f_;
+};
+template <class L>
+Filter_coil_fn<L> Filter_coil_lambda(const char *owner, L f) {
+    return Filter_coil_fn<L>(owner, std::move(f));
+}
+
+} // namespace http
+
+namespace web {
+
+// Spring's OncePerRequestFilter: doFilterInternal() runs once for a request,
+// however many chains the filter is in.
+class OncePerRequestFilter : public virtual http::Filter {
+public:
+    void doFilter(Nullable<http::Request> request, Nullable<http::Response> response,
+                  Nullable<http::FilterChain> chain) override {
+        http::Request &req = request.get("request");
+        String mark = String(coil_class_name()) + ".FILTERED";
+        if (!req.getAttribute(mark).is_null() || shouldNotFilter(request).get("shouldNotFilter()")) {
+            chain.get("chain").doFilter(request, response);
+            return;
+        }
+        req.setAttribute(mark, Nullable<Any>(Any(rt::view(Boolean(true)))));
+        doFilterInternal(request, response, chain);
+    }
+    virtual void doFilterInternal(Nullable<http::Request> request, Nullable<http::Response> response,
+                                  Nullable<http::FilterChain> chain) = 0;
+    virtual Nullable<Boolean> shouldNotFilter(Nullable<http::Request>) { return false; }
+    OncePerRequestFilter *coil_clone() const override = 0;
+};
+
+} // namespace web
+
+template <>
+struct is_poly<web::OncePerRequestFilter> : std::true_type {};
+
+namespace web {
+
 // What a generated handler adapter (coil_routeN) works with.
 class Exchange {
 public:
@@ -1057,6 +1336,9 @@ public:
         : req_(std::move(req)), vars_(vars), produces_(produces) {}
 
     Nullable<http::Request> request() { return http::Request(req_); }
+    // The response as a handler method's coil.http.Response parameter.
+    Nullable<http::Response> response_handle() { return http::Response(&response, req_->path); }
+    const std::shared_ptr<http::detail::RequestData> &data() const { return req_; }
 
     template <class T>
     Nullable<T> path_var(const char *name, const char *type) {
@@ -1298,6 +1580,14 @@ inline bool allows(const Route &r, const String &method) {
 
 } // namespace detail
 
+// Exceptions that a layer around the dispatcher handles itself (coil.security's
+// AccessDeniedException, AuthenticationException): dispatch() lets them through.
+using PassThrough = bool (*)(const std::exception &);
+inline PassThrough &pass_through() {
+    static PassThrough f = nullptr;
+    return f;
+}
+
 // Spring's DispatcherServlet: picks the handler, runs it, and turns failures
 // into error responses.
 inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr<http::detail::RequestData> &req) {
@@ -1350,6 +1640,7 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
         detail::resolver_log().warn("Resolved [{}]", String(e.what()));
         detail::error_response(resp, 400, req->path);
     } catch (const std::exception &e) {
+        if (pass_through() && pass_through()(e)) throw;
         detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req->method, req->path);
         detail::error_response(resp, 500, req->path);
     }
@@ -1362,7 +1653,10 @@ namespace net = http::detail::net;
 
 class Server {
 public:
-    explicit Server(std::vector<Route> routes) : routes_(std::move(routes)) {}
+    // handler: what answers a request; dispatch() over the routes if empty.
+    using Handler = std::function<Response(const std::shared_ptr<http::detail::RequestData> &)>;
+    explicit Server(std::vector<Route> routes, Handler handler = nullptr)
+        : routes_(std::move(routes)), handler_(std::move(handler)) {}
     ~Server() { stop(false); }
     Server(const Server &) = delete;
     Server &operator=(const Server &) = delete;
@@ -1682,7 +1976,7 @@ private:
     void handle(const ConnPtr &conn, const std::shared_ptr<http::detail::RequestData> &req, bool close) {
         handling() = this;
         try {
-            Response resp = dispatch(routes_, req);
+            Response resp = handler_ ? handler_(req) : dispatch(routes_, req);
             close = close || stopping_;
             conn->keep = send_all(conn->fd, render(resp, req->method == "HEAD", close)) && !close;
         } catch (...) { // no memory
@@ -1821,6 +2115,7 @@ private:
     }
 
     std::vector<Route> routes_;
+    Handler handler_;
     net::socket_t listen_fd_ = net::invalid;
     net::socket_t wake_[2] = {net::invalid, net::invalid};
     Int port_ = 0;

@@ -1,0 +1,25 @@
+POST /token?username=carol&password=pw
+###
+POST /token?username=dave&password=pw
+###
+POST /token?username=carol&password=bad
+###
+GET /me
+###
+GET /me
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYXJvbCIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwLCJyb2xlcyI6WyJVU0VSIl19.xH8l15OSLfsE-gSe6BpR0ByHatnMa4LfYiBCiCoM_Vk
+###
+GET /admin
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYXJvbCIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwLCJyb2xlcyI6WyJVU0VSIl19.xH8l15OSLfsE-gSe6BpR0ByHatnMa4LfYiBCiCoM_Vk
+###
+GET /admin
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkYXZlIiwiaWF0IjoxNzAwMDAwMDAwLCJleHAiOjQxMDI0NDQ4MDAsInJvbGVzIjpbIkFETUlOIiwiVVNFUiJdfQ.mRHDuTfuyUJ3Vll9s2VSOeMv79QMEySEL3mDJ26uX1U
+###
+GET /me
+Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJjYXJvbCIsImlhdCI6MTcwMDAwMDAwMCwiZXhwIjo0MTAyNDQ0ODAwLCJyb2xlcyI6WyJVU0VSIl19.xH8l15OSLfsE-gSe6BpR0ByHatnMa4LfYiBCiCoM_Vkx
+###
+GET /me
+Authorization: Bearer not a token
+###
+GET /me
+Authorization: Basic Y2Fyb2w6cHc=

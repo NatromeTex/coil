@@ -1,0 +1,539 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /public/hello
+HTTP/1.1 200 OK
+X-Trace: GET /public/hello
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 15
+Connection: close
+
+hello anonymous
+
+### GET /public/blocked
+HTTP/1.1 418 I'm a teapot
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 106
+Connection: close
+
+{"timestamp":"<t>","status":418,"error":"I'm a teapot","path":"/public/blocked"}
+
+### GET /me
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Basic realm="Realm"
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /me
+HTTP/1.1 200 OK
+X-Trace: GET /me
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 15
+Connection: close
+
+ann [ROLE_USER]
+
+### GET /me
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Basic realm="Realm"
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /principal
+HTTP/1.1 200 OK
+X-Trace: GET /principal
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+ann ann
+
+### GET /public/hello
+HTTP/1.1 200 OK
+X-Trace: GET /public/hello
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+hello ann
+
+### GET /admin/stats
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/admin/stats"}
+
+### GET /admin/stats
+HTTP/1.1 200 OK
+X-Trace: GET /admin/stats
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 8
+Connection: close
+
+count 42
+
+### GET /notes/ann
+HTTP/1.1 200 OK
+X-Trace: GET /notes/ann
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 12
+Connection: close
+
+notes of ann
+
+### GET /notes/bob
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 98
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/notes/bob"}
+
+### GET /notes/ann
+HTTP/1.1 200 OK
+X-Trace: GET /notes/ann
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 12
+Connection: close
+
+notes of ann
+
+### GET /count
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 94
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/count"}
+
+### GET /open
+HTTP/1.1 200 OK
+X-Trace: GET /open
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+open
+
+### DELETE /notes/7
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 96
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/notes/7"}
+
+### DELETE /notes/7
+HTTP/1.1 200 OK
+X-Trace: DELETE /notes/7
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+deleted 7
+
+### POST /api/notes
+HTTP/1.1 200 OK
+X-Trace: POST /api/notes
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 14
+Connection: close
+
+added buy milk
+
+### POST /form
+HTTP/1.1 403 Forbidden
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /me
+HTTP/1.1 302 Found
+Location: http://localhost/login
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 926
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="login-form" method="post" action="/login">
+        <h2>Please sign in</h2>
+        <p>
+          <label for="username">Username</label>
+          <input type="text" id="username" name="username" placeholder="Username" required autofocus>
+        </p>
+        <p>
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" placeholder="Password" required>
+        </p>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /login
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 1001
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="login-form" method="post" action="/login">
+        <h2>Please sign in</h2>
+        <div class="alert alert-danger" role="alert">Bad credentials</div>
+        <p>
+          <label for="username">Username</label>
+          <input type="text" id="username" name="username" placeholder="Username" required autofocus>
+        </p>
+        <p>
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" placeholder="Password" required>
+        </p>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /login
+HTTP/1.1 302 Found
+Location: http://localhost/me?continue
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /me?continue
+HTTP/1.1 200 OK
+X-Trace: GET /me
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 15
+Connection: close
+
+ann [ROLE_USER]
+
+### POST /form
+HTTP/1.1 403 Forbidden
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 93
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/form"}
+
+### GET /login
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 926
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="login-form" method="post" action="/login">
+        <h2>Please sign in</h2>
+        <p>
+          <label for="username">Username</label>
+          <input type="text" id="username" name="username" placeholder="Username" required autofocus>
+        </p>
+        <p>
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" placeholder="Password" required>
+        </p>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /form
+HTTP/1.1 200 OK
+X-Trace: POST /form
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 17
+Connection: close
+
+posted with _csrf
+
+### GET /logout
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 603
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Confirm Log Out?</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="logout-form" method="post" action="/logout">
+        <h2>Are you sure you want to log out?</h2>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button class="primary" type="submit">Log Out</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /logout
+HTTP/1.1 302 Found
+Location: /login?logout
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /me
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Basic realm="Realm"
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+tests/run/web_security/src/t/NoteService.cl:21:5: warning: @RolesAllowed is not checked: it needs @EnableMethodSecurity(jsr250Enabled = true) on a class
+   21 |     @RolesAllowed("NOBODY")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
+--- exit 143

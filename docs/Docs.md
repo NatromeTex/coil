@@ -49,6 +49,7 @@ the example above.
 | [Standard library](standard-library.md) | Strings and numbers, collections, dates and times, functional interfaces, helpers, passwords and hashes |
 | [Applications](applications.md) | `@Application`, configuration, components and dependency injection, lifecycle, `@Scheduled`, logging |
 | [Web](web.md) | Controllers, routes, parameters, JSON, responses, errors, the HTTP server |
+| [Web security](security.md) | Logins by form, HTTP Basic or JWT, access rules, CSRF, sessions, method security, filters |
 | [Databases](database.md) | Connecting to SQLite, PostgreSQL or MySQL, entities, repositories, transactions, the connection pool |
 | [Projects and the `coil` command](cli.md) | Project layout, `application.toml`, commands, environment variables |
 
@@ -60,7 +61,7 @@ the bundled Clang toolchain, and how to run the tests.
 ## Project status
 
 Coil is at version 0.1.0 and still changing. The language, dependency injection,
-configuration, scheduled methods, the web server, and repositories on SQLite, PostgreSQL or MySQL, with relations
+configuration, scheduled methods, the web server and its security, and repositories on SQLite, PostgreSQL or MySQL, with relations
 between entities, work today.
 
 When these pages don't mention a case, expect Coil to do what Java or Spring Boot does. That

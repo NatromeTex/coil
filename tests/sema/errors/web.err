@@ -1,4 +1,4 @@
-tests/sema/errors/web/src/w/App.cl:31:27: error: parameter 'u' of handler 'obj' needs @PathVariable, @RequestParam, @RequestHeader or @RequestBody
+tests/sema/errors/web/src/w/App.cl:31:27: error: parameter 'u' of handler 'obj' needs @PathVariable, @RequestParam, @RequestHeader, @RequestBody or @AuthenticationPrincipal
    31 |     @Get("/obj") void obj(User u) {}
       |                           ^~~~~~
 tests/sema/errors/web/src/w/App.cl:32:42: error: @RequestBody cannot read JSON into 'w.App'; use String, a builtin type, a class, or a List, Set or Map of those
@@ -13,7 +13,7 @@ tests/sema/errors/web/src/w/App.cl:37:28: error: handler method 'stat' must not 
 tests/sema/errors/web/src/w/App.cl:38:18: error: a handler method takes only one of @RouteMapping, @Get, @Post, @Put, @Delete and @Patch
    38 |     @Get("/two") @Post("/two") void two() {}
       |                  ^~~~~~~~~~~~~
-tests/sema/errors/web/src/w/App.cl:39:44: error: a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader and @RequestBody
+tests/sema/errors/web/src/w/App.cl:39:44: error: a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader, @RequestBody and @AuthenticationPrincipal
    39 |     @Get("/pv") void twoAnns(@PathVariable @RequestParam String s) {}
       |                                            ^~~~~~~~~~~~~
 tests/sema/errors/web/src/w/App.cl:40:22: error: @RequestParam is only allowed on a parameter of a handler method (@Get, @Post, ...)
