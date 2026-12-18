@@ -10,6 +10,9 @@ UPDATE=${UPDATE:-0}
 # once, so shutdown is not tested there.
 windows=0
 case $(uname -s) in MINGW*|MSYS*) windows=1 ;; esac
+# macOS has no timeout(1), and its Bash 3.2 calls an empty "${a[@]}" unbound
+# under set -u, hence ${a[@]+"${a[@]}"} below.
+command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 pass=0
 fail=0
 tmp=$(mktemp)
@@ -149,7 +152,7 @@ http_one() { # http_one <port...> -- <block lines...>
         wait "${sent[@]}"
         # The status and the body's last line of each answer, counted.
         for ((i = 0; i < ${#sent[@]}; i++)); do
-            sed -n -e '2p' -e '$!{h;d}' -e '${x;p}' "$dir/$i" | paste -sd ' '
+            sed -n -e '2p' -e '$!{h;d;}' -e '${x;p;}' "$dir/$i" | paste -sd ' ' -
         done | sort | uniq -c | sed -E 's/^ +//'
         rm -rf "$dir"
         echo
@@ -174,7 +177,7 @@ http_one() { # http_one <port...> -- <block lines...>
             fi
         done
         req="$first HTTP/1.1"$'\r\n'"Host: localhost"$'\r\n'
-        for h in "${headers[@]}"; do req+="$h"$'\r\n'; done
+        for h in ${headers[@]+"${headers[@]}"}; do req+="$h"$'\r\n'; done
         # No $(...) here: Git for Windows' Bash 5.3 fails to parse it.
         byte_length "$body"
         [ $inbody = 1 ] && req+="Content-Length: $REPLY"$'\r\n'
@@ -203,7 +206,7 @@ run_http() { # run_http <spec> <ports...>
         else
             lines+=("$line")
         fi
-    done < <(sed '1{/^wait /d}' "$spec")
+    done < <(sed '1{/^wait /d;}' "$spec")
     [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
     rm -f "$jar_file" "$csrf_file" "$resp_file"
 }
@@ -245,7 +248,7 @@ run_case() { # run_case <project-dir> <meta> [program args...]
     if [ -n "$sig" ]; then
         # Build first, so the wait below does not include compile time.
         "$COIL" build "$dir" >/dev/null 2>"$err" || { bad "build $dir"; cat "$err"; return; }
-        env "${envs[@]}" "$COIL" run "$dir" -- "$@" >"$out" 2>"$err" &
+        env ${envs[@]+"${envs[@]}"} "$COIL" run "$dir" -- "$@" >"$out" 2>"$err" &
         local pid=$! tries=0
         # Up to a minute: "run" compiles again, which is slow on a busy machine.
         until grep -Eq "$wait_re" "$out" || ! kill -0 "$pid" 2>/dev/null || [ $tries -ge 1200 ]; do
@@ -255,13 +258,13 @@ run_case() { # run_case <project-dir> <meta> [program args...]
         if [ -n "$http" ]; then
             local ports=()
             read -r -a ports < <(grep -oE 'started on port [0-9]+' "$out" | grep -oE '[0-9]+$' | tr '\n' ' ')
-            run_http "$meta.http" "${ports[@]}" >"$http" 2>&1
+            run_http "$meta.http" ${ports[@]+"${ports[@]}"} >"$http" 2>&1
         fi
         kill -s "$sig" "$pid" 2>/dev/null
         wait "$pid"
         code=$?
     else
-        env "${envs[@]}" "$COIL" run "$dir" -- "$@" >"$out" 2>"$err"
+        env ${envs[@]+"${envs[@]}"} "$COIL" run "$dir" -- "$@" >"$out" 2>"$err"
         code=$?
     fi
     {
@@ -294,14 +297,14 @@ run_case() { # run_case <project-dir> <meta> [program args...]
 for app in 00_hello 01_basics 02_modules 04_boot example_coil_app; do
     args=()
     [ -f "tests/examples/$app.args" ] && read -r -a args <"tests/examples/$app.args"
-    run_case "examples/$app" "tests/examples/$app" "${args[@]}"
+    run_case "examples/$app" "tests/examples/$app" ${args[@]+"${args[@]}"}
 done
 run_case examples/03_generics tests/examples/03_generics alpha beta
 for dir in tests/run/*/; do
     dir=${dir%/}
     args=()
     [ -f "$dir.args" ] && read -r -a args <"$dir.args"
-    run_case "$dir" "$dir" "${args[@]}"
+    run_case "$dir" "$dir" ${args[@]+"${args[@]}"}
 done
 unset COIL_CXXFLAGS
 
@@ -331,7 +334,7 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
     fi
     data_flags=(-std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include -Iruntime/vendor/sqlite3)
     for t in unit_test driver_test schema_test; do
-        if ! $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" "${data_libs[@]}" 2>"$tmp"; then
+        if ! $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" ${data_libs[@]+"${data_libs[@]}"} 2>"$tmp"; then
             bad "tests/data/$t.cpp does not compile"
             head -30 "$tmp"
         fi
@@ -380,7 +383,7 @@ if [ -z "${ONLY:-}" ] || [[ logs == *"$ONLY"* ]]; then
     rm -rf "$logs_dir"
     mkdir -p "$logs_dir"
     if $logs_cxx -std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include tests/logs/logs_test.cpp \
-        -o "$logs_dir/logs_test" "${logs_libs[@]}" 2>"$tmp" && (cd "$logs_dir" && ./logs_test) >"$tmp" 2>&1; then
+        -o "$logs_dir/logs_test" ${logs_libs[@]+"${logs_libs[@]}"} 2>"$tmp" && (cd "$logs_dir" && ./logs_test) >"$tmp" 2>&1; then
         ok
     else
         bad "tests/logs/logs_test.cpp"
