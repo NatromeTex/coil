@@ -19,6 +19,7 @@ public:
     static Nullable<Optional> ofNullable(const Nullable<T> &v) { return make(v); }
     static Nullable<Optional> empty() { return Optional(); }
 
+    void coil_reparent_items(const void *old, void *now) { rt::reparent(v_, old, now); }
     Nullable<Boolean> isPresent() { return !v_.is_null(); }
     Nullable<Boolean> isEmpty() { return v_.is_null(); }
 

@@ -162,7 +162,11 @@ static void dump_expr(Dumper *d, const Expr *e, int depth) {
         dump_expr(d, e->as.index.object, depth + 1);
         dump_expr(d, e->as.index.index, depth + 1);
         break;
+    case EXPR_THIS:
+        if (e->as.this_.qual) dump_expr(d, e->as.this_.qual, depth + 1);
+        break;
     case EXPR_NEW:
+        if (e->as.new_obj.outer) dump_expr(d, e->as.new_obj.outer, depth + 1);
         dump_exprs(d, &e->as.new_obj.args, depth + 1);
         if (e->as.new_obj.body) dump_class(d, e->as.new_obj.body, depth + 1);
         break;

@@ -128,7 +128,6 @@ local without an initializer starts as `null`, not `0`.
 | `list[0]` | `list.get(0)` (`[ ]` is for arrays) |
 | `int a = 1, b = 2;` | Two declarations |
 | `1L` | `1` |
-| Inner (non-static) classes | A `static` nested class, given the outer object in its constructor |
 | `RED { ... }` (a body on an enum constant) | A field or a method of the enum |
 | `case null`, patterns in `case` | An `if` before the `switch` |
 | Streams | `for` loops, `forEach`, `removeIf`, `sort` |
@@ -165,6 +164,7 @@ local without an initializer starts as `null`, not `0`.
 | `SecurityFilterChain`, `HttpSecurity` and its configurers, `UserDetailsService`, `User`, `InMemoryUserDetailsManager`, `AuthenticationManager`, `SecurityContextHolder` | The same names in [`coil.security`](security.md) | The starter alone doesn't turn security on: see [Turning it on](security.md#turning-it-on) |
 | `@EnableMethodSecurity`, `@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@AuthenticationPrincipal` | The same names in `coil.security` | `@PreAuthorize` has a [part of SpEL](security.md#method-security) |
 | `spring.security.user.*`, `server.servlet.session.timeout` | `coil.security.user.*`, the same | |
+| `@CrossOrigin`, `CorsConfiguration`, `CorsConfigurationSource`, `UrlBasedCorsConfigurationSource`, `WebMvcConfigurer`, `CorsRegistry` | The same names in [`coil.web`](web.md#cors) | `methods` takes `HttpMethod` constants. `http.cors()` is in [`coil.security`](security.md#cors) |
 | `HttpServletResponse`, `Filter`, `FilterChain`, `OncePerRequestFilter`, `HttpMethod` | `Response`, `Filter`, `FilterChain`, `HttpMethod` in `coil.http`; `OncePerRequestFilter` in `coil.web` | See [Filters](security.md#filters) |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
@@ -189,7 +189,7 @@ local without an initializer starts as `null`, not `0`.
 
 - Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
-- `@ExceptionHandler`, `@ResponseStatus`, validation, HTTPS, context paths, CORS
+- `@ExceptionHandler`, `@ResponseStatus`, validation, HTTPS, context paths
 - Remember-me, OAuth2 login and clients, custom `AuthenticationEntryPoint` and
   `AccessDeniedHandler`, success and failure handlers, `@PostAuthorize`
 - JWTs signed with RSA or EC keys, `JwtValidators` and JWK sets

@@ -475,10 +475,10 @@ constructor throws is a `400 Bad Request`.
 
 ## Nested and anonymous classes
 
-A class, interface, enum or record can be declared inside another class. A nested class must
-be `static`: it has no outer object, so pass one to its constructor if it needs one. Inside
-the outer class it is used by its name, elsewhere as `Outer.Inner`. Nested and outer classes
-can use each other's private members.
+A class, interface, enum or record can be declared inside another class. Inside the outer
+class it is used by its name, elsewhere as `Outer.Inner`. Nested and outer classes can use
+each other's private members. A `static` nested class has no outer object. Interfaces, enums
+and records are always static.
 
 ```java
 public class Shop {
@@ -492,6 +492,48 @@ public class Shop {
 
 Shop.Item item = new Shop.Item("pen");
 ```
+
+### Inner classes
+
+A nested class that isn't `static` is an inner class. Each of its objects keeps the outer
+object it was created with, and its code can use that object's fields and methods by name,
+or as `Outer.this`:
+
+```java
+public class Counter {
+    Int total = 0;
+
+    class Step {
+        Int by;
+
+        Step(Int by) { this.by = by; }
+
+        void apply() { total = total + by; }     // Counter.this.total
+    }
+
+    Step big = new Step(100);                    // keeps this Counter
+}
+
+Counter c = new Counter();
+Counter.Step one = c.new Step(1);                // keeps c
+one.apply();
+```
+
+- `new Step(1)` inside `Counter` keeps `this`, or the `Counter` that an inner object around
+  the code keeps. Elsewhere, write `outer.new Step(1)`. `outer` must be a variable, a field
+  or `this`, so that there is an object to keep.
+- Objects are values, so an inner object refers to the outer object it was created with. That
+  object must still exist when the inner object uses it, as a variable or a component does.
+- When an outer object is copied, the inner objects in its fields are copied too, and the
+  copies refer to the new outer object. That includes inner objects in lists, maps and
+  `Optional`s.
+- An inner class can extend another inner class of the same outer class. It can't be a
+  component or an entity, be declared in a generic class, or be extended by an anonymous
+  class or by a class of another outer class.
+- Inner classes can be nested: `Building.Floor.Room` can use the fields of its `Floor` and
+  its `Building`.
+
+### Anonymous classes
 
 An anonymous class extends a class or implements an interface where it is created:
 
@@ -865,7 +907,7 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 
 ## Not supported yet
 
-- Inner (non-static) classes, local classes, and bodies on enum constants
+- Local classes, and bodies on enum constants
 - Patterns in `switch` cases, and `case null`
 - Several variables in one declaration (`Int a = 1, b;`)
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)

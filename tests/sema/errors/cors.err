@@ -1,0 +1,31 @@
+tests/sema/errors/cors/src/a/Main.cl:20:1: error: @CrossOrigin on a class needs @RestController
+   20 | @CrossOrigin
+      | ^~~~~~~~~~~~
+tests/sema/errors/cors/src/a/Main.cl:41:5: error: @CrossOrigin on a method needs @Get, @Post, @Put, @Delete, @Patch or @RouteMapping
+   41 |     @CrossOrigin
+      |     ^~~~~~~~~~~~
+tests/sema/errors/cors/src/a/Main.cl:44:5: error: annotation '@CrossOrigin' cannot be used on a field
+   44 |     @CrossOrigin
+      |     ^~~~~~~~~~~~
+tests/sema/errors/cors/src/a/Main.cl:25:91: error: @CrossOrigin has no argument 'color' (it takes origins/value, originPatterns, methods, allowedHeaders, exposedHeaders, allowCredentials or maxAge)
+   25 |     @CrossOrigin(origins = 5, methods = "GET", maxAge = "long", allowCredentials = "yes", color = "red")
+      |                                                                                           ^~~~~~~~~~~~~
+tests/sema/errors/cors/src/a/Main.cl:25:28: error: @CrossOrigin argument must be a constant String (a literal or a static final String)
+   25 |     @CrossOrigin(origins = 5, methods = "GET", maxAge = "long", allowCredentials = "yes", color = "red")
+      |                            ^
+tests/sema/errors/cors/src/a/Main.cl:25:41: error: @CrossOrigin argument 'methods' takes HttpMethod constants, such as HttpMethod.GET
+   25 |     @CrossOrigin(origins = 5, methods = "GET", maxAge = "long", allowCredentials = "yes", color = "red")
+      |                                         ^~~~~
+tests/sema/errors/cors/src/a/Main.cl:25:84: error: @CrossOrigin's allowCredentials value must be "true", "false", or an empty string (""): current value is [yes]
+   25 |     @CrossOrigin(origins = 5, methods = "GET", maxAge = "long", allowCredentials = "yes", color = "red")
+      |                                                                                    ^~~~~
+tests/sema/errors/cors/src/a/Main.cl:25:57: error: @CrossOrigin argument 'maxAge' must be a constant number of seconds
+   25 |     @CrossOrigin(origins = 5, methods = "GET", maxAge = "long", allowCredentials = "yes", color = "red")
+      |                                                         ^~~~~~
+tests/sema/errors/cors/src/a/Main.cl:29:5: error: @CrossOrigin with allowCredentials = "true" needs the origins listed (or originPatterns): browsers don't send credentials to the origin "*", which is what no origins means
+   29 |     @CrossOrigin(allowCredentials = "true")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/cors/src/a/Main.cl:33:5: error: @CrossOrigin with allowCredentials = "true" needs the origins listed (or originPatterns): browsers don't send credentials to the origin "*"
+   33 |     @CrossOrigin(origins = "*", allowCredentials = "true")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+coil: 10 errors

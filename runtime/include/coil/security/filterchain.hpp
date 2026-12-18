@@ -51,62 +51,7 @@ Nullable<T> *bean_of(State &s) {
 
 // ---- Paths -------------------------------------------------------------------------------
 
-inline std::vector<String> segments(const String &path) {
-    std::vector<String> out;
-    std::size_t i = 0;
-    while (i < path.size()) {
-        if (path[i] == '/') {
-            i++;
-            continue;
-        }
-        std::size_t e = path.find('/', i);
-        out.push_back(path.substr(i, e == String::npos ? String::npos : e - i));
-        if (e == String::npos) break;
-        i = e;
-    }
-    return out;
-}
-
-// One segment against a pattern segment: * and ? as globs, {name} as any.
-inline bool segment_matches(const String &pat, const String &seg) {
-    if (pat.size() >= 2 && pat.front() == '{' && pat.back() == '}') return !seg.empty();
-    std::size_t p = 0, s = 0, star = String::npos, mark = 0;
-    while (s < seg.size()) {
-        if (p < pat.size() && (pat[p] == '?' || pat[p] == seg[s])) {
-            p++;
-            s++;
-        } else if (p < pat.size() && pat[p] == '*') {
-            star = p++;
-            mark = s;
-        } else if (star != String::npos) {
-            p = star + 1;
-            s = ++mark;
-        } else {
-            return false;
-        }
-    }
-    while (p < pat.size() && pat[p] == '*') p++;
-    return p == pat.size();
-}
-
-inline bool segments_match(const std::vector<String> &pat, std::size_t i, const std::vector<String> &path, std::size_t k) {
-    if (i == pat.size()) return k == path.size();
-    if (pat[i] == "**" || (pat[i].size() > 3 && pat[i].compare(0, 2, "{*") == 0)) {
-        for (std::size_t j = k; j <= path.size(); j++) {
-            if (segments_match(pat, i + 1, path, j)) return true;
-        }
-        return false;
-    }
-    return k < path.size() && segment_matches(pat[i], path[k]) && segments_match(pat, i + 1, path, k + 1);
-}
-
-// Spring's path patterns: "/api/**" (also "/api"), "/users/*", "/users/{id}".
-inline bool path_matches(const String &pattern, const String &path) {
-    if (pattern == "/**") return true;
-    bool slash = path.size() > 1 && path.back() == '/', pslash = pattern.size() > 1 && pattern.back() == '/';
-    if (slash != pslash && !(pattern.size() >= 3 && pattern.compare(pattern.size() - 3, 3, "/**") == 0)) return false;
-    return segments_match(segments(pattern), 0, segments(path), 0);
-}
+using web::detail::path_matches; // Spring's path patterns (web/cors.hpp)
 
 inline bool matches(const Matcher &m, const http::detail::RequestData &r) {
     if (!m.method.empty() && m.method != r.method) return false;
@@ -373,6 +318,8 @@ inline void Global::resolve() {
 
 struct Chain {
     std::shared_ptr<const Config> c;
+    bool cors = false; // http.cors(), or the application's one CorsConfigurationSource bean
+    Nullable<web::CorsConfigurationSource> cors_source;
     Nullable<AuthenticationManager> manager;
     Nullable<jwt::JwtDecoder> decoder;
     jwt::JwtAuthenticationConverter converter;
@@ -419,6 +366,7 @@ struct Call {
     std::vector<String> set_cookies;
     String csrf_cookie_token; // CookieCsrfTokenRepository: the token in force
     bool bearer = false;      // authenticated (or tried) with a bearer token
+    web::cors::Headers cors_headers; // CorsFilter's: kept when a later filter answers instead
     struct Step {
         int key;
         std::function<void(std::size_t)> run;
@@ -516,6 +464,23 @@ struct Call {
             return;
         }
         steps[i].run(i + 1);
+    }
+
+    // CorsFilter: answers preflight requests itself, before they need a login.
+    void cors_step(std::size_t next) {
+        if (!ch.cors) return proceed(next);
+        std::optional<web::cors::Rules> config;
+        if (!ch.cors_source.is_null()) {
+            Nullable<web::CorsConfiguration> got =
+                const_cast<web::CorsConfigurationSource &>(ch.cors_source.unchecked()).getCorsConfiguration(http::Request(req));
+            if (!got.is_null()) config = got.unchecked().coil_rules();
+        } else {
+            config = web::cors_config(web::lookup(e.s->routes, *req), e.s->cors.get(), *req); // the dispatcher's
+        }
+        if (config) web::cors::validate_credentials(*config);
+        if (!web::cors::process(config ? &*config : nullptr, *req, resp) || web::cors::is_preflight(*req)) return;
+        cors_headers = resp.headers;
+        proceed(next);
     }
 
     void csrf_step(std::size_t next) {
@@ -854,6 +819,12 @@ struct Call {
 
     // Security headers, cookies: on every response of the chain.
     void finish() {
+        std::size_t at = 0;
+        for (const auto &h : cors_headers) {
+            if (std::find(resp.headers.begin(), resp.headers.end(), h) == resp.headers.end()) {
+                resp.headers.insert(resp.headers.begin() + static_cast<std::ptrdiff_t>(at++), h);
+            }
+        }
         for (const String &sc : set_cookies) resp.headers.emplace_back("Set-Cookie", sc);
         if (session_cookie && session) resp.headers.emplace_back("Set-Cookie", "JSESSIONID=" + session->id + "; Path=/; HttpOnly");
         if (!c.headers) return;
@@ -879,6 +850,7 @@ struct Call {
 inline web::Response Call::run() {
     using Fn = void (Call::*)(std::size_t);
     static const Fn builtin[] = {nullptr,
+                                 &Call::cors_step,
                                  &Call::csrf_step,
                                  &Call::logout_step,
                                  &Call::form_step,
@@ -887,7 +859,7 @@ inline web::Response Call::run() {
                                  &Call::anonymous_step,
                                  &Call::translation_step,
                                  &Call::authorization_step};
-    for (int i = 1; i < 9; i++) {
+    for (int i = 1; i < 10; i++) {
         Fn f = builtin[i];
         steps.push_back({i * 10, [this, f](std::size_t next) { (this->*f)(next); }});
     }
@@ -928,7 +900,7 @@ inline web::Response Call::run() {
 
 inline void Engine::app(const RequestPtr &req, web::Response &resp, std::size_t k) {
     if (k == servlet_filters.size()) {
-        web::Response r = web::dispatch(s->routes, req);
+        web::Response r = web::dispatch(s->routes, req, s->cors.get(), &resp.headers);
         r.headers.insert(r.headers.begin(), resp.headers.begin(), resp.headers.end());
         resp = std::move(r);
         return;
@@ -997,6 +969,15 @@ inline void install(boot::Context &ctx, bool security) {
     ctx.after_refresh([s, security] {
         auto engine = std::make_shared<Engine>(s);
         engine->servlet_filters = beans_of<http::Filter>(*s);
+        // WebMvcConfigurer beans: the global CORS mappings.
+        std::vector<Nullable<web::WebMvcConfigurer> *> configurers = beans_of<web::WebMvcConfigurer>(*s);
+        if (!configurers.empty()) {
+            web::CorsRegistry registry;
+            for (auto *c : configurers) c->get("webMvcConfigurer").addCorsMappings(registry);
+            auto mappings = registry.coil_mappings();
+            if (!mappings->entries.empty()) s->cors = mappings;
+        }
+        std::vector<Nullable<web::CorsConfigurationSource> *> cors_sources = beans_of<web::CorsConfigurationSource>(*s);
         if (security) {
             Nullable<String> timeout = s->property("server.servlet.session.timeout");
             if (!timeout.is_null()) engine->sessions.timeout = boot::detail::parse_interval(timeout.unchecked());
@@ -1013,6 +994,11 @@ inline void install(boot::Context &ctx, bool security) {
             for (auto &cfg : configs) {
                 Chain ch;
                 ch.c = cfg;
+                // HttpSecurity applies cors() itself when there is one CorsConfigurationSource bean.
+                ch.cors = cfg->cors_set ? cfg->cors : cors_sources.size() == 1;
+                ch.cors_source = !cfg->cors_source.is_null() ? cfg->cors_source
+                                 : cors_sources.size() == 1 ? *cors_sources[0]
+                                                            : Nullable<web::CorsConfigurationSource>();
                 if (!cfg->manager.is_null()) {
                     ch.manager = cfg->manager;
                 } else if (!cfg->provider.is_null()) {
@@ -1042,7 +1028,7 @@ inline void install(boot::Context &ctx, bool security) {
                 }
                 engine->chains.push_back(std::move(ch));
             }
-        } else if (engine->servlet_filters.empty()) {
+        } else if (engine->servlet_filters.empty() && !s->cors) {
             return; // nothing to do around the dispatcher
         }
         web::pass_through() = &pass_security_exceptions;

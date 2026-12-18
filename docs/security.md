@@ -284,6 +284,50 @@ form field or the `X-CSRF-TOKEN` header. The login page includes it. A handler g
   token in an `XSRF-TOKEN` cookie, for JavaScript clients that send it back as `X-XSRF-TOKEN`.
   Unlike Spring, the cookie is set on the first response that lacks it.
 
+## CORS
+
+Browsers send a cross-origin preflight request without cookies or an `Authorization` header,
+so a chain that needs a login would refuse it. `cors()` puts Spring's `CorsFilter` in the
+chain, before CSRF and the logins. The filter answers preflight requests itself and adds the
+CORS headers to the other responses. See [CORS](web.md#cors) for what the headers mean.
+
+```java
+import coil.util.List;
+import coil.web.CorsConfiguration;
+import coil.web.CorsConfigurationSource;
+import coil.web.UrlBasedCorsConfigurationSource;
+
+@Bean
+public SecurityFilterChain filterChain(HttpSecurity http) throws Exception {
+    http.cors(Customizer.withDefaults())
+        .authorizeHttpRequests(auth -> auth.anyRequest().authenticated())
+        .httpBasic(Customizer.withDefaults());
+    return http.build();
+}
+
+@Bean
+public CorsConfigurationSource corsConfigurationSource() {
+    CorsConfiguration config = new CorsConfiguration();
+    config.setAllowedOrigins(List.of("https://shop.example.com"));
+    config.setAllowedMethods(List.of("GET", "POST"));
+    config.addAllowedHeader("Authorization");
+    config.setAllowCredentials(true);
+    UrlBasedCorsConfigurationSource source = new UrlBasedCorsConfigurationSource();
+    source.registerCorsConfiguration("/**", config);
+    return source;
+}
+```
+
+- The configuration comes from `cors(c -> c.configurationSource(source))`, else from the
+  application's `CorsConfigurationSource` bean if it has exactly one, else from the
+  `@CrossOrigin` annotations and `WebMvcConfigurer` mappings of the handlers.
+- With exactly one `CorsConfigurationSource` bean, every chain gets `cors()` without asking, as
+  in Spring Security. `cors(c -> c.disable())` turns it off.
+- `CorsConfigurationSource` has one method, so a lambda can be one:
+  `c.configurationSource(request -> config)`.
+- A `CorsConfiguration` starts empty, which allows nothing. `applyPermitDefaultValues()` gives
+  it the defaults of `@CrossOrigin`. `combine(other)` adds another configuration to it.
+
 ## JWTs
 
 A resource server takes `Authorization: Bearer <token>` and checks it with the `JwtDecoder`
@@ -407,7 +451,7 @@ public class TraceFilter extends OncePerRequestFilter {
   chain.
 - `http.addFilterBefore(new TraceFilter(), UsernamePasswordAuthenticationFilter.class)` puts
   it in the security chain instead. The places are Spring's: `SecurityContextHolderFilter`,
-  `CsrfFilter`, `LogoutFilter`, `UsernamePasswordAuthenticationFilter`,
+  `CorsFilter`, `CsrfFilter`, `LogoutFilter`, `UsernamePasswordAuthenticationFilter`,
   `BearerTokenAuthenticationFilter`, `BasicAuthenticationFilter`,
   `AnonymousAuthenticationFilter`, `ExceptionTranslationFilter` and `AuthorizationFilter`.
 - Not calling `chain.doFilter` ends the request with the response as the filter left it.
@@ -422,7 +466,7 @@ public class TraceFilter extends OncePerRequestFilter {
   proxies don't see.
 - Exceptions of Spring Security, such as `BadCredentialsException`, need no import, like the
   other [exception classes](language.md#the-exception-classes).
-- Not available yet: remember-me, OAuth2 login and clients, CORS, custom
+- Not available yet: remember-me, OAuth2 login and clients, custom
   `AuthenticationEntryPoint` and `AccessDeniedHandler`, success and failure handlers,
   `@PostAuthorize` and the filters of `@PreFilter`, `@Order` on chains, and sessions shared
   between processes.

@@ -133,6 +133,7 @@ struct State {
     std::mutex aliases;                            // guards BeanDef::aliases
     std::vector<std::function<void()>> destroys;   // in creation order
     std::vector<web::Route> routes;
+    std::shared_ptr<const web::cors::Mappings> cors; // WebMvcConfigurer.addCorsMappings
     web::Server::Handler handler; // set by coil.security: wraps dispatch()
     std::unique_ptr<web::Server> server;
     Scheduler scheduler;
@@ -503,7 +504,7 @@ public:
     std::shared_ptr<Nullable<B>> named(const char *name);
     template <class T>
     void route(const char *method, const char *path, const char *produces, const char *handler,
-               void (*fn)(T &, web::Exchange &));
+               void (*fn)(T &, web::Exchange &), std::shared_ptr<const web::cors::Rules> cors = nullptr);
     // A @Scheduled method; `name` is "shop.Cleaner.sweep".
     template <class T>
     void schedule(const char *name, ScheduleText when, void (*fn)(T &));
@@ -658,12 +659,12 @@ std::shared_ptr<Nullable<B>> Context::named(const char *name) {
 
 template <class T>
 void Context::route(const char *method, const char *path, const char *produces, const char *handler,
-                    void (*fn)(T &, web::Exchange &)) {
+                    void (*fn)(T &, web::Exchange &), std::shared_ptr<const web::cors::Rules> cors) {
     has_routes_ = true;
-    binders_.push_back([this, method, path, produces, handler, fn] {
+    binders_.push_back([this, method, path, produces, handler, fn, cors] {
         std::shared_ptr<Nullable<T>> bean = get<T>();
         s_.routes.push_back(web::make_route(method, path, produces, handler,
-                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }));
+                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }, cors));
     });
 }
 

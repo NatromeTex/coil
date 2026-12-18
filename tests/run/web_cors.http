@@ -1,0 +1,80 @@
+wait main returned
+GET /plain
+Origin: http://other.example
+###
+OPTIONS /plain
+Origin: http://other.example
+Access-Control-Request-Method: GET
+###
+GET /open
+Origin: http://other.example
+###
+GET /open
+Origin: http://localhost
+###
+OPTIONS /open
+Origin: http://other.example
+Access-Control-Request-Method: GET
+Access-Control-Request-Headers: X-A, X-B
+###
+OPTIONS /open
+Origin: http://other.example
+Access-Control-Request-Method: POST
+###
+OPTIONS /open
+###
+OPTIONS /items
+Origin: http://two.example
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: x-custom
+###
+OPTIONS /items
+Origin: http://two.example
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: x-other
+###
+POST /items
+Origin: http://one.example
+###
+POST /items
+Origin: http://evil.example
+###
+DELETE /items/5
+Origin: https://shop.example.org:8443
+###
+DELETE /items/5
+Origin: https://shop.example.org:9000
+###
+GET /fail
+Origin: http://one.example
+###
+POST /api/orders
+Origin: http://one.example
+###
+OPTIONS /api/orders
+Origin: https://app.example.com
+Access-Control-Request-Method: PUT
+Access-Control-Request-Headers: content-type
+###
+OPTIONS /api/orders
+Origin: https://app.example.com
+Access-Control-Request-Method: PUT
+Access-Control-Request-Headers: X-Other
+###
+OPTIONS /api/orders
+Origin: https://app.example.com
+Access-Control-Request-Method: DELETE
+###
+GET /api/orders
+Origin: https://app.example.com
+###
+GET /api/missing
+Origin: https://app.example.com
+###
+GET /admin/stats
+Origin: http://admin.example
+###
+OPTIONS /admin/ops
+Origin: http://ops.example
+Access-Control-Request-Method: GET
+Access-Control-Request-Headers: X-Ops

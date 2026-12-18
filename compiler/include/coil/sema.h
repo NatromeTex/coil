@@ -10,6 +10,15 @@
  * annotations, name resolution and type checking. It annotates the syntax
  * trees in place (Expr.type / ref / sym / value) for codegen. */
 
+/* @CrossOrigin's arguments: origins, originPatterns, methods, allowedHeaders, exposedHeaders. */
+enum { CORS_ORIGINS, CORS_PATTERNS, CORS_METHODS, CORS_HEADERS, CORS_EXPOSED, CORS_LISTS };
+typedef struct CorsSpec {
+    const char **lists[CORS_LISTS];
+    size_t counts[CORS_LISTS];
+    int credentials; /* allowCredentials: 1, 0, or -1 if not given */
+    int64_t max_age; /* -1 if not given */
+} CorsSpec;
+
 typedef struct FileScope FileScope;
 
 /* @JsonIgnore, @JsonProperty and @JsonAlias of a field or method. */
@@ -120,6 +129,7 @@ typedef enum {
     LIB_QUALIFIER,    /* coil.boot.Qualifier */
     LIB_REST_CONTROLLER, /* coil.web.RestController */
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
+    LIB_CROSS_ORIGIN, /* coil.web.CrossOrigin */
     LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
     LIB_OVERRIDE,     /* coil.lang.Override (@Override) */
     LIB_ENTITY,       /* coil.data.Entity */
@@ -252,6 +262,8 @@ struct MethodSym {
     const char *http_method;       /* "GET", ..., or NULL for @RouteMapping (every method) */
     const char *route_path;        /* the full path: class prefix + method path */
     const char *produces;          /* NULL unless given */
+    const Annotation *cross_origin_ann; /* @CrossOrigin */
+    struct CorsSpec *cors;         /* its arguments, folded */
     HandlerParam *hparams;         /* param_count entries */
     unsigned route_index;          /* 1, 2, ... within its class */
     /* Methods of a repository interface (coil.data). */
@@ -349,6 +361,8 @@ struct ClassSym {
     const Annotation *component_ann;
     const char *bean_name;          /* beans: "userService" */
     const Annotation *prefix_ann;   /* @RouteMapping on the class */
+    const Annotation *cross_origin_ann; /* @CrossOrigin on the class */
+    struct CorsSpec *cors;          /* its arguments, folded */
     const char *route_prefix;       /* its folded path ("" if none) */
     ClassSym **beans;               /* @Application: its context's scanned classes, in registration order */
     size_t bean_count;
@@ -388,6 +402,8 @@ struct ClassSym {
     const char *flat;               /* nested: its C++ name, "Outer_coiln_Inner"; NULL: c->name */
     const char *binary;             /* nested: Java's binary name, "pkg.Outer$Inner" (toString, getName) */
     bool is_anon;                   /* an anonymous class (new X() { ... }) */
+    bool is_inner;                  /* a nested class that is not static: its objects keep the outer one */
+    bool has_inner;                 /* objects of inner or anonymous classes keep this class's objects */
     const Expr *anon_expr;          /* its new expression */
     bool anon_checked;              /* its bodies were checked where it is created */
     struct AnonCapture *captures;   /* locals it copies from the method that creates it */

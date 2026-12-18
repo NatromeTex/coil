@@ -185,7 +185,7 @@ http_one() { # http_one <port...> -- <block lines...>
     fi
     if exec 3<>"/dev/tcp/127.0.0.1/$port"; then
         printf %s "$req" >&3
-        local rf=$resp_file.$BASHPID # PARALLEL requests run at once
+        local rf=$resp_file.${BASHPID:-$RANDOM$RANDOM} # PARALLEL requests run at once (Bash 3.2 has no BASHPID)
         timeout 5 cat <&3 | tr -d '\r' | grep -v '^Date: ' >"$rf"
         exec 3<&-
         cat "$rf"

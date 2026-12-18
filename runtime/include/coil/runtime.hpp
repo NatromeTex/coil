@@ -110,6 +110,8 @@ public:
     virtual bool coil_equals(const ObjView &o) = 0; // equals(Object)
     virtual String coil_trace() { return coil_str(); } // exceptions: with their causes
     virtual bool coil_json_any(web::JsonWriter &) { return false; } // writes its properties, if it has any
+    // An inner or anonymous object: keeps `now` instead of `old` as its outer object.
+    virtual void coil_reparent(const void *, void *) {}
 };
 
 template <class T>
@@ -238,6 +240,62 @@ private:
     T *p_ = nullptr;
     bool owned_ = true;
 };
+
+// ---- Inner objects ------------------------------------------------------------
+// An object of an inner or anonymous class keeps a pointer to the object it
+// was created with (coil_outer). Objects are values, so when that outer object
+// is copied or moved, the inner objects in its fields are too, and must keep
+// the new outer object: OuterSelf, the last member of an outer class, calls
+// its coil_adopt(old), which reparents what each field holds.
+
+namespace rt {
+
+template <class T, class = void>
+struct has_reparent : std::false_type {};
+template <class T>
+struct has_reparent<T, std::void_t<decltype(std::declval<T &>().coil_reparent(nullptr, nullptr))>> : std::true_type {};
+template <class T, class = void>
+struct has_reparent_items : std::false_type {};
+template <class T>
+struct has_reparent_items<T, std::void_t<decltype(std::declval<T &>().coil_reparent_items(nullptr, nullptr))>>
+    : std::true_type {};
+
+template <class T>
+inline void reparent(T &, const void *, void *) {} // builtins, Shared beans, ...
+
+template <class T, bool P>
+inline void reparent(Nullable<T, P> &v, const void *old, void *now) {
+    if (v.is_null()) return;
+    T &x = v.get("");
+    if constexpr (has_reparent<T>::value) x.coil_reparent(old, now);
+    else if constexpr (has_reparent_items<T>::value) x.coil_reparent_items(old, now); // collections
+}
+
+template <class T>
+class OuterSelf {
+public:
+    explicit OuterSelf(T *self) noexcept : self_(self) {}
+    OuterSelf(const OuterSelf &o) noexcept : self_(moved_to(o)) { self_->coil_adopt(o.self_); }
+    OuterSelf(OuterSelf &&o) noexcept : self_(moved_to(o)) { self_->coil_adopt(o.self_); }
+    OuterSelf &operator=(const OuterSelf &o) noexcept {
+        if (this != &o) self_->coil_adopt(o.self_);
+        return *this;
+    }
+    OuterSelf &operator=(OuterSelf &&o) noexcept {
+        if (this != &o) self_->coil_adopt(o.self_);
+        return *this;
+    }
+
+private:
+    // The object this member belongs to: as far from it as o is from o's.
+    T *moved_to(const OuterSelf &o) noexcept {
+        std::ptrdiff_t offset = reinterpret_cast<const char *>(&o) - reinterpret_cast<const char *>(o.self_);
+        return reinterpret_cast<T *>(reinterpret_cast<char *>(this) - offset);
+    }
+    T *self_;
+};
+
+} // namespace rt
 
 // ---- Shared (@Autowired) ----------------------------------------------------
 // An @Autowired field: a reference to the bean its application context owns.

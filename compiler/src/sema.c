@@ -895,23 +895,81 @@ typedef struct AnonCtx {
     struct AnonCtx *prev; /* an anonymous class around this one */
 } AnonCtx;
 
-/* `this` of the object that created the anonymous class being checked. */
-static Expr *outer_this(Sema *S, Span sp) {
+/* The class `levels` objects out from S->cls: each inner or anonymous object
+ * keeps the one around it (coil_outer). */
+static ClassSym *outer_class_at(Sema *S, unsigned levels) {
+    ClassSym *c = S->cls;
+    for (unsigned i = 0; i < levels && c; i++) c = c->outer;
+    return c;
+}
+
+typedef enum { OUTER_FOUND, OUTER_NONE, OUTER_STATIC_ANON } OuterSearch;
+
+static bool below(const ClassSym *a, const ClassSym *b);
+
+/* Finds the object of class `target` (or a subclass; with `exact`, of target
+ * itself) that the code being checked can reach: this one, or one that an
+ * inner or anonymous object keeps, `*levels` steps out. */
+static OuterSearch find_outer(Sema *S, const ClassSym *target, unsigned *levels, bool exact) {
+    ClassSym *c = S->cls;
+    if (S->is_static) return OUTER_NONE;
+    for (unsigned n = 0; c; n++) {
+        if (c == target || (!exact && below(c, target))) {
+            *levels = n;
+            return OUTER_FOUND;
+        }
+        if (c->is_anon) {
+            AnonCtx *a = S->anon;
+            while (a && a->cls != c) a = a->prev;
+            if (!a) return OUTER_NONE;
+            if (a->static_ctx) return OUTER_STATIC_ANON;
+        } else if (!c->is_inner) {
+            return OUTER_NONE;
+        }
+        c = c->outer;
+    }
+    return OUTER_NONE;
+}
+
+/* Marks the classes between S->cls and `levels` out as keeping their outer objects. */
+static void use_outer(Sema *S, unsigned levels) {
+    ClassSym *c = S->cls;
+    for (unsigned i = 0; i < levels; i++, c = c->outer) {
+        if (c->is_anon) c->uses_outer = true;
+        c->outer->has_inner = true;
+    }
+    if (S->lambda) S->lambda->uses_this = true;
+}
+
+/* The object `levels` out (0: `this`), as an expression. */
+static Expr *outer_object(Sema *S, unsigned levels, Span sp) {
     Expr *t = ZNEW(S, Expr);
     t->kind = EXPR_THIS;
     t->span = sp;
-    t->outer = 1;
-    AnonCtx *a = S->anon;
-    if (a->static_ctx) {
+    t->outer = (unsigned char)levels;
+    use_outer(S, levels);
+    set_type(t, self_type(outer_class_at(S, levels)));
+    return t;
+}
+
+/* The object of `o` (a class around S->cls) for an instance member named
+ * `what`, or NULL after an error. */
+static Expr *outer_object_of(Sema *S, ClassSym *o, const char *what, StrView name, Span sp) {
+    unsigned levels = 0;
+    OuterSearch r = find_outer(S, o, &levels, false);
+    if (r == OUTER_FOUND) return outer_object(S, levels, sp);
+    if (r == OUTER_STATIC_ANON) {
+        AnonCtx *a = S->anon;
         error(S, sp, "'%s' is created in a static context, so it has no '%s' object to use", a->cls->qualified,
               a->cls->outer->qualified);
-        set_type(t, ty(TY_ERROR));
-        return t;
+    } else if (S->is_static) {
+        error(S, sp, "cannot use instance %s '" SV_FMT "' of '%s' in a static context", what, SV_ARG(name),
+              o->qualified);
+    } else {
+        error(S, sp, "'" SV_FMT "' is an instance %s of '%s'; a static nested class has no '%s' object", SV_ARG(name),
+              what, o->qualified, o->qualified);
     }
-    a->cls->uses_outer = true;
-    if (S->lambda) S->lambda->uses_this = true; /* the lambda reaches it through the anonymous object */
-    set_type(t, self_type(a->cls->outer));
-    return t;
+    return NULL;
 }
 
 /* A local of the method creating an anonymous class, used inside it: the
@@ -976,17 +1034,19 @@ static Type check_name(Sema *S, Expr *e) {
         return set_type(e, l->type);
     }
     FieldSym *f = find_field(S->cls, name);
-    if (!f && S->anon && S->cls == S->anon->cls && S->cls->outer) {
-        FieldSym *of = find_field(S->cls->outer, name);
-        if (of && !is_static_field(of)) {
-            /* A field of the object that created this one: coil_outer->x */
-            Span sp = e->span;
-            e->kind = EXPR_MEMBER;
-            e->as.member.object = outer_this(S, sp);
-            e->as.member.name = name;
-            e->as.member.name_span = sp;
-            return check_member(S, e);
-        }
+    for (ClassSym *o = S->cls->outer; !f && !find_method(S->cls, name) && o; o = o->outer) {
+        FieldSym *of = find_field(o, name);
+        if (!of) continue;
+        if (is_static_field(of)) break; /* Outer.x, below */
+        /* A field of an object around this one: coil_outer->x */
+        Span sp = e->span;
+        Expr *obj = outer_object_of(S, o, "field", name, sp);
+        if (!obj) return set_type(e, ty(TY_ERROR));
+        e->kind = EXPR_MEMBER;
+        e->as.member.object = obj;
+        e->as.member.name = name;
+        e->as.member.name_span = sp;
+        return check_member(S, e);
     }
     if (f) {
         if (!is_static_field(f) && S->is_static) {
@@ -1045,6 +1105,45 @@ static Type check_name(Sema *S, Expr *e) {
     return set_type(e, ty(TY_ERROR));
 }
 
+static const char *class_label(const ClassSym *c);
+static const char *expr_path(Sema *S, const Expr *e);
+
+/* Outer.this: this object, or one around it that inner and anonymous objects keep. */
+static Type check_qualified_this(Sema *S, Expr *e) {
+    const Expr *q = e->as.this_.qual;
+    const char *path = expr_path(S, q);
+    ClassSym *c = NULL;
+    if (path) c = strchr(path, '.') ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path));
+    if (!c && q->kind == EXPR_MEMBER) {
+        Type t = check_expr(S, (Expr *)q); /* Outer.Inner */
+        if (t.kind == TY_CLASS) c = t.cls;
+    }
+    if (!c) {
+        error(S, q->span, "cannot find class '%s'", path ? path : "?");
+        return set_type(e, ty(TY_ERROR));
+    }
+    if (S->is_static) {
+        error(S, e->span, "cannot use '%s.this' in a static context", class_label(c));
+        return set_type(e, ty(TY_ERROR));
+    }
+    ClassSym *at = S->cls;
+    while (at && at != c) at = at->outer;
+    if (!at) {
+        error(S, e->span, "'%s' is not a class around '%s'", class_label(c), S->cls->qualified);
+        return set_type(e, ty(TY_ERROR));
+    }
+    unsigned levels = 0;
+    if (find_outer(S, c, &levels, true) != OUTER_FOUND) {
+        error(S, e->span, "'%s' has no '%s' object: %s", S->cls->qualified, class_label(c),
+              "only inner (non-static) and anonymous classes keep the object around them");
+        return set_type(e, ty(TY_ERROR));
+    }
+    e->outer = (unsigned char)levels;
+    use_outer(S, levels);
+    if (!levels && S->lambda) S->lambda->uses_this = true;
+    return set_type(e, self_type(c));
+}
+
 static Type check_member(Sema *S, Expr *e) {
     StrView name = e->as.member.name;
     Span nsp = e->as.member.name_span;
@@ -1091,7 +1190,9 @@ static Type check_member(Sema *S, Expr *e) {
     }
     if (!check_access(S, c, f->modifiers, name, nsp)) return set_type(e, ty(TY_ERROR));
     /* Forward references only matter for this class's own fields. */
-    if (is_static_field(f) || e->as.member.object->kind == EXPR_THIS) note_field_use(S, f, e->span);
+    if (is_static_field(f) || (e->as.member.object->kind == EXPR_THIS && !e->as.member.object->outer)) {
+        note_field_use(S, f, e->span);
+    }
     e->ref = REF_FIELD;
     e->sym.field = f;
     return set_type(e, ot.kind == TY_OBJECT ? field_type(f, ot) : f->type);
@@ -1897,6 +1998,42 @@ static Type check_anon_new(Sema *S, Expr *e) {
 
 static Type check_anon_new(Sema *S, Expr *e);
 
+/* o.new Inner(...): o, which must be a variable, a field or `this`, as the
+ * inner object keeps it. Returns Inner, or NULL after an error. */
+static ClassSym *check_outer_new(Sema *S, Expr *e) {
+    Expr *o = e->as.new_obj.outer;
+    const TypeRef *t = e->as.new_obj.type;
+    Type ot = check_expr(S, o);
+    if (ot.kind == TY_ERROR) return NULL;
+    if (ot.kind != TY_OBJECT || ot.cls->library != LIB_NONE) {
+        error(S, o->span, "'%s' has no inner classes", type_name(ot));
+        return NULL;
+    }
+    const Expr *v = o;
+    while (v->kind == EXPR_MEMBER && v->ref == REF_FIELD) v = v->as.member.object;
+    if (v->kind != EXPR_THIS && !(v->kind == EXPR_NAME && (v->ref == REF_LOCAL || v->ref == REF_FIELD))) {
+        error(S, o->span, "the object an inner object is created with must be a variable, a field or 'this', as "
+              "the inner object keeps it");
+        return NULL;
+    }
+    if (t->name.count != 1 || t->arg_count || t->diamond) {
+        error(S, t->span, "write the inner class's simple name after '.new', without type arguments");
+        return NULL;
+    }
+    for (ClassSym *k = ot.cls; k; k = k->superclass ? k->superclass->cls : NULL) {
+        ClassSym *n = nested_named(S, k, t->name.parts[0]);
+        if (!n) continue;
+        if (!n->is_inner) {
+            error(S, t->span, "'%s' is a static nested class; create it with 'new %s(...)'", n->qualified,
+                  class_label(n));
+            return NULL;
+        }
+        return n;
+    }
+    error(S, t->span, "'%s' has no inner class '" SV_FMT "'", ot.cls->qualified, SV_ARG(t->name.parts[0]));
+    return NULL;
+}
+
 static Type check_new(Sema *S, Expr *e) {
     if (e->as.new_obj.body) return check_anon_new(S, e);
     const TypeRef *t = e->as.new_obj.type;
@@ -1904,7 +2041,15 @@ static Type check_new(Sema *S, Expr *e) {
     Type ct = ty(TY_ERROR);
     Type bt;
     ClassSym *diamond = NULL;
-    if (t->name.count == 1 && builtin_type(t->name.parts[0], &bt)) {
+    if (e->as.new_obj.outer) {
+        ClassSym *n = check_outer_new(S, e);
+        if (n && n->is_abstract) {
+            error(S, t->span, "'%s' is abstract; cannot be instantiated", class_label(n));
+        } else if (n) {
+            ct = ty_cls(TY_OBJECT, n);
+        }
+        if (n && !check_access(S, n, n->decl->modifiers, n->name, t->span)) ct = ty(TY_ERROR);
+    } else if (t->name.count == 1 && builtin_type(t->name.parts[0], &bt)) {
         error(S, t->span, "cannot instantiate builtin type '%s' with 'new'", type_name(bt));
     } else {
         ClassSym *c = lookup_qualname_class(S, &t->name);
@@ -1962,6 +2107,18 @@ static Type check_new(Sema *S, Expr *e) {
     note_packing(e, &r);
     note_throws(S, r.m, e->span);
     e->sym.method = r.m;
+    if (ct.cls->is_inner && !e->as.new_obj.outer) {
+        /* new Inner(...): with this object, or one around it, of Inner's outer class. */
+        unsigned levels = 0;
+        if (find_outer(S, ct.cls->outer, &levels, false) != OUTER_FOUND) {
+            error(S, t->span, "'%s' is an inner class, so its objects need a '%s' object: create it in an instance "
+                  "method of '%s', or with 'outer.new " SV_FMT "(...)'", ct.cls->qualified, ct.cls->outer->qualified,
+                  ct.cls->outer->qualified, SV_ARG(ct.cls->name));
+            return set_type(e, ty(TY_ERROR));
+        }
+        e->as.new_obj.outer = outer_object(S, levels, t->span);
+    }
+    if (ct.cls->is_inner) ct.cls->outer->has_inner = true;
     return set_type(e, ct);
 }
 
@@ -2097,11 +2254,12 @@ static Type check_call(Sema *S, Expr *e) {
         !find_field(S->cls, name)) {
         for (ClassSym *o = S->cls->outer; o; o = o->outer) {
             if (!has_method(o, name)) continue;
-            if (S->anon && S->cls == S->anon->cls && o == S->cls->outer && !has_static_method(o, name)) {
-                /* A method of the object that created this one. */
+            unsigned levels = 0;
+            if (!has_static_method(o, name) && find_outer(S, o, &levels, false) == OUTER_FOUND) {
+                /* A method of an object around this one. */
                 Span sp = callee->span;
                 callee->kind = EXPR_MEMBER;
-                callee->as.member.object = outer_this(S, sp);
+                callee->as.member.object = outer_object(S, levels, sp);
                 callee->as.member.name = name;
                 callee->as.member.name_span = sp;
                 break;
@@ -2946,7 +3104,8 @@ static Type check_expr(Sema *S, Expr *e) {
     case EXPR_BOOL: return set_type(e, ty(TY_BOOL));
     case EXPR_NULL: return set_type(e, ty(TY_NULL));
     case EXPR_THIS:
-        if (e->outer) return set_type(e, self_type(S->cls->outer)); /* outer_this() checked it */
+        if (e->outer) return set_type(e, self_type(outer_class_at(S, e->outer))); /* outer_object() checked it */
+        if (e->as.this_.qual) return check_qualified_this(S, e);
         if (S->is_static) {
             error(S, e->span, "cannot use 'this' in a static context");
             return set_type(e, ty(TY_ERROR));
@@ -4324,6 +4483,39 @@ static const char *const media_type_fields[] = {
     NULL,
 };
 
+/* CORS (runtime/include/coil/web/cors.hpp). */
+#define WEB_OBJECT_MEMBERS(C) "String toString()", "Int hashCode()", "Boolean equals(" C ")"
+static const char *const cors_configuration_members[] = {
+    "CorsConfiguration()", "CorsConfiguration(CorsConfiguration)",
+    "void setAllowedOrigins(List<String>)", "List<String> getAllowedOrigins()", "void addAllowedOrigin(String)",
+    "CorsConfiguration setAllowedOriginPatterns(List<String>)", "List<String> getAllowedOriginPatterns()",
+    "void addAllowedOriginPattern(String)", "void setAllowedMethods(List<String>)", "List<String> getAllowedMethods()",
+    "void addAllowedMethod(String)", "void addAllowedMethod(HttpMethod)", "void setAllowedHeaders(List<String>)",
+    "List<String> getAllowedHeaders()", "void addAllowedHeader(String)", "void setExposedHeaders(List<String>)",
+    "List<String> getExposedHeaders()", "void addExposedHeader(String)", "void setAllowCredentials(Boolean)",
+    "Boolean getAllowCredentials()", "void setMaxAge(Int)", "Int getMaxAge()",
+    "CorsConfiguration applyPermitDefaultValues()", "CorsConfiguration combine(CorsConfiguration)",
+    "String checkOrigin(String)", "void validateAllowCredentials()", WEB_OBJECT_MEMBERS("CorsConfiguration"), NULL,
+};
+static const char *const cors_source_members[] = {"abstract CorsConfiguration getCorsConfiguration(Request)", NULL};
+static const char *const url_cors_source_members[] = {
+    "UrlBasedCorsConfigurationSource()", "void registerCorsConfiguration(String, CorsConfiguration)",
+    "void setCorsConfigurations(Map<String, CorsConfiguration>)", "Map<String, CorsConfiguration> getCorsConfigurations()",
+    "CorsConfiguration getCorsConfiguration(Request)", WEB_OBJECT_MEMBERS("UrlBasedCorsConfigurationSource"), NULL,
+};
+static const char *const cors_registry_members[] = {
+    "CorsRegistration addMapping(String)", WEB_OBJECT_MEMBERS("CorsRegistry"), NULL,
+};
+static const char *const cors_registration_members[] = {
+    "CorsRegistration allowedOrigins(String...)", "CorsRegistration allowedOriginPatterns(String...)",
+    "CorsRegistration allowedMethods(String...)", "CorsRegistration allowedHeaders(String...)",
+    "CorsRegistration exposedHeaders(String...)", "CorsRegistration allowCredentials(Boolean)",
+    "CorsRegistration maxAge(Int)", "CorsRegistration combine(CorsConfiguration)",
+    WEB_OBJECT_MEMBERS("CorsRegistration"), NULL,
+};
+static const char *const web_mvc_configurer_members[] = {"virtual void addCorsMappings(CorsRegistry)", NULL};
+#undef WEB_OBJECT_MEMBERS
+
 static const LibDef web_defs[] = {
     {"Request", "Request", "coil.http.Request", "::coil::http::Request", {0}, 0, NULL, false, request_members, false,
      NULL, false},
@@ -4345,6 +4537,19 @@ static const LibDef web_defs[] = {
      true},
     {"OncePerRequestFilter", "OncePerRequestFilter", "coil.web.OncePerRequestFilter", "::coil::web::OncePerRequestFilter",
      {0}, 0, "Filter", true, once_filter_members, false, NULL, true},
+    {"CorsConfiguration", "CorsConfiguration", "coil.web.CorsConfiguration", "::coil::web::CorsConfiguration", {0}, 0,
+     NULL, false, cors_configuration_members, false, NULL, false},
+    {"CorsConfigurationSource", "CorsConfigurationSource", "coil.web.CorsConfigurationSource",
+     "::coil::web::CorsConfigurationSource", {0}, 0, NULL, true, cors_source_members, false, NULL, true},
+    {"UrlBasedCorsConfigurationSource", "UrlBasedCorsConfigurationSource", "coil.web.UrlBasedCorsConfigurationSource",
+     "::coil::web::UrlBasedCorsConfigurationSource", {0}, 0, "CorsConfigurationSource", false, url_cors_source_members,
+     false, NULL, false},
+    {"CorsRegistry", "CorsRegistry", "coil.web.CorsRegistry", "::coil::web::CorsRegistry", {0}, 0, NULL, false,
+     cors_registry_members, false, NULL, false},
+    {"CorsRegistration", "CorsRegistration", "coil.web.CorsRegistration", "::coil::web::CorsRegistration", {0}, 0, NULL,
+     false, cors_registration_members, false, NULL, false},
+    {"WebMvcConfigurer", "WebMvcConfigurer", "coil.web.WebMvcConfigurer", "::coil::web::WebMvcConfigurer", {0}, 0, NULL,
+     true, web_mvc_configurer_members, false, NULL, true},
 };
 
 /* coil.security's users, authentication and context (runtime/include/coil/security/web.hpp). */
@@ -4533,6 +4738,9 @@ static const char *const csrf_configurer_members[] = {
     "CsrfConfigurer ignoringRequestMatchers(String...)", "CsrfConfigurer csrfTokenRepository(CsrfTokenRepository)",
     CONFIGURER_MEMBERS("CsrfConfigurer"), NULL,
 };
+static const char *const cors_configurer_members[] = {
+    "CorsConfigurer configurationSource(CorsConfigurationSource)", CONFIGURER_MEMBERS("CorsConfigurer"), NULL,
+};
 static const char *const basic_configurer_members[] = {
     "HttpBasicConfigurer realmName(String)", CONFIGURER_MEMBERS("HttpBasicConfigurer"), NULL,
 };
@@ -4596,6 +4804,7 @@ static const char *const http_security_members[] = {
     "HttpSecurity authorizeHttpRequests(Customizer<" REGISTRY ">)",
     "HttpSecurity httpBasic(Customizer<HttpBasicConfigurer>)", "HttpSecurity formLogin(Customizer<FormLoginConfigurer>)",
     "HttpSecurity logout(Customizer<LogoutConfigurer>)", "HttpSecurity csrf(Customizer<CsrfConfigurer>)",
+    "HttpSecurity cors(Customizer<CorsConfigurer>)",
     "HttpSecurity headers(Customizer<HeadersConfigurer>)",
     "HttpSecurity sessionManagement(Customizer<SessionManagementConfigurer>)",
     "HttpSecurity exceptionHandling(Customizer<ExceptionHandlingConfigurer>)",
@@ -4616,6 +4825,8 @@ static const LibDef security_config_defs[] = {
               abstract_configurer_members, false, NULL),
     SEC_CLASS("CsrfConfigurer", "CsrfConfigurer", "CsrfConfigurer", "AbstractHttpConfigurer", false,
               csrf_configurer_members, false, NULL),
+    SEC_CLASS("CorsConfigurer", "CorsConfigurer", "CorsConfigurer", "AbstractHttpConfigurer", false,
+              cors_configurer_members, false, NULL),
     SEC_CLASS("HttpBasicConfigurer", "HttpBasicConfigurer", "HttpBasicConfigurer", "AbstractHttpConfigurer", false,
               basic_configurer_members, false, NULL),
     SEC_CLASS("FormLoginConfigurer", "FormLoginConfigurer", "FormLoginConfigurer", "AbstractHttpConfigurer", false,
@@ -4646,6 +4857,7 @@ static const LibDef security_config_defs[] = {
               filter_chain_bean_members, false, NULL),
     SEC_CLASS("HttpSecurity", "HttpSecurity", "HttpSecurity", NULL, false, http_security_members, false, NULL),
     FILTER_CLASS(SecurityContextHolderFilter),
+    FILTER_CLASS(CorsFilter),
     FILTER_CLASS(CsrfFilter),
     FILTER_CLASS(LogoutFilter),
     FILTER_CLASS(UsernamePasswordAuthenticationFilter),
@@ -4678,6 +4890,7 @@ static const struct {
     {"coil.boot.Qualifier", LIB_QUALIFIER},
     {"coil.web.RestController", LIB_REST_CONTROLLER},
     {"coil.web.RouteMapping", LIB_ROUTE},
+    {"coil.web.CrossOrigin", LIB_CROSS_ORIGIN},
     {"coil.web.httpMethod.Get", LIB_ROUTE},
     {"coil.web.httpMethod.Post", LIB_ROUTE},
     {"coil.web.httpMethod.Put", LIB_ROUTE},
@@ -4857,6 +5070,9 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     } else if (strncmp(sig, "abstract ", 9) == 0) {
         m->is_abstract = m->is_virtual = true;
         sp.p += 9;
+    } else if (strncmp(sig, "virtual ", 8) == 0) {
+        m->is_virtual = true; /* a default a class may override (a C++ virtual function) */
+        sp.p += 8;
     }
     if (*sp.p == '<') {
         sp.p++;
@@ -5478,12 +5694,15 @@ static void declare_class(Sema *S, FileScope *f, ClassDecl *d, ClassSym *outer, 
                   SV_ARG(d->name), SV_ARG(d->name));
         }
     } else if (d->kind == CLASS_PLAIN && !(d->modifiers & MOD_STATIC) && !outer->is_interface) {
-        /* Objects are values, so an inner object could not keep hold of the
-         * object that created it. */
-        error(S, d->name_span, "inner classes are not supported; make it 'static class " SV_FMT "' (it then has no "
-              "outer object: pass one to its constructor if it needs it)", SV_ARG(d->name));
-    } else if (outer->tparam_count && !(d->modifiers & MOD_STATIC) && d->kind == CLASS_PLAIN) {
-        /* reported above */
+        /* An inner class: its objects keep the outer object they are created with. */
+        c->is_inner = true;
+        for (const ClassSym *o = outer; o; o = o->is_inner ? o->outer : NULL) {
+            if (o->tparam_count) {
+                error(S, d->name_span, "an inner class cannot be declared in generic class '%s'; make it 'static "
+                      "class " SV_FMT "' and pass it what it needs", o->qualified, SV_ARG(d->name));
+                break;
+            }
+        }
     }
     if (outer) {
         for (ClassSym *o = outer; o; o = o->outer) {
@@ -5736,6 +5955,17 @@ static void resolve_headers(Sema *S, ClassSym *c) {
     c->super_count = sup.len;
     c->superclass = nsuper ? &c->supers[0] : NULL;
     c->superclass_count = nsuper;
+    if (c->superclass && c->superclass->cls->is_inner) {
+        /* It shares the outer object its superclass keeps. */
+        ClassSym *sc = c->superclass->cls;
+        if (c->is_anon) {
+            error(S, d->extends[0]->span, "an anonymous class cannot extend inner class '%s'; make '%s' static, or "
+                  "extend it with an inner class of '%s'", sc->qualified, sc->qualified, sc->outer->qualified);
+        } else if (!c->is_inner || c->outer != sc->outer) {
+            error(S, d->extends[0]->span, "only an inner class of '%s' can extend inner class '%s'",
+                  sc->outer->qualified, sc->qualified);
+        }
+    }
     for (size_t i = 0; i < sup.len; i++) {
         if (sup.items[i].cls->library == LIB_NONE) sup.items[i].cls->has_subclasses = true;
     }
@@ -5810,7 +6040,10 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
                                                 : sv_eq_cstr(arg->name, "joinColumns") ||
                                                       sv_eq_cstr(arg->name, "inverseJoinColumns");
-        if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY) && arg->is_list) continue;
+        if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN) &&
+            arg->is_list) {
+            continue;
+        }
         if (takes && (c->library == LIB_RELATION || c->library == LIB_JOIN_TABLE)) continue;
         error(S, arg->span, "@%s takes no %s here", name, arg->nested ? "annotation" : "list");
         return LIB_NONE;
@@ -6546,6 +6779,11 @@ static void declare_members(Sema *S, ClassSym *c) {
                 continue;
             }
             c->component_ann = a;
+            if (c->is_inner) {
+                error(S, a->span, "an inner class cannot be a component; make it 'static class " SV_FMT "'",
+                      SV_ARG(c->name));
+                continue;
+            }
             c->is_component = true;
             c->is_controller = k == LIB_REST_CONTROLLER;
             c->is_configuration = sv_eq_cstr(annotation_simple(a), "Configuration");
@@ -6568,9 +6806,19 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             continue;
         }
+        if (k == LIB_CROSS_ORIGIN) {
+            if (c->cross_origin_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            c->cross_origin_ann = a;
+            continue;
+        }
         if (k == LIB_ENTITY || k == LIB_TABLE) {
             const Annotation **slot = k == LIB_ENTITY ? &c->entity_ann : &c->table_ann;
             if (*slot) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            if (c->is_inner) {
+                error(S, a->span, "an inner class cannot be an entity; make it 'static class " SV_FMT "'",
+                      SV_ARG(c->name));
+                continue;
+            }
             *slot = a;
             continue;
         }
@@ -6615,6 +6863,9 @@ static void declare_members(Sema *S, ClassSym *c) {
         f->owner = c;
         c->logger = f;
     }
+    if (c->cross_origin_ann && !c->is_controller) {
+        error(S, c->cross_origin_ann->span, "@CrossOrigin on a class needs @RestController");
+    }
     if (c->prefix_ann && !c->is_controller) {
         error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
     }
@@ -6649,7 +6900,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
-                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL;
+                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *cross_origin = NULL;
         JsonInfo json = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
@@ -6734,6 +6985,9 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_METHOD_SECURITY && m->kind == MEMBER_METHOD) {
                 if (security) error(S, a->span, "a method takes only one of @PreAuthorize, @Secured and @RolesAllowed");
                 else security = a;
+            } else if (lk == LIB_CROSS_ORIGIN && m->kind == MEMBER_METHOD) {
+                if (cross_origin) error(S, a->span, "duplicate annotation '@%s'", an);
+                cross_origin = a;
             } else if ((lk == LIB_QUERY || lk == LIB_MODIFYING || lk == LIB_TRANSACTIONAL) &&
                        m->kind == MEMBER_METHOD) {
                 const Annotation **slot = lk == LIB_QUERY ? &query : lk == LIB_MODIFYING ? &modifying : &transactional;
@@ -6746,7 +7000,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
                        lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
-                       lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY) {
+                       lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -6889,8 +7143,13 @@ static void declare_members(Sema *S, ClassSym *c) {
                        !post && !pre && !bean) {
                 ms->security_ann = c->security_ann; /* like Spring's proxies: the public methods */
             }
+            if (cross_origin && !route) {
+                error(S, cross_origin->span, "@CrossOrigin on a method needs @Get, @Post, @Put, @Delete, @Patch or "
+                      "@RouteMapping");
+            }
             if (route) {
                 declare_handler(S, c, ms, route, &routes);
+                ms->cross_origin_ann = cross_origin;
             } else {
                 for (size_t k = 0; ms->param_anns && k < ms->param_count; k++) {
                     if (!ms->param_anns[k]) continue;
@@ -7341,8 +7600,12 @@ static void order_containment(Sema *S, ClassSym *c, ClassVec *out);
 
 /* The classes a field of type t needs defined first: a project class held
  * by value (not a hierarchy class: those live on the heap), and the type
- * arguments of a project generic class. */
+ * arguments of a project generic class or of Optional. */
 static void order_field_type(Sema *S, ClassSym *c, FieldSym *f, Type t, ClassVec *out) {
+    if (t.kind == TY_OBJECT && t.cls == S->optional_cls) {
+        for (unsigned i = 0; i < t.nargs; i++) order_field_type(S, c, f, t.args[i], out); /* holds it by value */
+        return;
+    }
     if (t.kind != TY_OBJECT || t.cls->library != LIB_NONE) return;
     for (unsigned i = 0; i < t.nargs; i++) order_field_type(S, c, f, t.args[i], out);
     ClassSym *d = t.cls;
@@ -8744,6 +9007,121 @@ static void check_expression_params(Sema *S, const MethodSym *m, const Annotatio
     }
 }
 
+/* @CrossOrigin(origins = ..., methods = ..., ...): its arguments, checked
+ * as Spring checks them when it maps the handlers. */
+static CorsSpec *fold_cross_origin(Sema *S, const Annotation *a) {
+    static const char *const names[][2] = {
+        {"origins", "value"}, {"originPatterns", NULL}, {"methods", NULL}, {"allowedHeaders", NULL},
+        {"exposedHeaders", NULL}, {"allowCredentials", NULL}, {"maxAge", NULL},
+    };
+    enum { CREDENTIALS = CORS_LISTS, MAX_AGE, COUNT };
+    const char *an = qualname_str(S, &a->name);
+    CorsSpec *spec = ZNEW(S, CorsSpec);
+    spec->credentials = -1;
+    spec->max_age = -1;
+    const AnnotationArg *given[COUNT] = {0};
+    for (size_t i = 0; i < a->arg_count; i++) {
+        const AnnotationArg *arg = &a->args[i];
+        size_t k = COUNT;
+        for (size_t j = 0; j < COUNT && k == COUNT; j++) {
+            if (arg->name.len ? sv_eq_cstr(arg->name, names[j][0]) || (names[j][1] && sv_eq_cstr(arg->name, names[j][1]))
+                              : j == CORS_ORIGINS) {
+                k = j;
+            }
+        }
+        if (k == COUNT) {
+            error(S, arg->span, "@%s has no argument '" SV_FMT "' (it takes origins/value, originPatterns, methods, "
+                  "allowedHeaders, exposedHeaders, allowCredentials or maxAge)", an, SV_ARG(arg->name));
+        } else if (given[k]) {
+            error(S, arg->span, "duplicate argument '%s' in @%s", names[k][0], an);
+        } else {
+            given[k] = arg;
+        }
+    }
+    for (int k = 0; k < CORS_LISTS; k++) {
+        const AnnotationArg *arg = given[k];
+        if (!arg) continue;
+        size_t n = arg->is_list ? arg->list_count : 1;
+        spec->lists[k] = arena_alloc(S->arena, (n ? n : 1) * sizeof *spec->lists[k]);
+        for (size_t i = 0; i < n; i++) {
+            const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+            if (one->nested || one->is_list) {
+                error(S, one->span, "@%s argument '%s' takes %s", an, names[k][0],
+                      k == CORS_METHODS ? "HttpMethod constants" : "Strings");
+                continue;
+            }
+            const char *v = NULL;
+            if (k == CORS_METHODS) {
+                /* methods = {HttpMethod.GET, ...}, as Spring's RequestMethod */
+                Expr *e = one->value;
+                Type t = check_value(S, e);
+                if (t.kind == TY_ERROR) continue;
+                if (t.kind == TY_OBJECT && t.cls->qualified && strcmp(t.cls->qualified, "coil.http.HttpMethod") == 0 &&
+                    e->kind == EXPR_MEMBER && e->ref == REF_FIELD && is_static_field(e->sym.field)) {
+                    v = arena_strndup(S->arena, e->as.member.name.ptr, e->as.member.name.len);
+                } else {
+                    error(S, e->span, "@%s argument 'methods' takes HttpMethod constants, such as HttpMethod.GET", an);
+                }
+            } else {
+                v = fold_string(S, a, one->value);
+            }
+            if (v) spec->lists[k][spec->counts[k]++] = v;
+        }
+    }
+    if (given[CREDENTIALS]) {
+        Expr *e = given[CREDENTIALS]->value;
+        Type t = given[CREDENTIALS]->is_list || given[CREDENTIALS]->nested ? ty(TY_ERROR) : check_value(S, e);
+        if (t.kind == TY_BOOL && e->kind == EXPR_BOOL) {
+            spec->credentials = e->as.boolean;
+        } else if (t.kind == TY_STRING) {
+            const char *v = fold_string(S, a, e);
+            if (v && strcmp(v, "true") == 0) spec->credentials = 1;
+            else if (v && strcmp(v, "false") == 0) spec->credentials = 0;
+            else if (v && v[0]) {
+                error(S, e->span, "@%s's allowCredentials value must be \"true\", \"false\", or an empty string "
+                      "(\"\"): current value is [%s]", an, v);
+            }
+        } else if (t.kind != TY_ERROR || given[CREDENTIALS]->is_list) {
+            error(S, given[CREDENTIALS]->span, "@%s argument 'allowCredentials' must be \"true\" or \"false\"", an);
+        }
+    }
+    if (given[MAX_AGE]) {
+        Expr *e = given[MAX_AGE]->value;
+        int64_t n = 0;
+        if (given[MAX_AGE]->is_list || given[MAX_AGE]->nested || check_value(S, e).kind == TY_ERROR) {
+            if (given[MAX_AGE]->is_list || given[MAX_AGE]->nested) {
+                error(S, given[MAX_AGE]->span, "@%s argument 'maxAge' must be a constant number of seconds", an);
+            }
+        } else if (e->type.kind != TY_INT || !const_int(e, &n, 0)) {
+            error(S, e->span, "@%s argument 'maxAge' must be a constant number of seconds", an);
+        } else {
+            spec->max_age = n < 0 ? -1 : n;
+        }
+    }
+    return spec;
+}
+
+/* A handler's @CrossOrigin, with its class's: credentials can't go to every
+ * origin, which is what no origins means. */
+static void check_cross_origin(Sema *S, const ClassSym *c, const MethodSym *m) {
+    const CorsSpec *specs[2] = {c->cors, m->cors};
+    int credentials = -1;
+    size_t origins = 0, patterns = 0;
+    bool any = false;
+    for (int i = 0; i < 2; i++) {
+        if (!specs[i]) continue;
+        if (specs[i]->credentials >= 0) credentials = specs[i]->credentials;
+        origins += specs[i]->counts[CORS_ORIGINS];
+        patterns += specs[i]->counts[CORS_PATTERNS];
+        for (size_t k = 0; k < specs[i]->counts[CORS_ORIGINS]; k++) any = any || !strcmp(specs[i]->lists[CORS_ORIGINS][k], "*");
+    }
+    if (credentials == 1 && (any || (!origins && !patterns))) {
+        const Annotation *a = m->cross_origin_ann ? m->cross_origin_ann : c->cross_origin_ann;
+        error(S, a->span, "@CrossOrigin with allowCredentials = \"true\" needs the origins listed (or originPatterns): "
+              "browsers don't send credentials to the origin \"*\"%s", any ? "" : ", which is what no origins means");
+    }
+}
+
 /* @PreAuthorize("expression"), @Secured({"ROLE_A", ...}), @RolesAllowed({"A", ...}). */
 static void fold_method_security(Sema *S, MethodSym *m) {
     const Annotation *a = m->security_ann;
@@ -8826,6 +9204,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     }
     fold_injection(S, c);
     c->route_prefix = "";
+    if (c->cross_origin_ann && c->is_controller) c->cors = fold_cross_origin(S, c->cross_origin_ann);
     if (c->prefix_ann) {
         ArgSpec spec[] = {{"value", "path", NULL}};
         c->route_prefix = NULL;
@@ -8835,6 +9214,8 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     }
     for (size_t i = 0; i < c->method_count; i++) {
         if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
+        if (c->methods[i]->cross_origin_ann) c->methods[i]->cors = fold_cross_origin(S, c->methods[i]->cross_origin_ann);
+        if (c->methods[i]->route_path && (c->cors || c->methods[i]->cors)) check_cross_origin(S, c, c->methods[i]);
         fold_query(S, c, c->methods[i]);
         fold_scheduled(S, c->methods[i]);
         if (c->methods[i]->owner == c) fold_method_security(S, c->methods[i]);

@@ -593,6 +593,21 @@ static Expr *parse_postfix(Parser *p) {
                 next = new_expr(p, EXPR_SUPER);
                 next->as.super_.qual = e;
                 if (!at(p, TOK_DOT) && !at(p, TOK_LPAREN)) error_expected(p, "'.' or '(' after 'super'");
+            } else if (at(p, TOK_KW_THIS)) {
+                /* Outer.this: the object of a class around an inner class. */
+                const Token *t = advance(p);
+                if (!is_type_path(e)) error_at(p, t->offset, t->length, "'.this' must follow a class name");
+                next = new_expr(p, EXPR_THIS);
+                next->as.this_.qual = e;
+            } else if (match(p, TOK_KW_NEW)) {
+                /* o.new Inner(...): an inner object of o. */
+                next = new_expr(p, EXPR_NEW);
+                next->as.new_obj.type = parse_type_base(p);
+                next->as.new_obj.outer = e;
+                if (expect(p, TOK_LPAREN, "after type in 'new' expression")) {
+                    parse_args(p, &next->as.new_obj.args);
+                    if (at(p, TOK_LBRACE)) next->as.new_obj.body = parse_anon_body(p);
+                }
             } else if (at(p, TOK_IDENT)) {
                 const Token *name = advance(p);
                 next = new_expr(p, EXPR_MEMBER);

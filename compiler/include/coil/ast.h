@@ -187,6 +187,7 @@ struct Expr {
             TypeRef *type;
             ExprList args;
             ClassDecl *body; /* new X(...) { ... }: an anonymous class */
+            Expr *outer;     /* o.new Inner(...): the object o; sema sets it for new Inner(...) */
         } new_obj; /* sema: sym.method is the constructor */
         SwitchBody *switch_;
         struct {
@@ -241,6 +242,9 @@ struct Expr {
             Span name_span;
             Expr *lowered; /* set by sema: the equivalent lambda */
         } mref;
+        struct {
+            Expr *qual; /* Outer in Outer.this, or NULL */
+        } this_;
         struct {
             Expr *qual;     /* Name in Name.super(...) / Name.super.m(), or NULL */
             unsigned index; /* set by sema: which superclass (supers[index]) */

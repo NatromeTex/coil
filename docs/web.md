@@ -8,6 +8,7 @@ has one, it starts a web server, which is part of the runtime.
 - [Responses](#responses)
 - [JSON](#json)
 - [Errors](#errors)
+- [CORS](#cors)
 - [The server](#the-server)
 
 ```java
@@ -290,6 +291,89 @@ users who logged in.
 A response you build yourself, such as `ResponseEntity.notFound()`, has only the body you give
 it. You can't register an exception handler yet, so catch exceptions in the handler method and
 return the status you want.
+
+## CORS
+
+A browser lets a page call another origin (scheme, host and port) only if that origin's
+responses allow it. Coil answers these cross-origin requests as Spring does. A request is
+cross-origin if its `Origin` header names an origin other than the server's.
+
+### `@CrossOrigin`
+
+`@CrossOrigin` on a handler method allows other origins to call it. On a `@RestController`
+class, it applies to every handler of the class, and a method's own `@CrossOrigin` adds to it.
+
+```java
+import coil.http.HttpMethod;
+import coil.web.CrossOrigin;
+
+@RestController
+@RouteMapping("/books")
+@CrossOrigin(origins = "https://shop.example.com", maxAge = 3600)
+public class BookController {
+    @Get
+    List<Book> search() { ... }
+
+    @CrossOrigin(origins = "https://admin.example.com", allowedHeaders = "X-Token",
+                 exposedHeaders = "X-Total", allowCredentials = "true")
+    @Delete("/{id}")
+    void delete(@PathVariable Int id) { ... }
+}
+```
+
+| Argument | Default |
+| --- | --- |
+| `origins` (or `value`): origins, `"*"` for any | Any origin, unless `originPatterns` is given |
+| `originPatterns`: such as `"https://*.example.com"` or `"https://*.example.com:[8080,8443]"` | None |
+| `methods`: `HttpMethod` constants | The handler's own method; `GET`, `HEAD` and `POST` for `@RouteMapping` |
+| `allowedHeaders`: request headers a page may send | Any |
+| `exposedHeaders`: response headers a page may read | None |
+| `allowCredentials`: `"true"` lets the browser send cookies and `Authorization` | Not sent |
+| `maxAge`: seconds the browser may keep a preflight answer | 1800 |
+
+Every argument but `allowCredentials` and `maxAge` takes one value or a list, `{"a", "b"}`.
+`allowCredentials = "true"` needs the origins listed: with `"*"` or no origins, it is a
+compile error.
+
+### Global mappings
+
+A `@Configuration` class that implements `WebMvcConfigurer` sets CORS for paths, whichever
+handler serves them:
+
+```java
+import coil.boot.Configuration;
+import coil.web.CorsRegistry;
+import coil.web.WebMvcConfigurer;
+
+@Configuration
+public class WebConfig implements WebMvcConfigurer {
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/**")
+            .allowedOrigins("https://shop.example.com")
+            .allowedMethods("GET", "POST", "PUT")
+            .allowCredentials(true);
+    }
+}
+```
+
+A mapping starts from Spring's defaults: any origin, `GET`, `HEAD` and `POST`, any header,
+and 1800 seconds. Each method replaces one of them. The first mapping whose pattern
+matches the path is used. A handler's `@CrossOrigin` adds to it.
+
+### What the client gets
+
+- An allowed request gets `Access-Control-Allow-Origin` and the other `Access-Control-*`
+  headers. A request from an origin, with a method or with headers that are not allowed
+  gets `403` with the text `Invalid CORS request`, and its handler doesn't run.
+- A preflight request (an `OPTIONS` request with `Access-Control-Request-Method`) is answered
+  for the handler of the method it asks about. Coil answers it without running a handler.
+  Without a CORS configuration for that handler, the answer is `403`.
+- Responses of handlers that have a CORS configuration carry `Vary: Origin`,
+  `Vary: Access-Control-Request-Method` and `Vary: Access-Control-Request-Headers`.
+
+With [web security](security.md#cors), configure CORS there too, as preflight requests don't
+log in.
 
 ## The server
 

@@ -396,6 +396,7 @@ static void emit_args_with(Gen *g, const Expr *e, const ExprList *args, const Ex
     bool library = m && m->owner->library != LIB_NONE && m->owner->library != LIB_LOGGER;
     sb_append(g->out, "(");
     if (recv) {
+        if (e->kind == EXPR_NEW) sb_append(g->out, "&"); /* the object an inner object keeps */
         emit_value(g, recv);
         if (args->count) sb_append(g->out, ", ");
     }
@@ -783,7 +784,7 @@ static void emit_new_plain(Gen *g, const Expr *e) {
         emit_type(g, e->type);
         sb_printf(g->out, "::coil_new%u", e->sym.method->overload);
     }
-    emit_args(g, e, &e->as.new_obj.args);
+    emit_args_with(g, e, &e->as.new_obj.args, e->as.new_obj.outer);
 }
 
 static void emit_with_operands(Gen *g, const Expr *e, EmitFn plain) {
@@ -963,8 +964,10 @@ static void emit_expr(Gen *g, const Expr *e) {
         break;
     case EXPR_MEMBER: emit_field_ref(g, e->sym.field, e->as.member.object); break;
     case EXPR_THIS:
-        if (e->outer) sb_printf(g->out, "(*%s->coil_outer)", self_of(g)); /* the object that created this one */
-        else sb_printf(g->out, "(*%s)", self_of(g));
+        /* An object around this one, which inner and anonymous objects keep. */
+        sb_printf(g->out, "(*%s", self_of(g));
+        for (unsigned i = 0; i < e->outer; i++) sb_append(g->out, "->coil_outer");
+        sb_append(g->out, ")");
         break;
     case EXPR_SUPER: sb_printf(g->out, "(*%s)", self_of(g)); break;
     case EXPR_INSTANCEOF:
@@ -1315,6 +1318,7 @@ static void hoist_expr(Gen *g, const Expr *e, int depth) {
         for (size_t i = 0; i < e->as.call.args.count; i++) hoist_expr(g, e->as.call.args.items[i], depth);
         break;
     case EXPR_NEW:
+        hoist_expr(g, e->as.new_obj.outer, depth);
         for (size_t i = 0; i < e->as.new_obj.args.count; i++) hoist_expr(g, e->as.new_obj.args.items[i], depth);
         break;
     case EXPR_UNARY: hoist_expr(g, e->as.unary.operand, depth); break;
@@ -1676,8 +1680,15 @@ static void emit_param_name(Gen *g, const MethodSym *m, size_t i) {
     }
 }
 
+/* Set while emitting an inner class's coil_newN: it first takes the outer object. */
+static const ClassSym *new_outer;
+
 static void emit_params(Gen *g, const MethodSym *m) {
     sb_append(g->out, "(");
+    if (new_outer) {
+        emit_cls_ident(g, new_outer);
+        sb_append(g->out, m->param_count ? " *coil_outer_arg, " : " *coil_outer_arg");
+    }
     for (size_t i = 0; i < m->param_count; i++) {
         if (i) sb_append(g->out, ", ");
         sb_append(g->out, "[[maybe_unused]] ");
@@ -1769,6 +1780,7 @@ static const char *locked_by(const MethodSym *m) {
 
 /* The no-argument constructor Jackson creates a request body with, if any. */
 static const MethodSym *json_ctor(const ClassSym *c) {
+    if (c->is_inner) return NULL; /* it needs an outer object, as in Jackson */
     for (size_t i = 0; i < c->ctor_count; i++) {
         if (c->ctors[i]->param_count == 0) return c->ctors[i];
     }
@@ -1833,6 +1845,13 @@ static bool multi_super;
 
 static bool has_ready(const ClassSym *c) { return multi_super && c->is_throwable; }
 
+/* Does c declare coil_outer, the object it was created with? (An inner
+ * class that extends another inner class uses its superclass's.) */
+static bool keeps_outer(const ClassSym *c) {
+    if (c->is_anon) return c->uses_outer;
+    return c->is_inner && !(c->superclass && c->superclass->cls->is_inner);
+}
+
 static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     emit_class_template(g, c);
@@ -1890,13 +1909,19 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     }
     if (has_ready(c)) sb_append(g->out, "    bool coil_ready = false;\n");
     if (c->table) sb_append(g->out, "    bool coil_reference = false; // only the id was loaded\n");
+    if (keeps_outer(c)) {
+        /* The object it was created with, which it follows when that one is copied. */
+        sb_append(g->out, "    ");
+        emit_cls_ident(g, c->outer);
+        sb_append(g->out, " *coil_outer = nullptr;\n");
+        sb_printf(g->out, "    void coil_reparent(const void *coil_old, void *coil_now)%s {\n"
+                          "        if (coil_outer == coil_old) coil_outer = static_cast<",
+                  c->in_hierarchy ? " override" : "");
+        emit_cls_ident(g, c->outer);
+        sb_append(g->out, " *>(coil_now);\n    }\n");
+    }
     if (c->is_anon) {
-        /* What it was created with: the creator's object and copies of its locals. */
-        if (c->uses_outer) {
-            sb_append(g->out, "    ");
-            emit_cls_ident(g, c->outer);
-            sb_append(g->out, " *coil_outer = nullptr;\n");
-        }
+        /* What it was created with: copies of the creator's locals. */
         for (size_t i = 0; i < c->capture_count; i++) {
             const AnonCapture *k = &c->captures[i];
             sb_append(g->out, "    ");
@@ -1974,7 +1999,9 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
             sb_append(g->out, "    static ");
             emit_cls_ident(g, c);
             sb_printf(g->out, " coil_new%u", m->overload);
+            new_outer = c->is_inner ? c->outer : NULL;
             emit_params(g, m);
+            new_outer = NULL;
             sb_append(g->out, ";\n");
         }
         sb_printf(g->out, "    void coil_init%u", m->overload);
@@ -2015,6 +2042,14 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         if (m->cpp_override) sb_append(g->out, " override");
         if (!has_body(m)) sb_append(g->out, " = 0");
         sb_append(g->out, ";\n");
+    }
+    if (c->has_inner && !c->is_interface) {
+        /* Last, so that copying the object first copies its fields. */
+        sb_append(g->out, "    void coil_adopt(const ");
+        emit_cls_ident(g, c);
+        sb_append(g->out, " *coil_old);\n    ::coil::rt::OuterSelf<");
+        emit_cls_ident(g, c);
+        sb_append(g->out, "> coil_self{this};\n");
     }
     sb_append(g->out, "};\n");
     if (c->is_functional && c->sam) emit_lambda_adapter(g, c);
@@ -2133,6 +2168,23 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
     }
     sb_append(g->out, "}\n\n");
 
+    if (c->has_inner) {
+        /* Copied or moved from coil_old: the inner objects its fields hold keep this one now. */
+        sb_append(g->out, "void ");
+        emit_self_type(g, c);
+        sb_append(g->out, "::coil_adopt([[maybe_unused]] const ");
+        emit_self_type(g, c);
+        sb_append(g->out, " *coil_old) {\n");
+        for (size_t i = 0; i < c->field_count; i++) {
+            const FieldSym *f = c->fields[i];
+            if (f->owner != c || is_static(f->modifiers) || is_shared_field(f) || is_builtin_type(f->type)) continue;
+            sb_append(g->out, "    ::coil::rt::reparent(this->");
+            emit_field_name(g, f);
+            sb_append(g->out, ", coil_old, this);\n");
+        }
+        sb_append(g->out, "}\n\n");
+    }
+
     /* toString() and hashCode() for printing, Set elements and Map keys
      * (hierarchy classes inherit the root's, which call the methods virtually). */
     if (!c->in_hierarchy || is_root(c)) {
@@ -2202,8 +2254,12 @@ static void emit_object_support(Gen *g, const ClassSym *c) {
         char name[32];
         if (!c->is_abstract) {
             snprintf(name, sizeof name, "coil_new%u", m->overload);
+            new_outer = c->is_inner ? c->outer : NULL;
             emit_def_head(g, c, cls.data, name, m);
-            sb_printf(g->out, "{\n    %s self;\n    self.coil_init%u(", cls.data, m->overload);
+            new_outer = NULL;
+            sb_printf(g->out, "{\n    %s self;\n", cls.data);
+            if (c->is_inner) sb_append(g->out, "    self.coil_outer = coil_outer_arg;\n");
+            sb_printf(g->out, "    self.coil_init%u(", m->overload);
             for (size_t k = 0; k < m->param_count; k++) {
                 sb_append(g->out, k ? ", std::move(" : "std::move(");
                 emit_param_name(g, m, k);
@@ -2598,6 +2654,8 @@ static void emit_entities(Gen *g, const ClassSym *app) {
 
 /* An @Application's context: its beans in registration order, then the
  * handler methods of its controllers. */
+static void emit_cors_spec(Gen *g, const CorsSpec *spec);
+
 static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) {
     open_namespace(g, app->package);
     sb_append(g->out, "void ");
@@ -2661,7 +2719,16 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
             }
             sb_printf(g->out, ", \"%s." SV_FMT "\", &", b->qualified, SV_ARG(m->name));
             emit_class_name(g, b);
-            sb_printf(g->out, "::coil_route%u);\n", m->route_index);
+            sb_printf(g->out, "::coil_route%u", m->route_index);
+            if (b->cors || m->cors) {
+                sb_append(g->out, ",\n        ::coil::web::cors::cross_origin(");
+                emit_cors_spec(g, b->cors);
+                sb_append(g->out, ", ");
+                emit_cors_spec(g, m->cors);
+                sb_printf(g->out, ", %s%s%s)", m->http_method ? "\"" : "", m->http_method ? m->http_method : "nullptr",
+                          m->http_method ? "\"" : "");
+            }
+            sb_append(g->out, ");\n");
         }
     }
     for (size_t i = 0; i < app->bean_count; i++) {
@@ -2688,6 +2755,24 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
         sb_printf(g->out, "    ::coil::security::detail::install(coil_ctx, %s);\n", app->web_security ? "true" : "false");
     }
     sb_append(g->out, "}\n}\n\n");
+}
+
+/* @CrossOrigin's arguments: a ::coil::web::cors::Spec, or std::nullopt. */
+static void emit_cors_spec(Gen *g, const CorsSpec *spec) {
+    if (!spec) {
+        sb_append(g->out, "std::nullopt");
+        return;
+    }
+    sb_append(g->out, "::coil::web::cors::Spec{");
+    for (int k = 0; k < CORS_LISTS; k++) {
+        sb_append(g->out, "{");
+        for (size_t i = 0; i < spec->counts[k]; i++) {
+            if (i) sb_append(g->out, ", ");
+            emit_c_string(g, spec->lists[k][i]);
+        }
+        sb_append(g->out, "}, ");
+    }
+    sb_printf(g->out, "%d, %" PRId64 "}", spec->credentials, spec->max_age);
 }
 
 /* A handler method's adapter: gets its arguments from the request, calls

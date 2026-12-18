@@ -1,0 +1,15 @@
+ INFO inner.Main : clicks=12 clicks by 1
+ INFO inner.Main : taps=200
+ INFO inner.Main : taps=200 / taps=400
+ INFO inner.Main : made=200
+ INFO inner.Main : mix#1:intro/2 mix#2:verse/2 | mix#1:intro/3 mix#2:verse/3 mix#3:outro/3
+ INFO inner.Main : mix#2:verse/2 mix#1:intro/2 | mix#2:verse/3 mix#1:intro/3
+ INFO inner.Main : [3, 4, 5]
+ INFO inner.Main : north floor 2 room 201 (north)
+ INFO inner.Main : label north/2/201
+ INFO inner.Main : roar in city 1
+ INFO inner.Counter : 2000
+ INFO inner.Main : lambdas=1000
+ INFO inner.Main : 43
+--- stderr
+--- exit 0

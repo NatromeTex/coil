@@ -1,6 +1,3 @@
-tests/sema/errors/types/src/t/Main.cl:26:11: error: inner classes are not supported; make it 'static class Inner' (it then has no outer object: pass one to its constructor if it needs it)
-   26 |     class Inner {}
-      |           ^~~~~
 tests/sema/errors/types/src/t/Main.cl:34:30: error: cannot extend final class 't.Main.Color'
    34 |     static class Ext extends Color {}
       |                              ^~~~~
@@ -46,4 +43,4 @@ tests/sema/errors/types/src/t/Main.cl:51:36: error: an anonymous class implement
 tests/sema/errors/types/src/t/Main.cl:23:28: error: cannot assign to final field 'x'
    23 |         void setX(Int v) { x = v; }
       |                            ^
-coil: 16 errors
+coil: 15 errors

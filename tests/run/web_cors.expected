@@ -1,0 +1,265 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ERROR coil.web.DispatcherServlet : Request processing failed: IllegalStateException: broken [GET /fail]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /api/missing.]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /plain
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+plain
+
+### OPTIONS /plain
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### GET /open
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: *
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+open
+
+### GET /open
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+open
+
+### OPTIONS /open
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: *
+Access-Control-Allow-Methods: GET
+Access-Control-Allow-Headers: X-A, X-B
+Access-Control-Max-Age: 1800
+Content-Length: 0
+Connection: close
+
+
+### OPTIONS /open
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### OPTIONS /open
+HTTP/1.1 200 OK
+Allow: GET,HEAD,OPTIONS
+Content-Length: 0
+Connection: close
+
+
+### OPTIONS /items
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://two.example
+Access-Control-Allow-Methods: POST,DELETE
+Access-Control-Allow-Headers: x-custom
+Access-Control-Expose-Headers: X-Id, X-Version
+Access-Control-Allow-Credentials: true
+Access-Control-Max-Age: 60
+Content-Length: 0
+Connection: close
+
+
+### OPTIONS /items
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### POST /items
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://one.example
+Access-Control-Expose-Headers: X-Id, X-Version
+Access-Control-Allow-Credentials: true
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+added
+
+### POST /items
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### DELETE /items/5
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: https://shop.example.org:8443
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+removed
+
+### DELETE /items/5
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### GET /fail
+HTTP/1.1 500 Internal Server Error
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://one.example
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/fail"}
+
+### POST /api/orders
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://one.example
+Access-Control-Expose-Headers: X-Total
+Access-Control-Allow-Credentials: true
+X-Total: 1
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+ordered
+
+### OPTIONS /api/orders
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Allow-Methods: GET,PUT
+Access-Control-Allow-Headers: content-type
+Access-Control-Expose-Headers: X-Total
+Access-Control-Allow-Credentials: true
+Access-Control-Max-Age: 600
+Content-Length: 0
+Connection: close
+
+
+### OPTIONS /api/orders
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### OPTIONS /api/orders
+HTTP/1.1 403 Forbidden
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Content-Length: 20
+Connection: close
+
+Invalid CORS request
+
+### GET /api/orders
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: https://app.example.com
+Access-Control-Expose-Headers: X-Total
+Access-Control-Allow-Credentials: true
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 6
+Connection: close
+
+orders
+
+### GET /api/missing
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/api/missing"}
+
+### GET /admin/stats
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://admin.example
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+stats
+
+### OPTIONS /admin/ops
+HTTP/1.1 200 OK
+Vary: Origin
+Vary: Access-Control-Request-Method
+Vary: Access-Control-Request-Headers
+Access-Control-Allow-Origin: http://ops.example
+Access-Control-Allow-Methods: GET
+Access-Control-Allow-Headers: X-Ops
+Access-Control-Max-Age: 120
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+--- exit 143

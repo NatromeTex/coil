@@ -1,0 +1,16 @@
+CompilationUnit tests/parser/inner.cl
+  Class Outer @1:1
+    Field n : Int @2:5
+    Class Inner @4:5
+      Method get : Int @5:9
+        Block @5:19
+          Return @5:21
+            Member n @5:28
+              This @5:28
+                Name Outer @5:28
+    Method make : Inner @8:5
+      Param o : Outer @8:16
+      Block @8:25
+        Return @9:9
+          New Inner @9:16
+            Name o @9:16

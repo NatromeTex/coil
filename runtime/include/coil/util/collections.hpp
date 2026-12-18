@@ -186,6 +186,9 @@ public:
     const Elem &coil_at(std::size_t i) const { return items_[i]; }
     std::uint64_t coil_mods() const { return mods_; }
     const std::vector<Elem> &coil_items() const { return items_; }
+    void coil_reparent_items(const void *old, void *now) {
+        for (auto &e : items_) rt::reparent(e, old, now);
+    }
 
     // [a, b, c]
     String coil_str() const {
@@ -523,6 +526,7 @@ public:
     const Nullable<K> &coil_key() const { return key_; }
     const Nullable<V> &coil_value() const { return value_; }
     void coil_set(Nullable<V> v) { value_ = std::move(v); }
+    void coil_reparent_value(const void *old, void *now) { rt::reparent(value_, old, now); }
 
     String coil_str() const { return rt::str(key_) + "=" + rt::str(value_); }
     bool coil_eq(const MapEntry &o) const { return rt::jeq(key_, o.key_) && rt::jeq(value_, o.value_); }
@@ -557,6 +561,9 @@ public:
     Nullable<Boolean> isEmpty() { return entries_.empty(); }
 
     const std::vector<Entry> &coil_entries() const { return entries_; }
+    void coil_reparent_items(const void *old, void *now) {
+        for (auto &e : entries_) e.coil_reparent_value(old, now);
+    }
 
     Nullable<V> get(const Nullable<K> &k) {
         auto i = find(k);

@@ -1,0 +1,35 @@
+wait main returned
+OPTIONS /api/me
+Origin: https://app.example.com
+Access-Control-Request-Method: GET
+Access-Control-Request-Headers: authorization
+###
+OPTIONS /api/me
+Origin: https://evil.example
+Access-Control-Request-Method: GET
+###
+GET /api/me
+Origin: https://app.example.com
+###
+GET /api/me
+Origin: https://app.example.com
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /api/me
+Origin: https://evil.example
+Authorization: Basic YW5uOnNlY3JldA==
+###
+POST /api/notes
+Origin: https://app.example.com
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /public/info
+Origin: http://anywhere.example
+###
+OPTIONS /public/info
+Origin: http://anywhere.example
+Access-Control-Request-Method: POST
+###
+OPTIONS /strict/data
+Origin: https://app.example.com
+Access-Control-Request-Method: GET

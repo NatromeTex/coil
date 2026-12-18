@@ -1326,6 +1326,11 @@ public:
 template <>
 struct is_poly<web::OncePerRequestFilter> : std::true_type {};
 
+} // namespace coil
+
+#include <coil/web/cors.hpp>
+
+namespace coil {
 namespace web {
 
 // What a generated handler adapter (coil_routeN) works with.
@@ -1495,6 +1500,7 @@ struct Route {
     const char *produces;
     String handler; // "t.Ctrl.get", for messages
     std::function<void(Exchange &)> invoke;
+    std::shared_ptr<const cors::Rules> cors; // @CrossOrigin, if any
 };
 
 inline std::vector<String> split_path(const String &path) {
@@ -1510,8 +1516,8 @@ inline std::vector<String> split_path(const String &path) {
 }
 
 inline Route make_route(const char *method, const String &pattern, const char *produces, const String &handler,
-                        std::function<void(Exchange &)> invoke) {
-    Route r{method, pattern, split_path(pattern), 0, produces, handler, std::move(invoke)};
+                        std::function<void(Exchange &)> invoke, std::shared_ptr<const cors::Rules> cors = nullptr) {
+    Route r{method, pattern, split_path(pattern), 0, produces, handler, std::move(invoke), std::move(cors)};
     for (const String &s : r.segments) r.variables += !s.empty() && s[0] == '{';
     return r;
 }
@@ -1588,25 +1594,68 @@ inline PassThrough &pass_through() {
     return f;
 }
 
-// Spring's DispatcherServlet: picks the handler, runs it, and turns failures
-// into error responses.
-inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr<http::detail::RequestData> &req) {
-    Response resp;
-    std::vector<String> segs = split_path(req->path);
-    std::vector<std::pair<String, String>> vars, best_vars;
+// The handler for a request: the most specific route for its path and
+// method (a CORS preflight's: the method it asks about).
+struct Lookup {
     const Route *best = nullptr;
+    std::vector<std::pair<String, String>> vars;
     bool path_found = false;
     std::vector<const Route *> on_path;
+};
+
+inline Lookup lookup(const std::vector<Route> &routes, const http::detail::RequestData &req) {
+    Lookup l;
+    std::vector<String> segs = split_path(req.path);
+    std::vector<std::pair<String, String>> vars;
+    const String &method = cors::is_preflight(req) ? *req.header("Access-Control-Request-Method") : req.method;
     for (const Route &r : routes) {
         if (!detail::match(r, segs, vars)) continue;
-        path_found = true;
-        on_path.push_back(&r);
-        if (!detail::allows(r, req->method)) continue;
+        l.path_found = true;
+        l.on_path.push_back(&r);
+        if (!detail::allows(r, method)) continue;
         // More specific first: fewer variables, then an explicit method.
-        if (!best || r.variables < best->variables || (r.variables == best->variables && r.method && !best->method)) {
-            best = &r;
-            best_vars = vars;
+        const Route *b = l.best;
+        if (!b || r.variables < b->variables || (r.variables == b->variables && r.method && !b->method)) {
+            l.best = &r;
+            l.vars = vars;
         }
+    }
+    return l;
+}
+
+// The CORS configuration of a request: the global mapping for its path,
+// combined with its handler's @CrossOrigin. Unset if it has neither.
+inline std::optional<cors::Rules> cors_config(const Lookup &l, const cors::Mappings *global,
+                                              const http::detail::RequestData &req) {
+    const cors::Rules *g = global ? global->find(req.path) : nullptr;
+    const cors::Rules *h = l.best ? l.best->cors.get() : nullptr;
+    if (g && h) return cors::combine(*g, *h);
+    if (g) return *g;
+    if (h) return *h;
+    return std::nullopt;
+}
+
+// Spring's DispatcherServlet: picks the handler, runs it, and turns failures
+// into error responses. `global`: the CORS mappings of WebMvcConfigurer beans;
+// `before`: the headers that filters gave the response.
+inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr<http::detail::RequestData> &req,
+                         const cors::Mappings *global = nullptr, const cors::Headers *before = nullptr) {
+    Response resp;
+    Lookup l = lookup(routes, *req);
+    const Route *best = l.best;
+    bool path_found = l.path_found;
+    std::vector<const Route *> &on_path = l.on_path;
+    // AbstractHandlerMapping: CORS for a handler that has a configuration, and every preflight.
+    if (path_found && (cors::is_preflight(*req) || (best && (best->cors || global)))) {
+        std::optional<cors::Rules> config = cors_config(l, global, *req);
+        try {
+            if (config) cors::validate_credentials(*config);
+        } catch (const std::exception &e) {
+            detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req->method, req->path);
+            detail::error_response(resp, 500, req->path);
+            return resp;
+        }
+        if (!cors::process(config ? &*config : nullptr, *req, resp, before) || cors::is_preflight(*req)) return resp;
     }
     if (!best) {
         if (!path_found) {
@@ -1632,7 +1681,8 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
         resp.headers.emplace_back("Allow", allow);
         return resp;
     }
-    Exchange x(req, best_vars, best->produces);
+    Exchange x(req, l.vars, best->produces);
+    cors::Headers cors_headers = std::move(resp.headers); // set before the handler runs, so kept on errors too
     try {
         best->invoke(x);
         resp = std::move(x.response);
@@ -1644,6 +1694,7 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
         detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req->method, req->path);
         detail::error_response(resp, 500, req->path);
     }
+    resp.headers.insert(resp.headers.begin(), cors_headers.begin(), cors_headers.end());
     return resp;
 }
 
@@ -2101,7 +2152,7 @@ private:
         String out = "HTTP/1.1 " + rt::str(r.status) + " " + http::reason_phrase(r.status) + "\r\n";
         for (const auto &h : r.headers) out += h.first + ": " + h.second + "\r\n";
         bool no_body = r.status == 204 || r.status == 304 || (r.status >= 100 && r.status < 200);
-        if (r.has_body && !no_body) out += "Content-Type: " + r.content_type + "\r\n";
+        if (r.has_body && !no_body && !r.content_type.empty()) out += "Content-Type: " + r.content_type + "\r\n";
         if (!no_body) out += "Content-Length: " + rt::str(Int(r.has_body ? r.body.size() : 0)) + "\r\n";
         out += "Date: " + http_date() + "\r\n";
         if (close) {

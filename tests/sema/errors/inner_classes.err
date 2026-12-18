@@ -1,0 +1,46 @@
+tests/sema/errors/inner_classes/src/a/Main.cl:56:11: error: an inner class cannot be declared in generic class 'a.Box'; make it 'static class Item' and pass it what it needs
+   56 |     class Item {}
+      |           ^~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:49:23: error: an anonymous class cannot extend inner class 'a.Main.Inner'; make 'a.Main.Inner' static, or extend it with an inner class of 'a.Main'
+   49 |         Inner c = new Inner() {};
+      |                       ^~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:53:21: error: only an inner class of 'a.Main' can extend inner class 'a.Main.Inner'
+   53 | class Other extends Main.Inner {}
+      |                     ^~~~~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:64:23: error: only an inner class of 'a.Zoo' can extend inner class 'a.Zoo.Animal'
+   64 |     class Cow extends Zoo.Animal {}
+      |                       ^~~~~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:20:5: error: an inner class cannot be a component; make it 'static class Service'
+   20 |     @Component
+      |     ^~~~~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:23:5: error: an inner class cannot be an entity; make it 'static class Row'
+   23 |     @Entity
+      |     ^~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:31:23: error: 'a.Main.Inner' is an inner class, so its objects need a 'a.Main' object: create it in an instance method of 'a.Main', or with 'outer.new Inner(...)'
+   31 |         Inner a = new Inner();
+      |                       ^~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:34:19: error: the object an inner object is created with must be a variable, a field or 'this', as the inner object keeps it
+   34 |         Inner c = make().new Inner();
+      |                   ^~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:35:26: error: 'a.Main.Nested' is a static nested class; create it with 'new a.Main.Nested(...)'
+   35 |         Nested d = m.new Nested();
+      |                          ^~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:36:25: error: 'a.Main' has no inner class 'Missing'
+   36 |         Inner e = m.new Missing();
+      |                         ^~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:38:19: error: 'Int' has no inner classes
+   38 |         Inner g = f.new Inner();
+      |                   ^
+tests/sema/errors/inner_classes/src/a/Main.cl:39:18: error: cannot use 'a.Main.this' in a static context
+   39 |         Main h = Main.this;
+      |                  ^~~~~~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:41:39: error: 'a.Main$1' is created in a static context, so it has no 'a.Main' object to use
+   41 |             public Int get() { return count; }
+      |                                       ^~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:15:28: error: 'count' is an instance field of 'a.Main'; a static nested class has no 'a.Main' object
+   15 |         Int get() { return count; }
+      |                            ^~~~~
+tests/sema/errors/inner_classes/src/a/Main.cl:17:30: error: 'a.Main.Nested' has no 'a.Main' object: only inner (non-static) and anonymous classes keep the object around them
+   17 |         Int outer() { return Main.this.count; }
+      |                              ^~~~~~~~~
+coil: 15 errors

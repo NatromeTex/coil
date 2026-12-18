@@ -87,6 +87,7 @@ inline const Nullable<SessionCreationPolicy> SessionCreationPolicy::STATELESS = 
         Nullable<Boolean> equals(const Nullable<NAME> &o) { return !o.is_null(); }              \
     };
 COIL_SECURITY_FILTER_CLASS(SecurityContextHolderFilter)
+COIL_SECURITY_FILTER_CLASS(CorsFilter)
 COIL_SECURITY_FILTER_CLASS(CsrfFilter)
 COIL_SECURITY_FILTER_CLASS(LogoutFilter)
 COIL_SECURITY_FILTER_CLASS(UsernamePasswordAuthenticationFilter)
@@ -101,11 +102,11 @@ namespace detail {
 // The built-in filters in Spring's order; custom ones go around them.
 inline int filter_position(const String &simple) {
     static const char *const order[] = {
-        "SecurityContextHolderFilter", "CsrfFilter", "LogoutFilter", "UsernamePasswordAuthenticationFilter",
-        "BearerTokenAuthenticationFilter", "BasicAuthenticationFilter", "AnonymousAuthenticationFilter",
-        "ExceptionTranslationFilter", "AuthorizationFilter",
+        "SecurityContextHolderFilter", "CorsFilter", "CsrfFilter", "LogoutFilter",
+        "UsernamePasswordAuthenticationFilter", "BearerTokenAuthenticationFilter", "BasicAuthenticationFilter",
+        "AnonymousAuthenticationFilter", "ExceptionTranslationFilter", "AuthorizationFilter",
     };
-    for (int i = 0; i < 9; i++) {
+    for (int i = 0; i < 10; i++) {
         if (simple == order[i]) return i;
     }
     return -1;
@@ -329,6 +330,9 @@ struct Config {
     String logout_url = "/logout", logout_success = "/login?logout";
     bool invalidate = true, clear_auth = true;
     std::vector<String> delete_cookies;
+    // cors: with a CorsConfigurationSource, or the dispatcher's configuration
+    bool cors = false, cors_set = false;
+    Nullable<web::CorsConfigurationSource> cors_source;
     // csrf
     bool csrf = true;
     std::vector<Matcher> csrf_ignoring;
@@ -554,6 +558,16 @@ public:
         return self();
     }
     void off() { c_->csrf = false; }
+};
+
+class CorsConfigurer : public detail::Configurer<CorsConfigurer> {
+public:
+    COIL_CONFIGURER(CorsConfigurer)
+    Nullable<CorsConfigurer> configurationSource(const Nullable<web::CorsConfigurationSource> &source) {
+        c_->cors_source = rt::need(source, "corsConfigurationSource cannot be null");
+        return self();
+    }
+    void off() { c_->cors = false; }
 };
 
 class HttpBasicConfigurer : public detail::Configurer<HttpBasicConfigurer> {
@@ -798,6 +812,11 @@ public:
         return run(c, FormLoginConfigurer(c_));
     }
     Nullable<HttpSecurity> logout(const Nullable<Customizer<LogoutConfigurer>> &c) { return run(c, LogoutConfigurer(c_)); }
+    Nullable<HttpSecurity> cors(const Nullable<Customizer<CorsConfigurer>> &c) {
+        detail::not_built(c_);
+        c_->cors = c_->cors_set = true;
+        return run(c, CorsConfigurer(c_));
+    }
     Nullable<HttpSecurity> csrf(const Nullable<Customizer<CsrfConfigurer>> &c) { return run(c, CsrfConfigurer(c_)); }
     Nullable<HttpSecurity> headers(const Nullable<Customizer<HeadersConfigurer>> &c) { return run(c, HeadersConfigurer(c_)); }
     Nullable<HttpSecurity> sessionManagement(const Nullable<Customizer<SessionManagementConfigurer>> &c) {
