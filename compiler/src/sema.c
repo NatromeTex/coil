@@ -1,6 +1,7 @@
 #include "coil/sema.h"
 
 #include "../../runtime/include/coil/boot/cron.h"
+#include "../../runtime/include/coil/validation/regex.h"
 
 #include "coil/json.h"
 
@@ -98,6 +99,7 @@ typedef struct {
     Vec(ThrowSite) thrown;      /* checked exceptions not caught so far */
     ClassSym *throwable_cls, *exception_cls, *runtime_exc_cls, *error_cls;
     bool prelude_used;          /* the project names an exception class */
+    bool uses_validation;       /* it has constraints */
     LocalVec locals;
     MethodSym *tp_method;  /* generic method whose type parameters are in scope */
     unsigned next_local_id;
@@ -906,6 +908,7 @@ static ClassSym *outer_class_at(Sema *S, unsigned levels) {
 typedef enum { OUTER_FOUND, OUTER_NONE, OUTER_STATIC_ANON } OuterSearch;
 
 static bool below(const ClassSym *a, const ClassSym *b);
+static const char *decapitalize(Sema *S, StrView n);
 
 /* Finds the object of class `target` (or a subclass; with `exact`, of target
  * itself) that the code being checked can reach: this one, or one that an
@@ -1826,7 +1829,19 @@ static Type check_class_lit(Sema *S, Expr *e) {
     }
     const char *path = expr_path(S, t);
     ClassSym *c = NULL;
-    if (path) c = strchr(path, '.') ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path));
+    const char *dot = path ? strchr(path, '.') : NULL;
+    if (path) c = dot ? find_class(S, path) : lookup_class_name(S, S->file, sv_from_cstr(path));
+    if (!c && dot) {
+        /* Outer.Inner.class */
+        StrView first = {path, (size_t)(dot - path)};
+        ClassSym *outer = lookup_class_name(S, S->file, first);
+        if (outer) {
+            StrBuf b = {0};
+            sb_printf(&b, "%s%s", outer->qualified, dot);
+            c = find_class(S, b.data);
+            sb_free(&b);
+        }
+    }
     if (!c) {
         error(S, t->span, "cannot find class '%s'", path ? path : "?");
         return set_type(e, ty(TY_ERROR));
@@ -2230,6 +2245,10 @@ static bool only_reads(const MethodSym *m) {
                                            "JwtClaimsSet.Builder",
                                            "NimbusJwtEncoder.SecretKeyJwtEncoderBuilder",
                                            "NimbusJwtDecoder.SecretKeyJwtDecoderBuilder",
+                                           "NimbusJwtEncoder.KeyPairJwtEncoderBuilder",
+                                           "NimbusJwtDecoder.PublicKeyJwtDecoderBuilder",
+                                           "KeyPairGenerator",
+                                           "Signature",
                                            NULL};
     for (size_t i = 0; mutables[i]; i++) mutable = mutable || strcmp(c->display, mutables[i]) == 0;
     if (!mutable) return true; /* dates, Optional, encoders, ...: values */
@@ -4273,19 +4292,120 @@ static const LibDef security_defs[] = {
      false, key_generators_members, true, NULL, false},
 };
 
+/* Key pairs, signatures and key encapsulation (runtime/include/coil/security/keys.hpp). */
+static const char *const named_parameter_spec_members[] = {
+    "String getName()", "String toString()", "Int hashCode()", "Boolean equals(NamedParameterSpec)", NULL,
+};
+static const char *const public_key_members[] = {
+    "String getAlgorithm()", "NamedParameterSpec getParams()", "String getFormat()", "String getEncoded()",
+    "String toString()", "Int hashCode()", "Boolean equals(PublicKey)", NULL,
+};
+static const char *const private_key_members[] = {
+    "String getAlgorithm()", "NamedParameterSpec getParams()", "String getFormat()", "String getEncoded()",
+    "String toString()", "Int hashCode()", "Boolean equals(PrivateKey)", NULL,
+};
+static const char *const secret_key_members[] = {
+    "String getAlgorithm()", "String getFormat()", "String getEncoded()", "String toString()", "Int hashCode()",
+    "Boolean equals(SecretKey)", NULL,
+};
+static const char *const key_pair_members[] = {
+    "KeyPair(PublicKey, PrivateKey)", "PublicKey getPublic()", "PrivateKey getPrivate()", "String toString()",
+    "Int hashCode()", "Boolean equals(KeyPair)", NULL,
+};
+static const char *const key_pair_generator_members[] = {
+    "static KeyPairGenerator getInstance(String)", "String getAlgorithm()", "void initialize(NamedParameterSpec)",
+    "void initialize(ECGenParameterSpec)", "void initialize(Int)",
+    "KeyPair generateKeyPair()", "String toString()", "Int hashCode()", "Boolean equals(KeyPairGenerator)", NULL,
+};
+static const char *const x509encoded_key_spec_members[] = {
+    "X509EncodedKeySpec(String)", "String getEncoded()", "String getFormat()", "String toString()",
+    "Int hashCode()", "Boolean equals(X509EncodedKeySpec)", NULL,
+};
+static const char *const pkcs8encoded_key_spec_members[] = {
+    "PKCS8EncodedKeySpec(String)", "String getEncoded()", "String getFormat()", "String toString()",
+    "Int hashCode()", "Boolean equals(PKCS8EncodedKeySpec)", NULL,
+};
+static const char *const key_factory_members[] = {
+    "static KeyFactory getInstance(String)", "String getAlgorithm()",
+    "PublicKey generatePublic(X509EncodedKeySpec)", "PrivateKey generatePrivate(PKCS8EncodedKeySpec)",
+    "String toString()", "Int hashCode()", "Boolean equals(KeyFactory)", NULL,
+};
+static const char *const signature_members[] = {
+    "static Signature getInstance(String)", "String getAlgorithm()", "void initSign(PrivateKey)",
+    "void initVerify(PublicKey)", "void update(String)", "String sign()", "Boolean verify(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(Signature)", NULL,
+};
+static const char *const kem_members[] = {
+    "static KEM getInstance(String)", "String getAlgorithm()", "KEM.Encapsulator newEncapsulator(PublicKey)",
+    "KEM.Decapsulator newDecapsulator(PrivateKey)", "String toString()", "Int hashCode()", "Boolean equals(KEM)",
+    NULL,
+};
+static const char *const kem_encapsulator_members[] = {
+    "KEM.Encapsulated encapsulate()", "String toString()", "Int hashCode()", "Boolean equals(KEM.Encapsulator)",
+    NULL,
+};
+static const char *const kem_encapsulated_members[] = {
+    "SecretKey key()", "String encapsulation()", "String toString()", "Int hashCode()",
+    "Boolean equals(KEM.Encapsulated)", NULL,
+};
+static const char *const kem_decapsulator_members[] = {
+    "SecretKey decapsulate(String)", "String toString()", "Int hashCode()", "Boolean equals(KEM.Decapsulator)",
+    NULL,
+};
+static const char *const ec_parameter_spec_members[] = {
+    "ECGenParameterSpec(String)", "String getName()",
+    "String toString()", "Int hashCode()", "Boolean equals(ECGenParameterSpec)", NULL,
+};
+static const char *const parameter_spec_fields[] = {
+    "NamedParameterSpec ML_DSA_44", "NamedParameterSpec ML_DSA_65", "NamedParameterSpec ML_DSA_87",
+    "NamedParameterSpec ML_KEM_512", "NamedParameterSpec ML_KEM_768", "NamedParameterSpec ML_KEM_1024", NULL,
+};
+#define KEY_CLASS(display, name, cpp, members, fields)                                                       \
+    {display, name, "coil.security." display, "::coil::security::" cpp, {0}, 0, NULL, false, members, false, \
+     fields, false}
+static const LibDef key_defs[] = {
+    KEY_CLASS("ECGenParameterSpec", "ECGenParameterSpec", "ECGenParameterSpec", ec_parameter_spec_members, NULL),
+    KEY_CLASS("NamedParameterSpec", "NamedParameterSpec", "NamedParameterSpec", named_parameter_spec_members, parameter_spec_fields),
+    KEY_CLASS("PublicKey", "PublicKey", "PublicKey", public_key_members, NULL),
+    KEY_CLASS("PrivateKey", "PrivateKey", "PrivateKey", private_key_members, NULL),
+    KEY_CLASS("SecretKey", "SecretKey", "SecretKey", secret_key_members, NULL),
+    KEY_CLASS("KeyPair", "KeyPair", "KeyPair", key_pair_members, NULL),
+    KEY_CLASS("KeyPairGenerator", "KeyPairGenerator", "KeyPairGenerator", key_pair_generator_members, NULL),
+    KEY_CLASS("X509EncodedKeySpec", "X509EncodedKeySpec", "X509EncodedKeySpec", x509encoded_key_spec_members, NULL),
+    KEY_CLASS("PKCS8EncodedKeySpec", "PKCS8EncodedKeySpec", "PKCS8EncodedKeySpec", pkcs8encoded_key_spec_members, NULL),
+    KEY_CLASS("KeyFactory", "KeyFactory", "KeyFactory", key_factory_members, NULL),
+    KEY_CLASS("Signature", "Signature", "Signature", signature_members, NULL),
+    KEY_CLASS("KEM", "KEM", "KEM", kem_members, NULL),
+    KEY_CLASS("KEM.Encapsulator", "Encapsulator", "KEMEncapsulator", kem_encapsulator_members, NULL),
+    KEY_CLASS("KEM.Encapsulated", "Encapsulated", "KEMEncapsulated", kem_encapsulated_members, NULL),
+    KEY_CLASS("KEM.Decapsulator", "Decapsulator", "KEMDecapsulator", kem_decapsulator_members, NULL),
+};
+
 /* coil.security.jwt (runtime/include/coil/security/jwt.hpp). */
 static const char *const mac_algorithm_members[] = {
     "String getName()", "String toString()", "Int hashCode()", "Boolean equals(MacAlgorithm)", NULL,
 };
 static const char *const mac_algorithm_fields[] = {"MacAlgorithm HS256", "MacAlgorithm HS384", "MacAlgorithm HS512", NULL};
+static const char *const signature_algorithm_members[] = {
+    "String getName()", "static SignatureAlgorithm from(String)",
+    "String toString()", "Int hashCode()", "Boolean equals(SignatureAlgorithm)", NULL,
+};
+static const char *const signature_algorithm_fields[] = {
+    "SignatureAlgorithm RS256", "SignatureAlgorithm RS384", "SignatureAlgorithm RS512",
+    "SignatureAlgorithm PS256", "SignatureAlgorithm PS384", "SignatureAlgorithm PS512",
+    "SignatureAlgorithm ES256", "SignatureAlgorithm ES384", "SignatureAlgorithm ES512",
+    "SignatureAlgorithm ML_DSA_44", "SignatureAlgorithm ML_DSA_65", "SignatureAlgorithm ML_DSA_87", NULL,
+};
 static const char *const jws_header_members[] = {
-    "static JwsHeader.Builder with(MacAlgorithm)", "static JwsHeader.Builder from(JwsHeader)",
+    "static JwsHeader.Builder with(MacAlgorithm)", "static JwsHeader.Builder with(SignatureAlgorithm)",
+    "static JwsHeader.Builder from(JwsHeader)",
     "MacAlgorithm getAlgorithm()", "String getKeyId()", "String getType()", "String getContentType()",
     "Map<String, Object> getHeaders()", "Object getHeader(String)",
     "String toString()", "Int hashCode()", "Boolean equals(JwsHeader)", NULL,
 };
 static const char *const jws_header_builder_members[] = {
-    "JwsHeader.Builder algorithm(MacAlgorithm)", "JwsHeader.Builder keyId(String)", "JwsHeader.Builder type(String)",
+    "JwsHeader.Builder algorithm(MacAlgorithm)", "JwsHeader.Builder algorithm(SignatureAlgorithm)",
+    "JwsHeader.Builder keyId(String)", "JwsHeader.Builder type(String)",
     "JwsHeader.Builder contentType(String)", "JwsHeader.Builder header(String, Object)", "JwsHeader build()",
     "String toString()", "Int hashCode()", "Boolean equals(JwsHeader.Builder)", NULL,
 };
@@ -4319,15 +4439,26 @@ static const char *const jwt_members[] = {
 static const char *const jwt_encoder_members[] = {"abstract Jwt encode(JwtEncoderParameters)", NULL};
 static const char *const jwt_decoder_members[] = {"abstract Jwt decode(String)", NULL};
 static const char *const nimbus_encoder_members[] = {
-    "static NimbusJwtEncoder.SecretKeyJwtEncoderBuilder withSecretKey(String)", "Jwt encode(JwtEncoderParameters)",
+    "static NimbusJwtEncoder.SecretKeyJwtEncoderBuilder withSecretKey(String)",
+    "static NimbusJwtEncoder.KeyPairJwtEncoderBuilder withKeyPair(PublicKey, PrivateKey)",
+    "Jwt encode(JwtEncoderParameters)",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder)", NULL,
 };
 static const char *const secret_encoder_builder_members[] = {
     "NimbusJwtEncoder.SecretKeyJwtEncoderBuilder algorithm(MacAlgorithm)", "NimbusJwtEncoder build()",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder.SecretKeyJwtEncoderBuilder)", NULL,
 };
+static const char *const key_encoder_builder_members[] = {
+    "NimbusJwtEncoder.KeyPairJwtEncoderBuilder algorithm(SignatureAlgorithm)", "NimbusJwtEncoder build()",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder.KeyPairJwtEncoderBuilder)", NULL,
+};
+static const char *const key_decoder_builder_members[] = {
+    "NimbusJwtDecoder.PublicKeyJwtDecoderBuilder signatureAlgorithm(SignatureAlgorithm)", "NimbusJwtDecoder build()",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder.PublicKeyJwtDecoderBuilder)", NULL,
+};
 static const char *const nimbus_decoder_members[] = {
-    "static NimbusJwtDecoder.SecretKeyJwtDecoderBuilder withSecretKey(String)", "Jwt decode(String)",
+    "static NimbusJwtDecoder.SecretKeyJwtDecoderBuilder withSecretKey(String)",
+    "static NimbusJwtDecoder.PublicKeyJwtDecoderBuilder withPublicKey(PublicKey)", "Jwt decode(String)",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder)", NULL,
 };
 static const char *const secret_decoder_builder_members[] = {
@@ -4340,6 +4471,12 @@ static const char *const secret_decoder_builder_members[] = {
      false, fields, iface}
 static const LibDef jwt_defs[] = {
     JWT_CLASS("MacAlgorithm", "MacAlgorithm", "MacAlgorithm", NULL, mac_algorithm_members, mac_algorithm_fields, false),
+    JWT_CLASS("SignatureAlgorithm", "SignatureAlgorithm", "SignatureAlgorithm", NULL, signature_algorithm_members,
+              signature_algorithm_fields, false),
+    JWT_CLASS("NimbusJwtEncoder.KeyPairJwtEncoderBuilder", "KeyPairJwtEncoderBuilder", "KeyPairJwtEncoderBuilder", NULL,
+              key_encoder_builder_members, NULL, false),
+    JWT_CLASS("NimbusJwtDecoder.PublicKeyJwtDecoderBuilder", "PublicKeyJwtDecoderBuilder", "PublicKeyJwtDecoderBuilder",
+              NULL, key_decoder_builder_members, NULL, false),
     JWT_CLASS("JwsHeader", "JwsHeader", "JwsHeader", NULL, jws_header_members, NULL, false),
     JWT_CLASS("JwsHeader.Builder", "Builder", "JwsHeaderBuilder", NULL, jws_header_builder_members, NULL, false),
     JWT_CLASS("JwtClaimsSet", "JwtClaimsSet", "JwtClaimsSet", NULL, jwt_claims_members, NULL, false),
@@ -4657,6 +4794,30 @@ static const char *const session_policy_fields[] = {
 #define SEC_CLASS(display, name, cpp, super, iface, members, static_only, fields)                                 \
     {display, name, "coil.security." display, "::coil::security::" cpp, {0}, 0, super, iface, members, static_only, \
      fields, iface}
+/* coil.validation's results (runtime/include/coil/validation/validation.hpp). */
+static const char *const field_error_members[] = {
+    "String getObjectName()", "String getField()", "Object getRejectedValue()", "String getCode()",
+    "String getDefaultMessage()", LIB_OBJECT_MEMBERS("FieldError"), NULL,
+};
+static const char *const binding_result_members[] = {
+    "String getObjectName()", "Boolean hasErrors()", "Boolean hasFieldErrors()", "Boolean hasFieldErrors(String)",
+    "Int getErrorCount()", "Int getFieldErrorCount()", "List<FieldError> getAllErrors()",
+    "List<FieldError> getFieldErrors()", "List<FieldError> getFieldErrors(String)", "FieldError getFieldError()",
+    "FieldError getFieldError(String)", "static BindingResult pending()", LIB_OBJECT_MEMBERS("BindingResult"), NULL,
+};
+static const char *const violation_members[] = {
+    "String getPropertyPath()", "Object getInvalidValue()", "String getMessage()",
+    "static Set<ConstraintViolation> pending()", LIB_OBJECT_MEMBERS("ConstraintViolation"), NULL,
+};
+static const LibDef validation_defs[] = {
+    {"FieldError", "FieldError", "coil.validation.FieldError", "::coil::validation::FieldError", {0}, 0, NULL, false,
+     field_error_members, false, NULL, false},
+    {"BindingResult", "BindingResult", "coil.validation.BindingResult", "::coil::validation::BindingResult", {0}, 0,
+     NULL, false, binding_result_members, false, NULL, false},
+    {"ConstraintViolation", "ConstraintViolation", "coil.validation.ConstraintViolation",
+     "::coil::validation::ConstraintViolation", {0}, 0, NULL, false, violation_members, false, NULL, false},
+};
+
 static const LibDef security_auth_defs[] = {
     SEC_CLASS("Principal", "Principal", "Principal", NULL, true, principal_members, false, NULL),
     SEC_CLASS("GrantedAuthority", "GrantedAuthority", "GrantedAuthority", NULL, true, granted_authority_members, false,
@@ -4925,6 +5086,34 @@ static const struct {
     {"coil.security.Secured", LIB_METHOD_SECURITY},
     {"coil.security.RolesAllowed", LIB_METHOD_SECURITY},
     {"coil.security.AuthenticationPrincipal", LIB_AUTH_PRINCIPAL},
+    {"coil.web.RestControllerAdvice", LIB_ADVICE},
+    {"coil.web.ControllerAdvice", LIB_ADVICE},
+    {"coil.web.ExceptionHandler", LIB_EXCEPTION_HANDLER},
+    {"coil.web.ResponseStatus", LIB_RESPONSE_STATUS},
+    {"coil.validation.Valid", LIB_VALID},
+    {"coil.validation.Validated", LIB_VALID},
+    {"coil.validation.NotNull", LIB_CONSTRAINT},
+    {"coil.validation.Null", LIB_CONSTRAINT},
+    {"coil.validation.NotBlank", LIB_CONSTRAINT},
+    {"coil.validation.NotEmpty", LIB_CONSTRAINT},
+    {"coil.validation.Size", LIB_CONSTRAINT},
+    {"coil.validation.Min", LIB_CONSTRAINT},
+    {"coil.validation.Max", LIB_CONSTRAINT},
+    {"coil.validation.DecimalMin", LIB_CONSTRAINT},
+    {"coil.validation.DecimalMax", LIB_CONSTRAINT},
+    {"coil.validation.Positive", LIB_CONSTRAINT},
+    {"coil.validation.PositiveOrZero", LIB_CONSTRAINT},
+    {"coil.validation.Negative", LIB_CONSTRAINT},
+    {"coil.validation.NegativeOrZero", LIB_CONSTRAINT},
+    {"coil.validation.Digits", LIB_CONSTRAINT},
+    {"coil.validation.Email", LIB_CONSTRAINT},
+    {"coil.validation.Pattern", LIB_CONSTRAINT},
+    {"coil.validation.Past", LIB_CONSTRAINT},
+    {"coil.validation.PastOrPresent", LIB_CONSTRAINT},
+    {"coil.validation.Future", LIB_CONSTRAINT},
+    {"coil.validation.FutureOrPresent", LIB_CONSTRAINT},
+    {"coil.validation.AssertTrue", LIB_CONSTRAINT},
+    {"coil.validation.AssertFalse", LIB_CONSTRAINT},
 };
 
 /* Methods of the builtin types (java.lang's String, Long, Double, ...). The
@@ -6040,7 +6229,8 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
                                                 : sv_eq_cstr(arg->name, "joinColumns") ||
                                                       sv_eq_cstr(arg->name, "inverseJoinColumns");
-        if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN) &&
+        if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN ||
+             c->library == LIB_EXCEPTION_HANDLER) &&
             arg->is_list) {
             continue;
         }
@@ -6053,6 +6243,22 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
 
 /* The simple name of an annotation's class ("Get" for @coil.web.httpMethod.Get). */
 static StrView annotation_simple(const Annotation *a) { return a->name.parts[a->name.count - 1]; }
+
+/* Collects a constraint or @Valid. */
+static void add_check(Sema *S, Checks *ck, const Annotation *a, LibraryKind k) {
+    if (k == LIB_VALID) {
+        if (ck->valid_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+        if (a->arg_count) {
+            error(S, a->span, "@%s takes no arguments: validation groups are not supported", qualname_str(S, &a->name));
+        }
+        ck->valid_ann = a;
+        return;
+    }
+    const Annotation **n = arena_alloc(S->arena, (ck->ann_count + 1) * sizeof *n);
+    if (ck->ann_count) memcpy(n, ck->anns, ck->ann_count * sizeof *n);
+    n[ck->ann_count++] = a;
+    ck->anns = n;
+}
 
 /* What @Getter / @Setter asked for on a class or field. */
 typedef struct {
@@ -6196,6 +6402,13 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
                 } else {
                     ms->param_anns[k] = an;
                 }
+            } else if ((lk == LIB_CONSTRAINT || lk == LIB_VALID) && m->kind == MEMBER_METHOD &&
+                       !(m->modifiers & MOD_STATIC) && m->body) {
+                if (!ms->param_checks) ms->param_checks = zalloc(S, m->param_count * sizeof *ms->param_checks);
+                add_check(S, &ms->param_checks[k], an, lk);
+            } else if (lk == LIB_CONSTRAINT || lk == LIB_VALID) {
+                error(S, an->span, "@%s on a parameter is only checked for methods with a body that are not static",
+                      qualname_str(S, &an->name));
             } else if (lk == LIB_PARAM && m->kind == MEMBER_METHOD && c->is_interface) {
                 if (!ms->query_params) ms->query_params = zalloc(S, m->param_count * sizeof *ms->query_params);
                 if (ms->query_params[k]) error(S, an->span, "duplicate annotation '@%s'", qualname_str(S, &an->name));
@@ -6697,7 +6910,13 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         hp->name = arena_strndup(S->arena, p->name.ptr, p->name.len);
         hp->required = true;
         if (!pa) {
-            if (t.kind == TY_OBJECT && t.cls == S->request_cls) {
+            if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.validation.BindingResult")) {
+                hp->kind = HP_BINDING;
+                if (!k || m->hparams[k - 1].kind != HP_BODY || !m->param_checks || !m->param_checks[k - 1].valid_ann) {
+                    error(S, p->span, "a BindingResult parameter must come right after the @Valid @RequestBody whose "
+                          "errors it gets");
+                }
+            } else if (t.kind == TY_OBJECT && t.cls == S->request_cls) {
                 hp->kind = HP_REQUEST;
             } else if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.http.Response")) {
                 hp->kind = HP_RESPONSE;
@@ -6747,6 +6966,42 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
     }
 }
 
+/* An @ExceptionHandler method. Its exceptions are resolved later (fold_error_handlers). */
+static void declare_error_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation *a, unsigned *count) {
+    if (!c->is_controller && !c->is_advice) {
+        error(S, a->span, "@ExceptionHandler is only supported in a @RestController or @RestControllerAdvice class");
+        return;
+    }
+    if (m->modifiers & MOD_STATIC) {
+        error(S, m->decl->name_span, "@ExceptionHandler method '" SV_FMT "' must not be static", SV_ARG(m->name));
+        return;
+    }
+    m->handles_ann = a;
+    m->route_index = ++*count;
+    m->hparams = m->param_count ? zalloc(S, m->param_count * sizeof *m->hparams) : NULL;
+    for (size_t k = 0; k < m->param_count; k++) {
+        HandlerParam *hp = &m->hparams[k];
+        const Param *p = &m->decl->params[k];
+        Type t = m->params[k];
+        if (t.kind == TY_ERROR) continue;
+        if (m->param_anns && m->param_anns[k]) {
+            error(S, m->param_anns[k]->span, "@%s cannot be used in an @ExceptionHandler method; use a Request parameter",
+                  qualname_str(S, &m->param_anns[k]->name));
+        } else if (t.kind == TY_OBJECT && t.cls->is_throwable) {
+            hp->kind = HP_ERROR;
+        } else if (t.kind == TY_OBJECT && t.cls == S->request_cls) {
+            hp->kind = HP_REQUEST;
+        } else if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.http.Response")) {
+            hp->kind = HP_RESPONSE;
+        } else if (t.kind == TY_OBJECT && is_subtype(t, ty_cls(TY_OBJECT, find_class(S, "coil.security.Principal")))) {
+            hp->kind = HP_AUTHENTICATION;
+        } else {
+            error(S, p->span, "parameter '" SV_FMT "' of @ExceptionHandler method '" SV_FMT "' must be an exception, "
+                  "Request, Response or Principal", SV_ARG(p->name), SV_ARG(m->name));
+        }
+    }
+}
+
 /* Pass 3: annotations, fields, constructors and method signatures of one class. */
 static void declare_members(Sema *S, ClassSym *c) {
     S->file = c->file;
@@ -6772,7 +7027,22 @@ static void declare_members(Sema *S, ClassSym *c) {
             c->is_application = true;
             continue;
         }
-        if (k == LIB_COMPONENT || k == LIB_REST_CONTROLLER) {
+        if (k == LIB_VALID && sv_eq_cstr(annotation_simple(a), "Validated")) {
+            if (c->validated_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            if (a->arg_count) error(S, a->span, "@Validated takes no arguments: validation groups are not supported");
+            c->validated_ann = a;
+            continue;
+        }
+        if (k == LIB_RESPONSE_STATUS) {
+            if (c->status.ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            if (!c->is_throwable) error(S, a->span, "@ResponseStatus on a class needs an exception class");
+            else c->status.ann = a;
+            continue;
+        }
+        if (k == LIB_ADVICE && a->arg_count) {
+            error(S, a->span, "@%s takes no arguments: it applies to every controller", qualname_str(S, &a->name));
+        }
+        if (k == LIB_COMPONENT || k == LIB_REST_CONTROLLER || k == LIB_ADVICE) {
             if (c->component_ann) {
                 error(S, a->span, "a class takes only one of @Component, @Service, @Repository, @Configuration and "
                                   "@RestController");
@@ -6786,6 +7056,7 @@ static void declare_members(Sema *S, ClassSym *c) {
             }
             c->is_component = true;
             c->is_controller = k == LIB_REST_CONTROLLER;
+            c->is_advice = k == LIB_ADVICE;
             c->is_configuration = sv_eq_cstr(annotation_simple(a), "Configuration");
             continue;
         }
@@ -6845,7 +7116,8 @@ static void declare_members(Sema *S, ClassSym *c) {
             k == LIB_WEB_PARAM || k == LIB_ID || k == LIB_GENERATED || k == LIB_COLUMN || k == LIB_TRANSIENT ||
             k == LIB_QUERY || k == LIB_MODIFYING || k == LIB_PARAM || k == LIB_RELATION || k == LIB_JOIN_COLUMN ||
             k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
-            k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL) {
+            k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL || k == LIB_EXCEPTION_HANDLER ||
+            k == LIB_CONSTRAINT || k == LIB_VALID) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -6900,8 +7172,10 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
-                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *cross_origin = NULL;
+                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *cross_origin = NULL,
+                         *handles = NULL, *status = NULL;
         JsonInfo json = {0};
+        Checks checks = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
             const Annotation *a = &m->annotations[k];
             LibraryKind lk = resolve_annotation(S, a);
@@ -6985,6 +7259,12 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_METHOD_SECURITY && m->kind == MEMBER_METHOD) {
                 if (security) error(S, a->span, "a method takes only one of @PreAuthorize, @Secured and @RolesAllowed");
                 else security = a;
+            } else if ((lk == LIB_CONSTRAINT || lk == LIB_VALID) && m->kind != MEMBER_CONSTRUCTOR) {
+                add_check(S, &checks, a, lk);
+            } else if ((lk == LIB_EXCEPTION_HANDLER || lk == LIB_RESPONSE_STATUS) && m->kind == MEMBER_METHOD) {
+                const Annotation **slot = lk == LIB_EXCEPTION_HANDLER ? &handles : &status;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
             } else if (lk == LIB_CROSS_ORIGIN && m->kind == MEMBER_METHOD) {
                 if (cross_origin) error(S, a->span, "duplicate annotation '@%s'", an);
                 cross_origin = a;
@@ -7085,6 +7365,11 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->join_column_ann = join_column;
             f->join_table_ann = join_table;
             f->json = json;
+            f->checks = checks;
+            if ((checks.ann_count || checks.valid_ann) && (f->modifiers & MOD_STATIC)) {
+                error(S, (checks.ann_count ? checks.anns[0] : checks.valid_ann)->span,
+                      "constraints on a static field are never checked");
+            }
             if (value_ann) check_value_field(S, c, f, value_ann);
             if (autowired) check_autowired_field(S, c, f, autowired, value_ann != NULL);
             if (qualifier && !autowired) {
@@ -7100,6 +7385,20 @@ static void declare_members(Sema *S, ClassSym *c) {
             check_method_shape(S, c, ms, m);
             ms->override_ann = override_ann;
             ms->json = json;
+            if (checks.ann_count || checks.valid_ann) {
+                const Annotation *first = checks.ann_count ? checks.anns[0] : checks.valid_ann;
+                size_t prefix = m->name.len > 3 && strncmp(m->name.ptr, "get", 3) == 0  ? 3
+                                : m->name.len > 2 && strncmp(m->name.ptr, "is", 2) == 0 ? 2
+                                                                                        : 0;
+                if (!prefix || ms->param_count || is_static_method(ms) || ms->is_abstract || ms->ret.kind == TY_VOID) {
+                    error(S, first->span, "constraints on a method need a getter with a body, such as getName() or "
+                          "isValid(), whose property they check");
+                } else {
+                    StrView rest = {m->name.ptr + prefix, m->name.len - prefix};
+                    ms->checks = checks;
+                    ms->checks_name = decapitalize(S, rest);
+                }
+            }
             if (is_static_method(ms) && c->tparam_count && !ms->tparam_count) {
                 bool uses = type_mentions_class_param(ms->ret, c);
                 for (size_t k = 0; k < ms->param_count; k++) uses = uses || type_mentions_class_param(ms->params[k], c);
@@ -7147,7 +7446,17 @@ static void declare_members(Sema *S, ClassSym *c) {
                 error(S, cross_origin->span, "@CrossOrigin on a method needs @Get, @Post, @Put, @Delete, @Patch or "
                       "@RouteMapping");
             }
-            if (route) {
+            if (status && !route && !handles) {
+                error(S, status->span, "@ResponseStatus on a method needs @Get, @Post, @Put, @Delete, @Patch, "
+                      "@RouteMapping or @ExceptionHandler");
+            } else {
+                ms->status.ann = status;
+            }
+            if (route && handles) {
+                error(S, handles->span, "a method cannot be both a handler of requests and an @ExceptionHandler");
+            } else if (handles) {
+                declare_error_handler(S, c, ms, handles, &routes);
+            } else if (route) {
                 declare_handler(S, c, ms, route, &routes);
                 ms->cross_origin_ann = cross_origin;
             } else {
@@ -9122,6 +9431,328 @@ static void check_cross_origin(Sema *S, const ClassSym *c, const MethodSym *m) {
     }
 }
 
+/* @ResponseStatus(HttpStatus.NOT_FOUND), (404), (code = ..., reason = "..."). */
+static void fold_status(Sema *S, StatusSpec *st) {
+    const Annotation *a = st->ann;
+    ArgSpec spec[] = {{"value", "code", NULL}, {"reason", NULL, NULL}};
+    if (!a || !annotation_args(S, a, spec, 2)) return;
+    st->cpp = "::coil::Int(500)";
+    if (spec[1].value) st->reason = fold_string(S, a, spec[1].value);
+    Expr *e = spec[0].value;
+    if (!e) return;
+    Type t = check_value(S, e);
+    int64_t n;
+    if (t.kind == TY_ERROR) return;
+    StrBuf b = {0};
+    if (e->kind == EXPR_MEMBER && e->ref == REF_FIELD && e->sym.field->owner->library != LIB_NONE &&
+        strcmp(e->sym.field->owner->qualified, "coil.http.HttpStatus") == 0) {
+        sb_printf(&b, "::coil::http::HttpStatus::" SV_FMT ".unchecked()", SV_ARG(e->as.member.name));
+    } else if (t.kind == TY_INT && const_int(e, &n, 0) && n >= 100 && n <= 999) {
+        sb_printf(&b, "::coil::Int(%d)", (int)n);
+    } else {
+        error(S, e->span, "@ResponseStatus takes a constant status, such as HttpStatus.NOT_FOUND");
+    }
+    if (b.len) st->cpp = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+}
+
+/* The exceptions of a class's @ExceptionHandler methods, each before its
+ * superclasses, so that the first that fits is the closest. */
+static void fold_error_handlers(Sema *S, ClassSym *c) {
+    Vec(HandledError) all = {0};
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        const Annotation *a = m->handles_ann;
+        if (!a) continue;
+        size_t before = all.len;
+        const AnnotationArg *arg = a->arg_count ? &a->args[0] : NULL;
+        if (a->arg_count > 1 || (arg && arg->name.len && !sv_eq_cstr(arg->name, "value") &&
+                                 !sv_eq_cstr(arg->name, "exception"))) {
+            error(S, a->span, "@ExceptionHandler takes exception classes: @ExceptionHandler(NoSuchOrder.class)");
+            continue;
+        }
+        size_t n = !arg ? 0 : arg->is_list ? arg->list_count : 1;
+        bool bad = false;
+        for (size_t k = 0; k < n; k++) {
+            const AnnotationArg *one = arg->is_list ? &arg->list[k] : arg;
+            Type t = one->nested || one->is_list ? ty(TY_VOID) : check_value(S, one->value);
+            if (t.kind == TY_ERROR) {
+                bad = true;
+            } else if (t.kind != TY_OBJECT || t.cls != S->class_cls || one->value->kind != EXPR_CLASS_LIT ||
+                       t.args[0].kind != TY_OBJECT || !t.args[0].cls->is_throwable) {
+                error(S, one->span, "@ExceptionHandler takes exception classes, such as NoSuchOrder.class");
+                bad = true;
+            } else {
+                HandledError h = {t.args[0], m};
+                vec_push(&all, h);
+            }
+        }
+        /* Without classes: those of its parameters. */
+        for (size_t k = 0; !n && k < m->param_count; k++) {
+            if (m->hparams[k].kind != HP_ERROR) continue;
+            HandledError h = {m->params[k], m};
+            vec_push(&all, h);
+        }
+        if (all.len == before && !bad) {
+            error(S, a->span, "@ExceptionHandler method '" SV_FMT "' names no exception: give it an argument or a "
+                  "parameter with the exception's class", SV_ARG(m->name));
+        }
+        for (size_t k = 0; n && k < m->param_count; k++) {
+            if (m->hparams[k].kind != HP_ERROR || m->params[k].kind == TY_ERROR) continue;
+            for (size_t j = before; j < all.len; j++) {
+                if (is_subtype(all.items[j].type, m->params[k])) continue;
+                error(S, m->decl->params[k].span, "parameter '" SV_FMT "' cannot hold a '%s', which the method handles",
+                      SV_ARG(m->decl->params[k].name), type_name(all.items[j].type));
+                break;
+            }
+        }
+        for (size_t j = before; j < all.len; j++) {
+            for (size_t k = 0; k < j; k++) {
+                if (!type_eq(all.items[k].type, all.items[j].type)) continue;
+                error(S, a->span, "'%s' is already handled by @ExceptionHandler method '" SV_FMT "'",
+                      type_name(all.items[j].type), SV_ARG(all.items[k].method->name));
+            }
+        }
+    }
+    c->handled = zalloc(S, (all.len + 1) * sizeof *c->handled);
+    bool *done = zalloc(S, all.len + 1);
+    while (c->handled_count < all.len) {
+        for (size_t i = 0; i < all.len; i++) {
+            bool blocked = done[i];
+            for (size_t k = 0; k < all.len && !blocked; k++) {
+                blocked = !done[k] && k != i && below(all.items[k].type.cls, all.items[i].type.cls);
+            }
+            if (blocked) continue;
+            done[i] = true;
+            c->handled[c->handled_count++] = all.items[i];
+        }
+    }
+    vec_free(&all);
+}
+
+/* What a constraint can be on. */
+typedef enum { ON_ANY, ON_TEXT, ON_SIZED, ON_NUMBER, ON_TIME, ON_BOOL } ConstraintTarget;
+
+static bool constraint_fits(Sema *S, ConstraintTarget on, Type t) {
+    const char *q = t.kind == TY_OBJECT && t.cls->library != LIB_NONE ? t.cls->qualified : "";
+    switch (on) {
+    case ON_ANY: return true;
+    case ON_TEXT: return t.kind == TY_STRING;
+    case ON_SIZED:
+        return t.kind == TY_STRING || (t.kind == TY_OBJECT && (t.cls == S->list_cls || t.cls == S->set_cls ||
+                                                               t.cls == S->map_cls || t.cls == array_class));
+    case ON_NUMBER: return t.kind == TY_INT || t.kind == TY_DOUBLE || t.kind == TY_FLOAT;
+    case ON_TIME:
+        return !strcmp(q, "coil.util.Date") || !strcmp(q, "coil.util.DateTime") || !strcmp(q, "coil.util.Instant");
+    case ON_BOOL: return t.kind == TY_BOOL;
+    }
+    return false;
+}
+
+static bool constraint_int(Sema *S, const Annotation *a, const ArgSpec *arg, int64_t *out) {
+    if (!arg->value) return true;
+    Type t = check_value(S, arg->value);
+    if (t.kind == TY_ERROR) return false;
+    if (t.kind == TY_INT && const_int(arg->value, out, 0)) return true;
+    error(S, arg->value->span, "@%s argument '%s' must be a constant Int", qualname_str(S, &a->name), arg->name);
+    return false;
+}
+
+/* The message with {min} and the like replaced by the arguments' values. */
+static const char *constraint_message(Sema *S, const char *text, const char *const (*vars)[2], size_t n) {
+    StrBuf b = {0};
+    for (const char *p = text; *p;) {
+        size_t i = 0, len = 0;
+        for (; *p == '{' && i < n; i++) {
+            len = strlen(vars[i][0]);
+            if (strncmp(p + 1, vars[i][0], len) == 0 && p[1 + len] == '}') break;
+        }
+        if (*p == '{' && i < n) {
+            sb_append(&b, vars[i][1]);
+            p += len + 2;
+        } else {
+            sb_append_n(&b, p++, 1);
+        }
+    }
+    const char *s = arena_strdup(S->arena, b.data ? b.data : "");
+    sb_free(&b);
+    return s;
+}
+
+static void fold_checks(Sema *S, Checks *ck, Type t) {
+    static const struct {
+        const char *name;
+        ConstraintTarget on;
+        const char *cpp; /* for those without arguments */
+        const char *message;
+    } defs[] = {
+        {"NotNull", ON_ANY, "NotNull()", "must not be null"},
+        {"Null", ON_ANY, "Null()", "must be null"},
+        {"NotBlank", ON_TEXT, "NotBlank()", "must not be blank"},
+        {"NotEmpty", ON_SIZED, "NotEmpty()", "must not be empty"},
+        {"Size", ON_SIZED, NULL, "size must be between {min} and {max}"},
+        {"Min", ON_NUMBER, NULL, "must be greater than or equal to {value}"},
+        {"Max", ON_NUMBER, NULL, "must be less than or equal to {value}"},
+        {"DecimalMin", ON_NUMBER, NULL, NULL},
+        {"DecimalMax", ON_NUMBER, NULL, NULL},
+        {"Positive", ON_NUMBER, "DecimalMin(0, false)", "must be greater than 0"},
+        {"PositiveOrZero", ON_NUMBER, "DecimalMin(0, true)", "must be greater than or equal to 0"},
+        {"Negative", ON_NUMBER, "DecimalMax(0, false)", "must be less than 0"},
+        {"NegativeOrZero", ON_NUMBER, "DecimalMax(0, true)", "must be less than or equal to 0"},
+        {"Digits", ON_NUMBER, NULL, "numeric value out of bounds (<{integer} digits>.<{fraction} digits> expected)"},
+        {"Email", ON_TEXT, "Email()", "must be a well-formed email address"},
+        {"Pattern", ON_TEXT, NULL, "must match \"{regexp}\""},
+        {"Past", ON_TIME, "When(true, false)", "must be a past date"},
+        {"PastOrPresent", ON_TIME, "When(true, true)", "must be a date in the past or in the present"},
+        {"Future", ON_TIME, "When(false, false)", "must be a future date"},
+        {"FutureOrPresent", ON_TIME, "When(false, true)", "must be a date in the present or in the future"},
+        {"AssertTrue", ON_BOOL, "Asserts(true)", "must be true"},
+        {"AssertFalse", ON_BOOL, "Asserts(false)", "must be false"},
+    };
+    static const char *const targets[] = {
+        "", "a String", "a String, List, Set, Map or array", "an Int, Double or Float", "a Date, DateTime or Instant",
+        "a Boolean",
+    };
+    if (ck->ann_count || ck->valid_ann) S->uses_validation = true;
+    ck->items = zalloc(S, (ck->ann_count + 1) * sizeof *ck->items);
+    for (size_t i = 0; i < ck->ann_count; i++) {
+        const Annotation *a = ck->anns[i];
+        StrView simple = annotation_simple(a);
+        size_t d = 0;
+        while (!sv_eq_cstr(simple, defs[d].name)) d++;
+        const char *name = defs[d].name;
+        if (t.kind == TY_ERROR) continue;
+        if (!constraint_fits(S, defs[d].on, t)) {
+            error(S, a->span, "@%s cannot check '%s': it needs %s", name, type_name(t), targets[defs[d].on]);
+            continue;
+        }
+        ArgSpec spec[3] = {{"message", NULL, NULL}, {NULL, NULL, NULL}, {NULL, NULL, NULL}};
+        size_t n = 1, msg = 0;
+        bool size = !strcmp(name, "Size"), digits = !strcmp(name, "Digits"), pattern = !strcmp(name, "Pattern"),
+             limit = !strcmp(name, "Min") || !strcmp(name, "Max"),
+             decimal = !strcmp(name, "DecimalMin") || !strcmp(name, "DecimalMax");
+        if (limit || decimal) {
+            spec[0].name = "value";
+            spec[1].name = "message";
+            msg = 1;
+            n = 2;
+            if (decimal) spec[n++].name = "inclusive";
+        } else if (size || digits) {
+            spec[1].name = size ? "min" : "integer";
+            spec[2].name = size ? "max" : "fraction";
+            n = 3;
+        } else if (pattern) {
+            spec[1].name = "regexp";
+            n = 2;
+        }
+        if (!annotation_args(S, a, spec, n)) continue;
+        const char *text = defs[d].message, *regex = NULL, *cpp = defs[d].cpp;
+        char code[160], first[32] = "", second[32] = "";
+        const char *vars[3][2] = {{"", ""}, {"", ""}, {"", ""}};
+        size_t var_count = 0;
+        if (limit) {
+            int64_t v = 0;
+            if (!spec[0].value) {
+                error(S, a->span, "@%s needs a value: @%s(1)", name, name);
+                continue;
+            }
+            if (!constraint_int(S, a, &spec[0], &v)) continue;
+            snprintf(first, sizeof first, "%" PRId64, v);
+            if (v == INT64_MIN) snprintf(code, sizeof code, "%s(INT64_MIN)", name);
+            else snprintf(code, sizeof code, "%s(INT64_C(%s))", name, first);
+            cpp = code;
+            vars[0][0] = "value", vars[0][1] = first;
+            var_count = 1;
+        } else if (decimal) {
+            const char *v = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+            bool inclusive = true;
+            if (!spec[0].value) error(S, a->span, "@%s needs a value: @%s(\"0.5\")", name, name);
+            if (!v) continue;
+            fold_bool(S, a, &spec[2], &inclusive);
+            char *end;
+            double num = strtod(v, &end);
+            if (end == v || *end || strspn(v, "+-0123456789.eE") != strlen(v) || strlen(v) > 40 || num - num != 0) {
+                error(S, spec[0].value->span, "@%s needs a number, not \"%s\"", name, v);
+                continue;
+            }
+            snprintf(code, sizeof code, "%s(%.17g, %s)", name, num, inclusive ? "true" : "false");
+            cpp = code;
+            bool min = !strcmp(name, "DecimalMin");
+            text = min ? inclusive ? "must be greater than or equal to {value}" : "must be greater than {value}"
+                       : inclusive ? "must be less than or equal to {value}" : "must be less than {value}";
+            vars[0][0] = "value", vars[0][1] = v;
+            var_count = 1;
+        } else if (size || digits) {
+            int64_t lo = 0, hi = size ? INT32_MAX : 0;
+            if (digits && (!spec[1].value || !spec[2].value)) {
+                error(S, a->span, "@Digits needs 'integer' and 'fraction': @Digits(integer = 5, fraction = 2)");
+                continue;
+            }
+            if (!constraint_int(S, a, &spec[1], &lo) || !constraint_int(S, a, &spec[2], &hi)) continue;
+            if (lo < 0 || hi < 0 || (size && hi < lo)) {
+                error(S, a->span, size ? "@Size needs 0 <= min <= max" : "@Digits cannot have negative arguments");
+                continue;
+            }
+            snprintf(first, sizeof first, "%" PRId64, lo);
+            snprintf(second, sizeof second, "%" PRId64, hi);
+            snprintf(code, sizeof code, "%s(%s, %s)", name, first, second);
+            cpp = code;
+            vars[0][0] = spec[1].name, vars[0][1] = first;
+            vars[1][0] = spec[2].name, vars[1][1] = second;
+            var_count = 2;
+        } else if (pattern) {
+            if (!spec[1].value) {
+                error(S, a->span, "@Pattern needs 'regexp': @Pattern(regexp = \"[a-z]+\")");
+                continue;
+            }
+            regex = fold_string(S, a, spec[1].value);
+            if (!regex) continue;
+            coil_regex re;
+            char why[256];
+            if (!coil_regex_compile(regex, &re, why, sizeof why)) {
+                error(S, spec[1].value->span, "invalid regular expression: %s", why);
+                continue;
+            }
+            coil_regex_free(&re);
+            vars[0][0] = "regexp", vars[0][1] = regex;
+            var_count = 1;
+        }
+        if (spec[msg].value) text = fold_string(S, a, spec[msg].value);
+        if (!text) continue;
+        Constraint *out = &ck->items[ck->count++];
+        out->code = name;
+        out->regex = regex;
+        out->cpp = cpp ? arena_strdup(S->arena, cpp) : NULL;
+        out->message = constraint_message(S, text, (const char *const (*)[2])vars, var_count);
+    }
+}
+
+static void fold_validation(Sema *S, ClassSym *c) {
+    bool component = c->is_component || c->is_application;
+    if (c->validated_ann && !component) {
+        error(S, c->validated_ann->span, "@Validated on a class needs a component, whose methods it checks");
+    }
+    for (size_t i = 0; i < c->field_count; i++) fold_checks(S, &c->fields[i]->checks, c->fields[i]->type);
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        if (m->owner != c) continue;
+        fold_checks(S, &m->checks, m->ret);
+        if (!m->param_checks) continue;
+        const Annotation *first = NULL;
+        for (size_t k = 0; k < m->param_count; k++) {
+            Checks *ck = &m->param_checks[k];
+            fold_checks(S, ck, m->params[k]);
+            if (!first) first = ck->ann_count ? ck->anns[0] : ck->valid_ann;
+        }
+        if (m->route_ann || !first) continue; /* handlers check theirs before the call */
+        m->validated = c->validated_ann && component && (m->modifiers & MOD_PUBLIC);
+        if (!m->validated) {
+            warning_in(S, S->file, first->span, "@%s is not checked: it needs a public method of a component with "
+                       "@Validated on its class", qualname_str(S, &first->name));
+        }
+    }
+}
+
 /* @PreAuthorize("expression"), @Secured({"ROLE_A", ...}), @RolesAllowed({"A", ...}). */
 static void fold_method_security(Sema *S, MethodSym *m) {
     const Annotation *a = m->security_ann;
@@ -9195,7 +9826,10 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     for (size_t i = 0; i < c->field_count; i++) fold_json_info(S, &c->fields[i]->json, NULL);
     for (size_t i = 0; i < c->method_count; i++) fold_json_info(S, &c->methods[i]->json, c->methods[i]);
     if (is_bean_class(c)) c->bean_name = decapitalize(S, c->name);
-    if (c->component_ann) {
+    fold_status(S, &c->status);
+    fold_error_handlers(S, c);
+    fold_validation(S, c);
+    if (c->component_ann && !c->is_advice) {
         ArgSpec spec[] = {{"value", NULL, NULL}};
         if (annotation_args(S, c->component_ann, spec, 1) && spec[0].value) {
             const char *name = fold_string(S, c->component_ann, spec[0].value);
@@ -9216,6 +9850,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
         if (c->methods[i]->route_ann) fold_handler(S, c, c->methods[i]);
         if (c->methods[i]->cross_origin_ann) c->methods[i]->cors = fold_cross_origin(S, c->methods[i]->cross_origin_ann);
         if (c->methods[i]->route_path && (c->cors || c->methods[i]->cors)) check_cross_origin(S, c, c->methods[i]);
+        fold_status(S, &c->methods[i]->status);
         fold_query(S, c, c->methods[i]);
         fold_scheduled(S, c->methods[i]);
         if (c->methods[i]->owner == c) fold_method_security(S, c->methods[i]);
@@ -9906,8 +10541,10 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     }
     make_lib_classes(&S, boot_defs, sizeof boot_defs / sizeof boot_defs[0], LIB_UTIL);
     make_lib_classes(&S, web_defs, sizeof web_defs / sizeof web_defs[0], LIB_UTIL);
+    make_lib_classes(&S, validation_defs, sizeof validation_defs / sizeof validation_defs[0], LIB_UTIL);
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_defs, sizeof security_defs / sizeof security_defs[0], LIB_UTIL);
+    make_lib_classes(&S, key_defs, sizeof key_defs / sizeof key_defs[0], LIB_UTIL);
     make_lib_classes(&S, jwt_defs, sizeof jwt_defs / sizeof jwt_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_auth_defs, sizeof security_auth_defs / sizeof security_auth_defs[0], LIB_UTIL);
     make_lib_classes(&S, jwt_auth_defs, sizeof jwt_auth_defs / sizeof jwt_auth_defs[0], LIB_UTIL);
@@ -10058,8 +10695,9 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     out->entry_ctor = S.entry ? find_no_arg_ctor(S.entry) : NULL;
     for (size_t i = 0; i < S.classes.len; i++) {
         out->uses_boot = out->uses_boot || S.classes.items[i]->is_application;
-        out->uses_web = out->uses_web || S.classes.items[i]->is_controller;
+        out->uses_web = out->uses_web || S.classes.items[i]->is_controller || S.classes.items[i]->is_advice;
     }
+    out->uses_validation = S.uses_validation;
     vec_free(&def_order);
     out->static_fields = arena_memdup(arena, statics.items, statics.len * sizeof *statics.items);
     out->static_field_count = statics.len;

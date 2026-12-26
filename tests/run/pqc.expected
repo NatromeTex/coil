@@ -1,0 +1,50 @@
+ INFO q.Main : -- signatures
+ INFO q.Main : ML-DSA-44 ML-DSA ML-DSA-44: 3228 characters, true false false
+ INFO q.Main : same keys: true true
+ INFO q.Main : ML-DSA-65 ML-DSA ML-DSA-65: 4412 characters, true false false
+ INFO q.Main : same keys: true true
+ INFO q.Main : ML-DSA-87 ML-DSA ML-DSA-87: 6172 characters, true false false
+ INFO q.Main : same keys: true true
+ INFO q.Main : ML-DSA ML-DSA ML-DSA-65: 4412 characters, true false false
+ INFO q.Main : same keys: true true
+ INFO q.Main : KeyPair[ML-DSA-44 public key, ML-DSA-44 private key] X.509 PKCS#8
+ INFO q.Main : -- encapsulation
+ INFO q.Main : ML-KEM-512 ML-KEM-512: 1024 characters, true secret key
+ INFO q.Main : hello
+ INFO q.Main : ML-KEM-768 ML-KEM-768: 1452 characters, true secret key
+ INFO q.Main : hello
+ INFO q.Main : ML-KEM-1024 ML-KEM-1024: 2092 characters, true secret key
+ INFO q.Main : hello
+ INFO q.Main : ML-KEM ML-KEM-768: 1452 characters, true secret key
+ INFO q.Main : hello
+ INFO q.Main : -- OpenSSL
+ INFO q.Main : its signature: true
+ INFO q.Main : its key: true
+ INFO q.Main : its secret: true true true
+ INFO q.Main : its KEM key: true
+ INFO q.Main : -- tokens
+ INFO q.Main : ann {alg=ML-DSA-65} {sub=ann, scope=orders}
+ INFO q.Main : {alg=ML-DSA-65, kid=k1}
+ INFO q.Main : another key: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Invalid signature
+ INFO q.Main : HMAC with the public key: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO q.Main : HS256 header: JwtEncodingException: An error occurred while attempting to encode the Jwt: Failed to select a JWK signing key
+ INFO q.Main : not a pair: IllegalArgumentException: The public key and the private key are not a pair
+ INFO q.Main : wrong algorithm: IllegalArgumentException: A key for ML-DSA-65 cannot be used with ML-DSA-44
+ INFO q.Main : KEM key: IllegalArgumentException: ML-KEM-768 keys cannot sign
+ INFO q.Main : -- errors
+ INFO q.Main : generator: NoSuchAlgorithmException: DSA KeyPairGenerator not available
+ INFO q.Main : signature: NoSuchAlgorithmException: ML-KEM Signature not available
+ INFO q.Main : kem: NoSuchAlgorithmException: ML-DSA KEM not available
+ INFO q.Main : parameters: InvalidAlgorithmParameterException: ML-KEM-512 is not a parameter set of ML-DSA
+ INFO q.Main : not initialized: SignatureException: object not initialized for signing
+ INFO q.Main : KEM key signs: InvalidKeyException: ML-KEM-512 key cannot be used with ML-DSA
+ INFO q.Main : other set: InvalidKeyException: ML-DSA-44 key cannot be used with ML-DSA-65
+ INFO q.Main : null key: InvalidKeyException: Key must not be null
+ INFO q.Main : short: DecapsulateException: Invalid key encapsulation message
+ INFO q.Main : not Base64: IllegalArgumentException: The key is not valid Base64
+ INFO q.Main : not DER: InvalidKeySpecException: Unable to decode the public key: unexpected DER tag
+ INFO q.Main : public as private: InvalidKeySpecException: Unable to decode the private key: unexpected DER tag
+ INFO q.Main : other family: InvalidKeySpecException: Expected a key for ML-DSA, not ML-KEM-512
+ INFO q.Main : caught DSA KeyFactory not available
+--- stderr
+--- exit 0

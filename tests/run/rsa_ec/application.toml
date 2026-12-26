@@ -1,0 +1,5 @@
+name = "rsa_ec"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

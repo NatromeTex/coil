@@ -1,5 +1,6 @@
 // coil.security.jwt: Spring Security's JwtEncoder and JwtDecoder for JWTs
-// signed with HMAC (HS256, HS384, HS512) and a secret. Included by
+// signed with HMAC (HS256, HS384, HS512) and a secret, or with RSA, ECDSA or
+// ML-DSA and a key pair. Included by
 // <coil/runtime.hpp> after the web layer, whose JSON it uses.
 //
 // Claims and headers are kept as a Map<String, Object> in the order they were
@@ -7,6 +8,7 @@
 #pragma once
 
 #include <coil/runtime.hpp>
+#include <coil/security/keys.hpp>
 #include <coil/security/security.hpp>
 #include <coil/web/web.hpp>
 
@@ -124,6 +126,71 @@ inline Nullable<MacAlgorithm> MacAlgorithm::HS256{MacAlgorithm("HS256")};
 inline Nullable<MacAlgorithm> MacAlgorithm::HS384{MacAlgorithm("HS384")};
 inline Nullable<MacAlgorithm> MacAlgorithm::HS512{MacAlgorithm("HS512")};
 
+namespace detail {
+struct JwsScheme {
+    const char *name;
+    security::detail::Scheme scheme;
+    int curve; // ECDSA: the only curve for it
+};
+using security::detail::Form;
+using security::detail::KeyKind;
+inline constexpr JwsScheme jws_schemes[] = {
+    {"RS256", {KeyKind::Rsa, 256, Form::Pkcs1}, 0}, {"RS384", {KeyKind::Rsa, 384, Form::Pkcs1}, 0},
+    {"RS512", {KeyKind::Rsa, 512, Form::Pkcs1}, 0}, {"PS256", {KeyKind::Rsa, 256, Form::Pss}, 0},
+    {"PS384", {KeyKind::Rsa, 384, Form::Pss}, 0},   {"PS512", {KeyKind::Rsa, 512, Form::Pss}, 0},
+    {"ES256", {KeyKind::Ec, 256, Form::Fixed}, 256}, {"ES384", {KeyKind::Ec, 384, Form::Fixed}, 384},
+    {"ES512", {KeyKind::Ec, 512, Form::Fixed}, 521}, {"ML-DSA-44", {KeyKind::MlDsa, 0, Form::Fixed}, 44},
+    {"ML-DSA-65", {KeyKind::MlDsa, 0, Form::Fixed}, 65}, {"ML-DSA-87", {KeyKind::MlDsa, 0, Form::Fixed}, 87},
+};
+inline bool fits(const JwsScheme &s, const security::detail::KeyAlgorithm &key) {
+    return s.scheme.kind == key.kind && s.curve == key.set;
+}
+} // namespace detail
+
+// Algorithms with a key pair, by their names in JOSE.
+class SignatureAlgorithm : public Object {
+public:
+    static constexpr bool coil_handle = true; // copies are the same constant
+    static constexpr const char *coil_qualified = "coil.security.jwt.SignatureAlgorithm";
+    static Nullable<SignatureAlgorithm> RS256, RS384, RS512, PS256, PS384, PS512, ES256, ES384, ES512, ML_DSA_44,
+        ML_DSA_65, ML_DSA_87;
+
+    SignatureAlgorithm() = default;
+    explicit SignatureAlgorithm(const detail::JwsScheme &s) : s_(&s) {}
+
+    static Nullable<SignatureAlgorithm> from(const Nullable<String> &name) {
+        for (const detail::JwsScheme &s : detail::jws_schemes) {
+            if (!name.is_null() && name.unchecked() == s.name) return SignatureAlgorithm(s);
+        }
+        return null;
+    }
+    Nullable<String> getName() { return String(s_->name); }
+
+    const char *name() const { return s_->name; }
+    const detail::JwsScheme &scheme() const { return *s_; }
+    String coil_str() const { return s_->name; }
+    bool coil_eq(const SignatureAlgorithm &o) const { return s_ == o.s_; }
+    Int coil_hash() const { return rt::jhash(String(s_->name)); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<SignatureAlgorithm> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    const detail::JwsScheme *s_ = &detail::jws_schemes[0];
+};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::RS256{SignatureAlgorithm(detail::jws_schemes[0])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::RS384{SignatureAlgorithm(detail::jws_schemes[1])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::RS512{SignatureAlgorithm(detail::jws_schemes[2])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::PS256{SignatureAlgorithm(detail::jws_schemes[3])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::PS384{SignatureAlgorithm(detail::jws_schemes[4])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::PS512{SignatureAlgorithm(detail::jws_schemes[5])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ES256{SignatureAlgorithm(detail::jws_schemes[6])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ES384{SignatureAlgorithm(detail::jws_schemes[7])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ES512{SignatureAlgorithm(detail::jws_schemes[8])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ML_DSA_44{SignatureAlgorithm(detail::jws_schemes[9])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ML_DSA_65{SignatureAlgorithm(detail::jws_schemes[10])};
+inline Nullable<SignatureAlgorithm> SignatureAlgorithm::ML_DSA_87{SignatureAlgorithm(detail::jws_schemes[11])};
+
 // ---- Headers --------------------------------------------------------------------
 
 class JwsHeaderBuilder;
@@ -135,6 +202,7 @@ public:
     explicit JwsHeader(Claims h) : headers_(std::move(h)) {}
 
     static Nullable<JwsHeaderBuilder> with(const Nullable<MacAlgorithm> &algorithm);
+    static Nullable<JwsHeaderBuilder> with(const Nullable<SignatureAlgorithm> &algorithm);
     static Nullable<JwsHeaderBuilder> from(const Nullable<JwsHeader> &headers);
 
     Nullable<MacAlgorithm> getAlgorithm() const {
@@ -169,6 +237,9 @@ public:
     Nullable<JwsHeaderBuilder> algorithm(const Nullable<MacAlgorithm> &a) {
         return put("alg", String(rt::need(a, "jwsAlgorithm cannot be null").name()));
     }
+    Nullable<JwsHeaderBuilder> algorithm(const Nullable<SignatureAlgorithm> &a) {
+        return put("alg", String(rt::need(a, "jwsAlgorithm cannot be null").name()));
+    }
     Nullable<JwsHeaderBuilder> keyId(const Nullable<String> &v) { return put("kid", v); }
     Nullable<JwsHeaderBuilder> type(const Nullable<String> &v) { return put("typ", v); }
     Nullable<JwsHeaderBuilder> contentType(const Nullable<String> &v) { return put("cty", v); }
@@ -197,6 +268,9 @@ private:
 };
 
 inline Nullable<JwsHeaderBuilder> JwsHeader::with(const Nullable<MacAlgorithm> &algorithm) {
+    return JwsHeaderBuilder().algorithm(algorithm);
+}
+inline Nullable<JwsHeaderBuilder> JwsHeader::with(const Nullable<SignatureAlgorithm> &algorithm) {
     return JwsHeaderBuilder().algorithm(algorithm);
 }
 inline Nullable<JwsHeaderBuilder> JwsHeader::from(const Nullable<JwsHeader> &h) {
@@ -520,18 +594,35 @@ inline void check_key(const String &secret, const MacAlgorithm &alg, Panic (*fai
     }
 }
 
+// The algorithm to use with a key: `alg`, or RS256 for RSA. Other keys have
+// just one.
+inline SignatureAlgorithm algorithm_for(const security::detail::KeyAlgorithm &key, const Nullable<SignatureAlgorithm> &alg) {
+    if (key.kind == KeyKind::MlKem) throw invalid(String(key.name) + " keys cannot sign");
+    if (!alg.is_null()) {
+        if (fits(alg.unchecked().scheme(), key)) return alg.unchecked();
+        throw invalid(String("A key for ") + key.name + " cannot be used with " + alg.unchecked().name());
+    }
+    const JwsScheme *found = jws_schemes;
+    while (!fits(*found, key)) ++found;
+    return SignatureAlgorithm(*found);
+}
+
 } // namespace detail
 
 class SecretKeyJwtEncoderBuilder;
+class KeyPairJwtEncoderBuilder;
 
-// Signs tokens with HMAC and a secret, its UTF-8 octets.
+// Signs tokens with HMAC and a secret, its UTF-8 octets, or with a private key.
 class NimbusJwtEncoder : public security::detail::LibObject<JwtEncoder, NimbusJwtEncoder> {
 public:
     static constexpr const char *coil_name = "coil.security.jwt.NimbusJwtEncoder";
     NimbusJwtEncoder() = default;
     NimbusJwtEncoder(String secret, MacAlgorithm alg) : secret_(std::move(secret)), alg_(alg) {}
 
+    NimbusJwtEncoder(PrivateKey key, SignatureAlgorithm alg) : key_(std::move(key)), key_alg_(alg) {}
+
     static Nullable<SecretKeyJwtEncoderBuilder> withSecretKey(const Nullable<String> &secret);
+    static Nullable<KeyPairJwtEncoderBuilder> withKeyPair(const Nullable<PublicKey> &pub, const Nullable<PrivateKey> &priv);
 
     // With no header in the parameters, the header has only the algorithm.
     Nullable<Jwt> encode(Nullable<JwtEncoderParameters> parameters) override {
@@ -540,21 +631,37 @@ public:
         if (!p.getJwsHeader().is_null()) headers = p.getJwsHeader().unchecked().headers();
         if (!detail::find(headers, "alg")) {
             Claims h;
-            h.put(String("alg"), Nullable<Any>(Any(String(alg_.name()))));
+            h.put(String("alg"), Nullable<Any>(Any(algorithm())));
             for (const auto &e : headers.coil_entries()) h.put(e.coil_key(), e.coil_value());
             headers = std::move(h);
         }
         Nullable<String> name = detail::as_string(headers, "alg");
         Nullable<MacAlgorithm> alg = MacAlgorithm::from(name.unchecked());
-        if (alg.is_null()) throw detail::encoding("Unsupported JWS algorithm " + name.unchecked());
-        detail::check_key(secret_, alg.unchecked(), detail::encoding);
+        if (!key_.is_null()) {
+            if (name.unchecked() != algorithm()) throw detail::encoding("Failed to select a JWK signing key");
+        } else {
+            if (alg.is_null()) throw detail::encoding("Unsupported JWS algorithm " + name.unchecked());
+            detail::check_key(secret_, alg.unchecked(), detail::encoding);
+        }
         Claims claims = p.getClaims().unchecked().claims();
         String input = crypto::base64url(detail::json(headers)) + "." + crypto::base64url(detail::json(claims));
-        String token = input + "." + crypto::base64url(alg.unchecked().sign(secret_, input));
-        return Jwt(token, headers, claims);
+        crypto::Bytes signature = key_.is_null() ? alg.unchecked().sign(secret_, input)
+                                                 : signed_with_key(input);
+        return Jwt(input + "." + crypto::base64url(signature), headers, claims);
     }
 
 private:
+    String algorithm() const { return key_.is_null() ? alg_.name() : key_alg_.name(); }
+    crypto::Bytes signed_with_key(const String &input) const {
+        try {
+            return security::detail::sign(key_.unchecked().data(), key_alg_.scheme().scheme, input);
+        } catch (const std::runtime_error &e) {
+            throw detail::encoding(e.what());
+        }
+    }
+
+    Nullable<PrivateKey> key_;
+    SignatureAlgorithm key_alg_;
     String secret_;
     MacAlgorithm alg_;
 };
@@ -590,7 +697,45 @@ inline Nullable<SecretKeyJwtEncoderBuilder> NimbusJwtEncoder::withSecretKey(cons
     return SecretKeyJwtEncoderBuilder(rt::need(secret, "secretKey cannot be null"));
 }
 
+// The two keys must be a pair.
+class KeyPairJwtEncoderBuilder : public Object {
+public:
+    static constexpr const char *coil_qualified = "coil.security.jwt.NimbusJwtEncoder.KeyPairJwtEncoderBuilder";
+    KeyPairJwtEncoderBuilder() = default;
+    KeyPairJwtEncoderBuilder(PublicKey pub, PrivateKey priv) : pub_(std::move(pub)), priv_(std::move(priv)) {}
+
+    Nullable<KeyPairJwtEncoderBuilder> algorithm(const Nullable<SignatureAlgorithm> &a) {
+        alg_ = rt::need(a, "signatureAlgorithm cannot be null");
+        return *this;
+    }
+    Nullable<NimbusJwtEncoder> build() {
+        SignatureAlgorithm alg = detail::algorithm_for(*priv_.data().algorithm, alg_);
+        if (!security::detail::matches(pub_.data(), priv_.data())) {
+            throw detail::invalid("The public key and the private key are not a pair");
+        }
+        return NimbusJwtEncoder(priv_, alg);
+    }
+
+    String coil_str() const { return "KeyPairJwtEncoderBuilder"; }
+    bool coil_eq(const KeyPairJwtEncoderBuilder &o) const { return identity() == o.identity(); }
+    Int coil_hash() const { return static_cast<Int>(identity()); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<KeyPairJwtEncoderBuilder> &o) { return rt::same(*this, o); }
+
+private:
+    PublicKey pub_;
+    PrivateKey priv_;
+    Nullable<SignatureAlgorithm> alg_;
+};
+
+inline Nullable<KeyPairJwtEncoderBuilder> NimbusJwtEncoder::withKeyPair(const Nullable<PublicKey> &pub,
+                                                                       const Nullable<PrivateKey> &priv) {
+    return KeyPairJwtEncoderBuilder(rt::need(pub, "publicKey cannot be null"), rt::need(priv, "privateKey cannot be null"));
+}
+
 class SecretKeyJwtDecoderBuilder;
+class PublicKeyJwtDecoderBuilder;
 
 // Checks the signature, then exp and nbf with 60 seconds of clock skew, as
 // Spring's default validator does.
@@ -600,7 +745,10 @@ public:
     NimbusJwtDecoder() = default;
     NimbusJwtDecoder(String secret, MacAlgorithm alg) : secret_(std::move(secret)), alg_(alg) {}
 
+    NimbusJwtDecoder(PublicKey key, SignatureAlgorithm alg) : key_(std::move(key)), key_alg_(alg) {}
+
     static Nullable<SecretKeyJwtDecoderBuilder> withSecretKey(const Nullable<String> &secret);
+    static Nullable<PublicKeyJwtDecoderBuilder> withPublicKey(const Nullable<PublicKey> &key);
 
     Nullable<Jwt> decode(Nullable<String> token) override {
         const String &t = rt::need(token, "token cannot be null");
@@ -611,12 +759,12 @@ public:
         Nullable<String> name = detail::as_string(headers, "alg");
         if (name.is_null()) throw detail::bad("Invalid JWS header: Missing \"alg\" in header JSON object");
         if (name.unchecked() == "none") throw detail::bad("Unsupported algorithm of none");
-        if (name.unchecked() != alg_.name()) {
+        // The token doesn't choose: only the decoder's algorithm will do.
+        if (name.unchecked() != (key_.is_null() ? alg_.name() : key_alg_.name())) {
             throw detail::bad("Signed JWT rejected: Another algorithm expected, or no matching key(s) found");
         }
         crypto::Bytes signature;
-        if (!detail::unbase64url(t.substr(b + 1), signature) ||
-            !security::detail::same_text(alg_.sign(secret_, t.substr(0, b)), signature)) {
+        if (!detail::unbase64url(t.substr(b + 1), signature) || !signed_by_key(t.substr(0, b), signature)) {
             throw detail::bad("Signed JWT rejected: Invalid signature");
         }
         Claims claims = detail::convert(detail::parse_object(t.substr(a + 1, b - a - 1), "Payload"));
@@ -626,6 +774,12 @@ public:
     }
 
 private:
+    bool signed_by_key(const String &input, const crypto::Bytes &signature) const {
+        if (!key_.is_null()) {
+            return security::detail::verify(key_.unchecked().data(), key_alg_.scheme().scheme, input, signature);
+        }
+        return security::detail::same_text(alg_.sign(secret_, input), signature);
+    }
     static void validate(const Jwt &jwt) {
         Int now = util::Instant::now().unchecked().secs(), skew = 60;
         Nullable<util::Instant> exp = jwt.getExpiresAt(), nbf = jwt.getNotBefore();
@@ -639,6 +793,8 @@ private:
         }
     }
 
+    Nullable<PublicKey> key_;
+    SignatureAlgorithm key_alg_;
     String secret_;
     MacAlgorithm alg_;
 };
@@ -672,6 +828,36 @@ private:
 
 inline Nullable<SecretKeyJwtDecoderBuilder> NimbusJwtDecoder::withSecretKey(const Nullable<String> &secret) {
     return SecretKeyJwtDecoderBuilder(rt::need(secret, "secretKey cannot be null"));
+}
+
+class PublicKeyJwtDecoderBuilder : public Object {
+public:
+    static constexpr const char *coil_qualified = "coil.security.jwt.NimbusJwtDecoder.PublicKeyJwtDecoderBuilder";
+    PublicKeyJwtDecoderBuilder() = default;
+    explicit PublicKeyJwtDecoderBuilder(PublicKey key) : key_(std::move(key)) {}
+
+    Nullable<PublicKeyJwtDecoderBuilder> signatureAlgorithm(const Nullable<SignatureAlgorithm> &a) {
+        alg_ = rt::need(a, "signatureAlgorithm cannot be null");
+        return *this;
+    }
+    Nullable<NimbusJwtDecoder> build() {
+        return NimbusJwtDecoder(key_, detail::algorithm_for(*key_.data().algorithm, alg_));
+    }
+
+    String coil_str() const { return "PublicKeyJwtDecoderBuilder"; }
+    bool coil_eq(const PublicKeyJwtDecoderBuilder &o) const { return identity() == o.identity(); }
+    Int coil_hash() const { return static_cast<Int>(identity()); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<PublicKeyJwtDecoderBuilder> &o) { return rt::same(*this, o); }
+
+private:
+    PublicKey key_;
+    Nullable<SignatureAlgorithm> alg_;
+};
+
+inline Nullable<PublicKeyJwtDecoderBuilder> NimbusJwtDecoder::withPublicKey(const Nullable<PublicKey> &key) {
+    return PublicKeyJwtDecoderBuilder(rt::need(key, "key cannot be null"));
 }
 
 } // namespace jwt

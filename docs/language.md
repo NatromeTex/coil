@@ -748,18 +748,25 @@ Throwable
     ├── IOException
     │   └── FileNotFoundException
     ├── ClassNotFoundException, InterruptedException, SQLException, TimeoutException
+    ├── MethodArgumentNotValidException
+    ├── ServletException
+    │   └── MissingServletRequestParameterException, MissingRequestHeaderException,
+    │       HttpRequestMethodNotSupportedException, NoHandlerFoundException
     └── RuntimeException
         ├── ArithmeticException, ClassCastException, ConcurrentModificationException,
         │   IllegalStateException, NoSuchElementException, NullPointerException,
         │   UnsupportedOperationException
         ├── IllegalArgumentException
-        │   ├── NumberFormatException
+        │   ├── NumberFormatException, MethodArgumentTypeMismatchException, InvalidParameterException
         │   └── IllegalFormatException and its subclasses
         ├── IndexOutOfBoundsException
         │   └── StringIndexOutOfBoundsException
         ├── DateTimeException
         │   └── DateTimeParseException, UnsupportedTemporalTypeException
         ├── BeansException and its subclasses
+        ├── GeneralSecurityException
+        │   └── DecapsulateException, InvalidAlgorithmParameterException, InvalidKeyException,
+        │       InvalidKeySpecException, NoSuchAlgorithmException, SignatureException
         ├── JwtException
         │   ├── JwtEncodingException
         │   └── BadJwtException
@@ -779,11 +786,17 @@ Throwable
         │   ├── AuthorizationDeniedException
         │   └── CsrfException
         │       └── InvalidCsrfTokenException, MissingCsrfTokenException
+        ├── ValidationException
+        │   └── ConstraintViolationException
+        ├── HttpMessageNotReadableException, HandlerMethodValidationException,
+        │   ResponseStatusException
         └── WebServerException
             └── PortInUseException
 ```
 
-Each has the constructors `()`, `(message)`, `(message, cause)` and `(cause)`. As in Java, a
+Most have the constructors `()`, `(message)`, `(message, cause)` and `(cause)`. The validation
+exceptions have only `(message)`, and `ResponseStatusException` has `(status)`, `(status, reason)`
+and `(status, reason, cause)`. As in Java, a
 subclass doesn't inherit them.
 
 | Method of `Throwable` | |

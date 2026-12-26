@@ -77,6 +77,19 @@ Thrown thrown(const X &x, const char *what) {
 }
 
 // The exception being handled, as a Coil value. Created inside catch (...).
+// Lends an error's details() to the constructor of its exception object.
+inline const void *&pending_details() {
+    thread_local const void *p = nullptr;
+    return p;
+}
+struct details_scope {
+    const void *before = pending_details();
+    explicit details_scope(const void *p) { pending_details() = p; }
+    ~details_scope() { pending_details() = before; }
+    details_scope(const details_scope &) = delete;
+    details_scope &operator=(const details_scope &) = delete;
+};
+
 class Caught {
 public:
     Caught() {
@@ -88,6 +101,8 @@ public:
             make("OutOfMemoryError", null);
         } catch (const std::exception &e) {
             // "Type: message", or only "Type"
+            const auto *panic = dynamic_cast<const Panic *>(&e);
+            details_scope scope(panic ? panic->details() : nullptr);
             String text = e.what();
             std::size_t colon = text.find(": ");
             String name = text.substr(0, colon);
@@ -96,6 +111,14 @@ public:
         } catch (...) {
             make("InternalError", String("unknown C++ exception"));
         }
+    }
+
+    explicit Caught(std::shared_ptr<const Any> value) : value_(std::move(value)) {}
+
+    // An exception object, or null for a builtin value.
+    Poly *object() const {
+        ObjView v = value_->view();
+        return const_cast<Poly *>(v.ops->poly(v.p));
     }
 
     template <class T>

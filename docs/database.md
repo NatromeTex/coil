@@ -260,6 +260,8 @@ ann = customers.save(ann); // and the order, as orders has cascade = CascadeType
 - Changes to a collection with `mappedBy` are stored only by `cascade` and `orphanRemoval`. For a
   `@ManyToMany`, change and save the side without `mappedBy`.
 - It all happens in one transaction.
+- [Constraints](web.md#validation) on the entity, such as `@NotBlank`, are checked first. An invalid
+  one isn't stored: `save` throws a `ConstraintViolationException`. They don't change the table.
 
 ### Entities that can't contain each other
 

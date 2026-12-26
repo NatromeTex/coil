@@ -1,0 +1,235 @@
+
+   ______      _ __
+  / ____/___  (_) /
+ / /   / __ \/ / /
+/ /___/ /_/ / / /
+\____/\____/_/_/
+ :: Coil ::                (v0.1.0)
+
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MissingServletRequestParameterException: Required request parameter 'by' for method parameter type Int is not present]
+ERROR coil.web.DispatcherServlet : Request processing failed: t.Problems$Unhandled: secret [GET /unhandled]
+ERROR coil.web.DispatcherServlet : Request processing failed: t.Problems$Unhandled: secret [GET /unhandled]
+ERROR coil.web.DispatcherServlet : Request processing failed: Int: 404 [GET /builtin]
+ WARN coil.web.DispatcherServlet : Failure in @ExceptionHandler: IllegalStateException: the handler fails, too [GET /breaks]
+ERROR coil.web.DispatcherServlet : Request processing failed: t.Problems$Breaks [GET /breaks]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpRequestMethodNotSupportedException: Request method 'POST' is not supported]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /order/5
+HTTP/1.1 422 Unprocessable Entity
+X-Order: 5
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 29
+Connection: close
+
+advice: bad order at /order/5
+
+### GET /late
+HTTP/1.1 410 Gone
+Content-Type: application/json
+Content-Length: 10
+Connection: close
+
+{"late":7}
+
+### GET /argument
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 41
+Connection: close
+
+wrong: IllegalArgumentException: not that
+
+### GET /divide?by=0
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 37
+Connection: close
+
+wrong: ArithmeticException: / by zero
+
+### GET /divide?by=x
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 176
+Connection: close
+
+wrong: MethodArgumentTypeMismatchException: Method parameter 'by': Failed to convert value of type 'String' to required type 'Int'; NumberFormatException: For input string: "x"
+
+### GET /divide
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/divide"}
+
+### GET /cause
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 38
+Connection: close
+
+wrong: IllegalArgumentException: inner
+
+### GET /status
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/status"}
+
+### GET /status?message
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 115
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","message":"nothing","path":"/status"}
+
+### GET /status/inherited
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/status/inherited"}
+
+### GET /status/reason?message=true
+HTTP/1.1 409 Conflict
+Content-Type: application/json
+Content-Length: 127
+Connection: close
+
+{"timestamp":"<t>","status":409,"error":"Conflict","message":"already there","path":"/status/reason"}
+
+### GET /status/cause
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/status/cause"}
+
+### GET /status/418?message=true
+HTTP/1.1 418 I'm a teapot
+Content-Type: application/json
+Content-Length: 126
+Connection: close
+
+{"timestamp":"<t>","status":418,"error":"I'm a teapot","message":"as you wish","path":"/status/418"}
+
+### GET /unhandled
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 110
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/unhandled"}
+
+### GET /unhandled?message=true
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 129
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","message":"secret","path":"/unhandled"}
+
+### GET /builtin
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 108
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/builtin"}
+
+### GET /breaks
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 107
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/breaks"}
+
+### GET /index
+HTTP/1.1 501 Not Implemented
+Content-Type: application/json
+Content-Length: 100
+Connection: close
+
+{"timestamp":"<t>","status":501,"error":"Not Implemented","path":"/index"}
+
+### POST /read
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 119
+Connection: close
+
+unreadable: JSON parse error: Cannot deserialize value of type `Int` from Object value (token `JsonToken.START_OBJECT`)
+
+### GET /nowhere
+HTTP/1.1 404 Not Found
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 39
+Connection: close
+
+nothing here: No endpoint GET /nowhere.
+
+### POST /late
+HTTP/1.1 405 Method Not Allowed
+Allow: GET,HEAD,OPTIONS
+Content-Type: application/json
+Content-Length: 102
+Connection: close
+
+{"timestamp":"<t>","status":405,"error":"Method Not Allowed","path":"/late"}
+
+### POST /created
+HTTP/1.1 201 Created
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+made
+
+### POST /accepted
+HTTP/1.1 202 Accepted
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 24
+Connection: close
+
+the entity's status wins
+
+### GET /gone
+HTTP/1.1 410 Gone
+X-Kept: yes
+Content-Type: application/json
+Content-Length: 88
+Connection: close
+
+{"timestamp":"<t>","status":410,"error":"Gone","path":"/gone"}
+
+### GET /local
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 8
+Connection: close
+
+local: 8
+
+### GET /local/argument
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 46
+Connection: close
+
+wrong: IllegalArgumentException: to the advice
+
+--- stderr
+--- exit 143

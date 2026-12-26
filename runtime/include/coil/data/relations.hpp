@@ -451,6 +451,7 @@ public:
                            Mapping<T>::id(entity.get("entity")).as_text() +
                            " is a reference, which holds only its id: find it by its id to change it");
         }
+        validation::check_entity(entity);
         if constexpr (!Mapping<T>::relations) {
             save_row(entity);
         } else {

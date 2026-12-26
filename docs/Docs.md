@@ -46,7 +46,7 @@ the example above.
 | Page | Covers |
 | --- | --- |
 | [Language](language.md) | Files and packages, types, `null`, objects, classes, interfaces, generics, lambdas |
-| [Standard library](standard-library.md) | Strings and numbers, collections, dates and times, functional interfaces, helpers, passwords and hashes |
+| [Standard library](standard-library.md) | Strings and numbers, collections, dates and times, functional interfaces, helpers, passwords and hashes, signatures and key exchange, JWTs |
 | [Applications](applications.md) | `@Application`, configuration, components and dependency injection, lifecycle, `@Scheduled`, logging |
 | [Web](web.md) | Controllers, routes, parameters, JSON, responses, errors, the HTTP server |
 | [Web security](security.md) | Logins by form, HTTP Basic or JWT, access rules, CSRF, sessions, method security, filters |

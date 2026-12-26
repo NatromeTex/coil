@@ -1,0 +1,57 @@
+POST /signup
+
+{"name":"Ann","email":"ann@example.com","age":30,"price":10.25,"amount":1,"birthday":"1990-01-01","password":"Passw0rdx","repeated":"Passw0rdx","address":{"street":"High","zip":"54321"},"named":{"home":{"street":"Low","zip":"11111"}}}
+###
+POST /signup
+
+{"name":"Bob"}
+###
+POST /signup
+
+{}
+###
+POST /signup?errors&message
+
+{"name":"A","email":"nope"}
+###
+POST /unchecked
+
+{"name":"A"}
+###
+POST /handled
+
+{"name":"much too long","email":"a b@c","age":17,"price":0.5,"amount":0,"birthday":"2990-01-01","password":"short","repeated":"other","address":{"street":" ","zip":"1234"},"others":[{"street":"x","zip":"12345"},{"zip":"abcde"}],"named":{"home":{"street":""}}}
+###
+POST /handled
+
+{"name":"Ann","price":1234.125,"age":151,"others":[]}
+###
+GET /handled?n=4
+###
+GET /handled?n=5
+###
+POST /binding
+
+{"street":"","zip":"x"}
+###
+POST /binding
+
+{"street":"a","zip":"12345"}
+###
+POST /list?message&errors
+
+[{"street":"a"},{"street":""}]
+###
+POST /list?message&errors
+
+[{"street":"a"},{"street":"b"},{"street":"c"}]
+###
+GET /page/2
+###
+GET /page/0?size=101&errors&message
+###
+GET /greet?name=Ann
+###
+GET /greet?name=+&title=Prof
+###
+GET /move

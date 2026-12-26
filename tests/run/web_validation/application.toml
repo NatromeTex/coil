@@ -1,0 +1,6 @@
+name = "web_validation"
+
+[server]
+port = 0
+error.include-message = "on_param"
+error.include-binding-errors = "on_param"

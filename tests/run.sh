@@ -1,8 +1,41 @@
 #!/usr/bin/env bash
 # Coil test runner. Run from the repo root (`make test`).
 #   UPDATE=1 bash tests/run.sh   regenerate golden files (review the diff!)
-#   ONLY=web bash tests/run.sh   run only the run tests whose directory matches
+#   ONLY=web bash tests/run.sh   run only the tests whose path matches
+#   JOBS=4 bash tests/run.sh     run in 4 parts at the same time
 set -u
+
+# JOBS=n: n copies of this script, each with PART=i/n.
+if [ "${JOBS:-1}" -gt 1 ]; then
+    parts=$JOBS pids=() dir=$(mktemp -d) failed=0
+    unset JOBS
+    for ((i = 1; i <= parts; i++)); do
+        PART=$i/$parts bash "$0" >"$dir/$i" 2>&1 &
+        pids+=($!)
+    done
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    for ((i = 1; i <= parts; i++)); do
+        grep -v '^tests: ' "$dir/$i"
+        grep -q '^tests: ' "$dir/$i" || { echo "FAIL: part $i stopped early"; failed=1; }
+    done
+    cat "$dir"/* | awk '/^tests: [0-9]+ passed/ { p += $2; f += $4 } END { print "tests: " p " passed, " f " failed" }'
+    rm -rf "$dir"
+    exit $failed
+fi
+part=${PART:-1/1}
+parts=${part#*/}
+part=${part%/*}
+turn=0
+# mine <name>: whether this part runs the test. shared <name>: the same, for
+# tests that use what others use, too (a build directory, a database, port
+# 8080): they are all in part 1, one after another.
+selected() { [ -z "${ONLY:-}" ] || [[ $1 == *"$ONLY"* ]]; }
+mine() {
+    selected "$1" || return 1
+    turn=$((turn + 1))
+    [ $((turn % parts + 1)) -eq "$part" ]
+}
+shared() { selected "$1" && [ "$part" -eq 1 ]; }
 
 COIL=${COIL:-bin/coil}
 UPDATE=${UPDATE:-0}
@@ -10,6 +43,9 @@ UPDATE=${UPDATE:-0}
 # once, so shutdown is not tested there.
 windows=0
 case $(uname -s) in MINGW*|MSYS*) windows=1 ;; esac
+# A server on all interfaces makes Windows Firewall ask for an administrator's
+# permission, for each new program: listen on this machine only (server.address).
+[ $windows = 1 ] && export SERVER_ADDRESS=127.0.0.1
 # macOS has no timeout(1), and its Bash 3.2 calls an empty "${a[@]}" unbound
 # under set -u, hence ${a[@]+"${a[@]}"} below.
 command -v timeout >/dev/null || timeout() { perl -e 'alarm shift; exec @ARGV' "$@"; }
@@ -38,6 +74,7 @@ compare() {
 
 # Valid inputs: token dump must match, no diagnostics, exit 0.
 for src in tests/lexer/*.cl; do
+    mine "$src" || continue
     "$COIL" lex "$src" >"$tmp" 2>&1
     code=$?
     [ "$code" -eq 0 ] || bad "$src exited $code"
@@ -46,6 +83,7 @@ done
 
 # Invalid inputs: diagnostics must match, exit 1.
 for src in tests/lexer/errors/*.cl; do
+    mine "$src" || continue
     "$COIL" lex "$src" 2>"$tmp" >/dev/null
     code=$?
     [ "$code" -eq 1 ] || bad "$src exited $code (expected 1)"
@@ -54,6 +92,7 @@ done
 
 # Parser: valid inputs dump a syntax tree with no diagnostics.
 for src in tests/parser/*.cl; do
+    mine "$src" || continue
     "$COIL" parse "$src" >"$tmp" 2>&1
     code=$?
     [ "$code" -eq 0 ] || bad "$src exited $code"
@@ -62,6 +101,7 @@ done
 
 # Parser: syntax errors (with recovery) must match, exit 1.
 for src in tests/parser/errors/*.cl; do
+    mine "$src" || continue
     "$COIL" parse "$src" 2>"$tmp" >/dev/null
     code=$?
     [ "$code" -eq 1 ] || bad "$src exited $code (expected 1)"
@@ -71,12 +111,14 @@ done
 # Smoke: every file of every example app parses cleanly (later rungs need
 # library features that sema does not offer yet).
 while IFS= read -r src; do
+    mine "$src" || continue
     if "$COIL" parse "$src" >/dev/null 2>"$tmp"; then ok; else bad "parse $src"; cat "$tmp"; fi
 done < <(find examples -name '*.cl' | sort)
 
 # Sema: each case is a small project; diagnostics must match, exit 1.
 for dir in tests/sema/errors/*/; do
     dir=${dir%/}
+    mine "$dir" || continue
     "$COIL" check "$dir" 2>"$tmp" >/dev/null
     code=$?
     [ "$code" -eq 1 ] || bad "$dir exited $code (expected 1)"
@@ -84,8 +126,10 @@ for dir in tests/sema/errors/*/; do
 done
 
 # Codegen: the generated C++ for a multi-package app.
-"$COIL" build --emit-cpp examples/02_modules >/dev/null 2>"$tmp" || { bad "emit 02_modules"; cat "$tmp"; }
-compare "codegen 02_modules" tests/codegen/02_modules.cpp examples/02_modules/build/gen/02_modules.cpp
+if shared codegen/02_modules; then
+    "$COIL" build --emit-cpp examples/02_modules >/dev/null 2>"$tmp" || { bad "emit 02_modules"; cat "$tmp"; }
+    compare "codegen 02_modules" tests/codegen/02_modules.cpp examples/02_modules/build/gen/02_modules.cpp
+fi
 
 # Run: build with strict C++ warnings, run, and compare stdout (timestamps
 # stripped), stderr and the exit code.
@@ -225,10 +269,31 @@ mask() {
         "$@"
 }
 
+# The projects that the data and codegen tests build as well, those that write
+# to the same log directory, and servers on the default port.
+needs_part_1() {
+    case $1 in
+        examples/00_hello|examples/02_modules|tests/run/repositories|tests/run/relations|tests/run/logs_*) return 0 ;;
+    esac
+    grep -Eq '^ *port *= *8080' "$1/application.toml" && return 0
+    ! grep -Eq '^ *port *=' "$1/application.toml" && grep -rqE '@RestController|@EnableWebSecurity' "$1/src"
+}
+# Part 1 has the shared tests and the database tests: the others take the rest.
+mine_or_later() {
+    [ "$parts" -eq 1 ] && { selected "$1"; return; }
+    selected "$1" || return 1
+    turn=$((turn + 1))
+    [ $((turn % (parts - 1) + 2)) -eq "$part" ]
+}
+
 run_case() { # run_case <project-dir> <meta> [program args...]
     local dir=$1 meta=$2 out err code envs=() sig="" http="" wait_re="waiting for a signal" line
     shift 2
-    [ -n "${ONLY:-}" ] && [[ $dir != *$ONLY* ]] && return
+    if needs_part_1 "$dir"; then
+        shared "$dir" || return 0
+    else
+        mine_or_later "$dir" || return 0
+    fi
     if [ $windows = 1 ] && [ -f "$meta.signal" ]; then
         echo "SKIP: $dir (no signals on Windows)"
         return
@@ -248,13 +313,25 @@ run_case() { # run_case <project-dir> <meta> [program args...]
     if [ -n "$sig" ]; then
         # Build first, so the wait below does not include compile time.
         "$COIL" build "$dir" >/dev/null 2>"$err" || { bad "build $dir"; cat "$err"; return; }
-        env ${envs[@]+"${envs[@]}"} "$COIL" run "$dir" -- "$@" >"$out" 2>"$err" &
+        # On Windows the program itself: "run" would compile it again.
+        local start=("$COIL" run "$dir" --)
+        [ $windows = 1 ] && start=("$(ls "$dir"/build/*.exe | head -1)")
+        env ${envs[@]+"${envs[@]}"} "${start[@]}" "$@" >"$out" 2>"$err" &
         local pid=$! tries=0
         # Up to a minute: "run" compiles again, which is slow on a busy machine.
         until grep -Eq "$wait_re" "$out" || ! kill -0 "$pid" 2>/dev/null || [ $tries -ge 1200 ]; do
             sleep 0.05
             tries=$((tries + 1))
         done
+        if ! grep -Eq "$wait_re" "$out"; then
+            # Not compared: with UPDATE=1 this would become the golden file.
+            kill -s KILL "$pid" 2>/dev/null
+            wait "$pid" 2>/dev/null
+            bad "run $dir (did not start: no \"$wait_re\" in its output)"
+            tail -n 20 "$out" "$err"
+            rm -f "$out" "$err" ${http:+"$http"}
+            return
+        fi
         if [ -n "$http" ]; then
             local ports=()
             read -r -a ports < <(grep -oE 'started on port [0-9]+' "$out" | grep -oE '[0-9]+$' | tr '\n' ' ')
@@ -315,7 +392,7 @@ unset COIL_CXXFLAGS
 #   COIL_TEST_PG_URL     default jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil
 #   COIL_TEST_MYSQL_URL  default jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true
 # (tests/data/setup-servers.sh creates those databases and users.)
-if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
+if shared data; then
     data_out=build/data
     data_cxx=${CXX:-g++}
     data_cc=${CC:-gcc}
@@ -374,7 +451,7 @@ if [ -z "${ONLY:-}" ] || [[ data == *"$ONLY"* ]]; then
 fi
 
 # [logs]: rotation and retention, with made-up times.
-if [ -z "${ONLY:-}" ] || [[ logs == *"$ONLY"* ]]; then
+if shared logs; then
     logs_cxx=${CXX:-g++}
     [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1 && logs_cxx="$COIL c++"
     logs_libs=()
@@ -394,7 +471,7 @@ fi
 
 # With the bundled toolchain on Linux, musl programs are static: they name no
 # loader. COIL_LIBC picks the C library for the other tests, too.
-if [ -z "${CXX:-}" ] && [ "$(uname -s)" = Linux ] && "$COIL" c++ --version >/dev/null 2>&1; then
+if shared libc && [ -z "${CXX:-}" ] && [ "$(uname -s)" = Linux ] && "$COIL" c++ --version >/dev/null 2>&1; then
     if COIL_LIBC=musl "$COIL" build examples/00_hello >"$tmp" 2>&1 &&
        ! grep -aqE '/ld-(linux|musl)' examples/00_hello/build/00_hello; then
         ok
@@ -406,11 +483,13 @@ if [ -z "${CXX:-}" ] && [ "$(uname -s)" = Linux ] && "$COIL" c++ --version >/dev
 fi
 
 # CLI behaviour.
-"$COIL" --version | grep -q '^coil ' && ok || bad "--version"
-"$COIL" >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "no args should exit 2"
-"$COIL" frobnicate >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "unknown command should exit 2"
-"$COIL" lex tests/does-not-exist.cl >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "missing file should exit 2"
-"$COIL" build tests >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "non-project dir should exit 2"
+if shared cli; then
+    "$COIL" --version | grep -q '^coil ' && ok || bad "--version"
+    "$COIL" >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "no args should exit 2"
+    "$COIL" frobnicate >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "unknown command should exit 2"
+    "$COIL" lex tests/does-not-exist.cl >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "missing file should exit 2"
+    "$COIL" build tests >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "non-project dir should exit 2"
+fi
 
 echo "tests: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

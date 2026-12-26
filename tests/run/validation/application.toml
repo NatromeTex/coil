@@ -1,0 +1,4 @@
+name = "validation"
+
+[database]
+url = "jdbc:sqlite::memory:"

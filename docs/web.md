@@ -7,6 +7,7 @@ has one, it starts a web server, which is part of the runtime.
 - [Parameters](#parameters)
 - [Responses](#responses)
 - [JSON](#json)
+- [Validation](#validation)
 - [Errors](#errors)
 - [CORS](#cors)
 - [The server](#the-server)
@@ -269,6 +270,125 @@ public class Book {
   sent.
 - The `Content-Type` of the request isn't checked.
 
+## Validation
+
+Constraints on the fields of a class say which values are valid. With `@Valid`, a request's body
+is checked before your method is called, and an invalid one answers `400`.
+
+```java
+public class Registration {
+    @NotBlank
+    @Size(max = 50)
+    public String name;
+    @NotNull
+    @Email
+    public String email;
+    @Min(18)
+    public Int age;
+    @Pattern(regexp = "[A-Z]{2}\\d{4}", message = "must look like AB1234")
+    public String code;
+    @Valid
+    public List<Address> addresses;
+}
+```
+
+```java
+@Post("/register")
+String register(@Valid @RequestBody Registration r) {
+    return "welcome " + r.name;
+}
+```
+
+They are in the package `coil.validation`:
+
+| Constraint | On | Valid if |
+| --- | --- | --- |
+| `@NotNull`, `@Null` | anything | It isn't, or is, `null` |
+| `@NotBlank` | `String` | It has a character that isn't whitespace |
+| `@NotEmpty` | `String`, `List`, `Set`, `Map`, arrays | It isn't empty |
+| `@Size(min = 1, max = 5)` | the same | Its size is in the range. Both ends are optional |
+| `@Min(1)`, `@Max(5)` | numbers | It is at least, or at most, the value |
+| `@DecimalMin("0.5")`, `@DecimalMax("9.5")` | numbers | The same. `inclusive = false` leaves out the value itself |
+| `@Positive`, `@PositiveOrZero`, `@Negative`, `@NegativeOrZero` | numbers | It has this sign |
+| `@Digits(integer = 3, fraction = 2)` | numbers | It has no more digits than this before and after the point |
+| `@Email` | `String` | It looks like an email address |
+| `@Pattern(regexp = "[a-z]+")` | `String` | All of it matches the regular expression |
+| `@Past`, `@PastOrPresent`, `@Future`, `@FutureOrPresent` | `Date`, `DateTime`, `Instant` | It is before, or after, now |
+| `@AssertTrue`, `@AssertFalse` | `Boolean` | It is this value |
+
+- **`null` is valid** for all of them except `@NotNull`, `@NotBlank` and `@NotEmpty`. Add
+  `@NotNull` if there must be a value.
+- `@Valid` on a field also checks the object in it, or each one in a `List`, `Set` or `Map`.
+- Every constraint takes a `message`. In it, `{min}`, `{value}` and so on stand for the arguments.
+- A getter can have constraints, too, for checks that need several fields:
+  `@AssertTrue public Boolean isPasswordRepeated() { ... }` checks the property `passwordRepeated`.
+- The components of a record can have them as well.
+- A constraint on a type that it can't check, or an invalid regular expression, is an error when
+  you compile. Regular expressions have Java's syntax, without back references.
+- Groups and constraints of your own aren't supported.
+
+### Parameters
+
+A handler's other parameters can have constraints directly:
+
+```java
+@Get("/page/{n}")
+Int page(@PathVariable @Min(1) Int n, @RequestParam(defaultValue = "20") @Max(100) Int size) {
+    return n * size;
+}
+```
+
+### Using the errors
+
+To answer with the errors, [handle](#exceptionhandler) the exception. It is a
+`MethodArgumentNotValidException` for a body, and a `HandlerMethodValidationException`, which has
+`getAllErrors()`, for constraints on parameters:
+
+```java
+@RestControllerAdvice
+public class InvalidInput {
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    @ResponseStatus(HttpStatus.BAD_REQUEST)
+    public Map<String, String> invalid(MethodArgumentNotValidException e) {
+        Map<String, String> errors = new Map<String, String>();
+        for (FieldError f : e.getBindingResult().getFieldErrors()) {
+            errors.put(f.getField(), f.getDefaultMessage());
+        }
+        return errors;
+    }
+}
+```
+
+This answers `{"name":"must not be blank","addresses[0].street":"must not be blank"}`. A
+`FieldError` also has `getObjectName()`, `getRejectedValue()` and `getCode()`, the constraint's name.
+
+Or take a `BindingResult` right after the body. Your method is then called for invalid bodies,
+too:
+
+```java
+@Post("/try")
+String attempt(@Valid @RequestBody Registration r, BindingResult result) {
+    return result.hasErrors() ? result.getErrorCount() + " errors" : "fine";
+}
+```
+
+### Outside of controllers
+
+In a component with `@Validated`, the parameters of public methods are checked on every call:
+
+```java
+@Component
+@Validated
+public class Mailer {
+    public void send(@NotBlank @Email String to, @Valid Registration about) {}
+}
+```
+
+An invalid argument throws a `ConstraintViolationException`. Its `getConstraintViolations()` have
+`getPropertyPath()` (`"send.to"`), `getMessage()` and `getInvalidValue()`. If it leaves a web
+handler, the answer is `500`, unless you handle it. [Entities](database.md#saving) are checked when
+you save them, and throw the same exception.
+
 ## Errors
 
 Errors have Spring Boot's body:
@@ -289,8 +409,79 @@ With [web security](security.md) on, its own `401` and `403` answers have this b
 users who logged in.
 
 A response you build yourself, such as `ResponseEntity.notFound()`, has only the body you give
-it. You can't register an exception handler yet, so catch exceptions in the handler method and
-return the status you want.
+it.
+
+The body doesn't say what went wrong, because that can reveal how your program works. Two
+[settings](applications.md#settings-that-coil-reads) add it: `server.error.include-message` adds
+`message`, and `server.error.include-binding-errors` adds `errors`, the result of
+[validation](#validation). Each is `never` (the default), `always` or `on_param`, which adds it
+only to requests with the parameter `?message` or `?errors`.
+
+### Choosing the status
+
+Put `@ResponseStatus` on an exception class to give its responses another status than `500`, or
+throw a `ResponseStatusException`, which needs no import:
+
+```java
+@ResponseStatus(HttpStatus.NOT_FOUND)
+public class NoSuchBook extends RuntimeException {
+    public NoSuchBook(String message) { super(message); }
+}
+```
+
+```java
+throw new ResponseStatusException(HttpStatus.CONFLICT, "already lent");
+```
+
+- Subclasses have the status, too, and so does an exception whose cause has one.
+- On a handler method, `@ResponseStatus(HttpStatus.CREATED)` sets the status of its normal
+  responses. A `ResponseEntity` has its own status, which wins.
+- With `reason = "..."`, the response is an error with the body above, and what a handler method
+  returns is dropped.
+
+### `@ExceptionHandler`
+
+A method with `@ExceptionHandler` answers the requests that failed with an exception. In a
+controller it does so for that controller; in a class with `@RestControllerAdvice`, for all of
+them.
+
+```java
+@RestControllerAdvice
+public class Errors {
+    @ExceptionHandler(NoSuchBook.class)
+    @ResponseStatus(HttpStatus.NOT_FOUND)
+    public Map<String, String> missing(NoSuchBook e) {
+        return Map.of("problem", e.getMessage());
+    }
+
+    @ExceptionHandler({IllegalArgumentException.class, ArithmeticException.class})
+    public ResponseEntity<String> wrong(RuntimeException e, Request request) {
+        return new ResponseEntity<String>(request.getRequestURI() + ": " + e.getMessage(), 400);
+    }
+}
+```
+
+- Without an argument, it handles the exceptions among its parameters.
+- Parameters can be the exception, `Request`, `Response` and `Authentication` or `Principal`.
+- It returns what a [handler method](#responses) can. The status is `200` unless you set one.
+- The controller's own methods come first, then the advice classes. In one class, the method
+  for the closest superclass of the exception is called. If none fits the exception, its causes
+  are tried.
+- `@RestControllerAdvice` and `@ControllerAdvice` do the same. They are
+  [components](applications.md#components), so `@Autowired` works in them. They apply to every
+  controller: arguments that select some aren't supported.
+- If the method itself throws, the request is answered as if there were no handler.
+
+An advice class can also handle the errors that Coil finds before your method is called:
+
+| Exception | Status | When |
+| --- | --- | --- |
+| `MissingServletRequestParameterException`, `MissingRequestHeaderException` | `400` | A required parameter or header is missing |
+| `MethodArgumentTypeMismatchException` | `400` | A value can't be converted. It is an `IllegalArgumentException`, so a handler for those gets it as well |
+| `HttpMessageNotReadableException` | `400` | The body is missing or can't be read |
+| `MethodArgumentNotValidException`, `HandlerMethodValidationException` | `400` | [Validation](#validation) failed |
+| `NoHandlerFoundException` | `404` | No route has this path |
+| `HttpRequestMethodNotSupportedException` | `405` | The path exists, for another method |
 
 ## CORS
 

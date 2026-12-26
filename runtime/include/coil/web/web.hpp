@@ -1069,6 +1069,11 @@ void read_property(const JsonValue &v, Nullable<T> &out, const char *cls, const 
 // DefaultHandlerExceptionResolver logs "Resolved [<type>: <message>]".
 struct BadRequest : Panic {
     BadRequest(const String &type, const String &msg) : Panic(type + ": " + msg) {}
+    // Arguments that aren't valid.
+    BadRequest(const String &type, const String &msg, validation::Errors e)
+        : Panic(type + ": " + msg), errors(std::make_shared<const validation::Errors>(std::move(e))) {}
+    std::shared_ptr<const validation::Errors> errors;
+    const void *details() const override { return errors.get(); }
 };
 
 struct Response {
@@ -1080,7 +1085,8 @@ struct Response {
 };
 
 namespace detail {
-inline void error_response(Response &r, Int status, const String &path);
+inline void error_response(Response &r, Int status, const String &path, const String *message = nullptr,
+                           const validation::Errors *errors = nullptr);
 }
 
 } // namespace web
@@ -1411,6 +1417,42 @@ public:
         return out;
     }
 
+    // @Valid on a @RequestBody. `kept`: a BindingResult parameter follows, which gets the errors.
+    template <class T>
+    void validate_body(const Nullable<T> &body, const char *object, int index, const char *handler, bool kept) {
+        validation::Walk w{String(object)};
+        w.into(body);
+        if (kept) {
+            binding_ = validation::BindingResult(object, std::move(w.errors));
+            return;
+        }
+        if (w.errors.empty()) return;
+        String m = "Validation failed for argument [" + rt::str(Int(index)) + "] in " + handler;
+        if (w.errors.size() > 1) m += " with " + rt::str(Int(w.errors.size())) + " errors";
+        m += ":";
+        for (const validation::FieldError &e : w.errors) m += " [" + e.coil_str() + "]";
+        throw BadRequest("MethodArgumentNotValidException", m, std::move(w.errors));
+    }
+    Nullable<validation::BindingResult> binding_result() { return binding_; }
+    // The constraints on the other parameters.
+    void validate_params(validation::Walk &w) {
+        if (w.errors.empty()) return;
+        throw BadRequest("HandlerMethodValidationException", "400 BAD_REQUEST \"Validation failure\"", std::move(w.errors));
+    }
+
+    // @ResponseStatus on the handler: what it returns may still replace it.
+    void status(Int code) { response.status = code; }
+    // The same with a reason: an error, whatever the handler returned.
+    void error(Int code, const char *reason) {
+        std::vector<std::pair<String, String>> headers = std::move(response.headers);
+        String r = reason;
+        detail::error_response(response, code, req_->path, error_message(r));
+        response.headers.insert(response.headers.begin(), headers.begin(), headers.end());
+    }
+    // server.error.include-message: the text, or null.
+    const String *error_message(const String &m) const { return include_message ? &m : nullptr; }
+    bool include_message = false;
+
     // void handler: an empty 200 (Coil decision).
     void reply_void() {}
 
@@ -1489,6 +1531,48 @@ private:
     std::shared_ptr<http::detail::RequestData> req_;
     std::vector<std::pair<String, String>> vars_;
     const char *produces_;
+    validation::BindingResult binding_;
+};
+
+// An exception that left a handler, and its causes: outermost first.
+struct ErrorChain {
+    std::vector<rt::Caught> levels;
+
+    ErrorChain() { // inside catch (...)
+        levels.emplace_back();
+        while (levels.size() < 32) {
+            Poly *p = levels.back().object();
+            std::shared_ptr<const Any> cause = p ? p->coil_cause() : nullptr;
+            if (!cause) break;
+            levels.emplace_back(std::move(cause));
+        }
+    }
+    // An @ExceptionHandler's parameter: the outermost exception of its type.
+    template <class T>
+    Nullable<T> get() const {
+        for (const rt::Caught &c : levels) {
+            if (c.is<T>()) return c.get<T>();
+        }
+        return null;
+    }
+};
+
+// The @ExceptionHandler methods of a class: runs the one for the exception
+// `level` of the chain, if there is one.
+using ErrorHandler = std::function<bool(Exchange &, const ErrorChain &, std::size_t level)>;
+
+// What the application does about errors: its @RestControllerAdvice classes
+// and server.error.*.
+struct ErrorHandling {
+    enum Include { Never, Always, OnParam };
+    std::vector<ErrorHandler> advice;
+    Include message = Never, binding_errors = Never;
+
+    static bool includes(Include i, const http::detail::RequestData &req, const char *param) {
+        if (i != OnParam) return i == Always;
+        std::vector<String> v = req.param_values(param); // Spring Boot: present and not "false"
+        return !v.empty() && !http::detail::iequals(v[0], "false");
+    }
 };
 
 // One handler method's mapping.
@@ -1501,6 +1585,7 @@ struct Route {
     String handler; // "t.Ctrl.get", for messages
     std::function<void(Exchange &)> invoke;
     std::shared_ptr<const cors::Rules> cors; // @CrossOrigin, if any
+    ErrorHandler errors;                     // its controller's @ExceptionHandler methods, if any
 };
 
 inline std::vector<String> split_path(const String &path) {
@@ -1516,8 +1601,10 @@ inline std::vector<String> split_path(const String &path) {
 }
 
 inline Route make_route(const char *method, const String &pattern, const char *produces, const String &handler,
-                        std::function<void(Exchange &)> invoke, std::shared_ptr<const cors::Rules> cors = nullptr) {
-    Route r{method, pattern, split_path(pattern), 0, produces, handler, std::move(invoke), std::move(cors)};
+                        std::function<void(Exchange &)> invoke, std::shared_ptr<const cors::Rules> cors = nullptr,
+                        ErrorHandler errors = nullptr) {
+    Route r{method,           pattern,         split_path(pattern), 0, produces, handler, std::move(invoke),
+            std::move(cors), std::move(errors)};
     for (const String &s : r.segments) r.variables += !s.empty() && s[0] == '{';
     return r;
 }
@@ -1550,7 +1637,8 @@ inline String timestamp() {
 }
 
 // Spring Boot's BasicErrorController body.
-inline void error_response(Response &r, Int status, const String &path) {
+inline void error_response(Response &r, Int status, const String &path, const String *message,
+                           const validation::Errors *errors) {
     r = Response();
     r.status = status;
     JsonWriter w;
@@ -1558,6 +1646,12 @@ inline void error_response(Response &r, Int status, const String &path) {
     w.property("timestamp", timestamp());
     w.property("status", status);
     w.property("error", String(http::reason_phrase(status)));
+    if (message) w.property("message", *message);
+    if (errors) {
+        util::List<validation::FieldError> l;
+        for (const validation::FieldError &e : *errors) l.add(e);
+        w.property("errors", l);
+    }
     w.property("path", path);
     w.end_object();
     r.has_body = true;
@@ -1592,6 +1686,51 @@ using PassThrough = bool (*)(const std::exception &);
 inline PassThrough &pass_through() {
     static PassThrough f = nullptr;
     return f;
+}
+
+// Lets the application answer for the exception being handled, as Spring's
+// HandlerExceptionResolvers do: the controller's own @ExceptionHandler methods,
+// those of the advice classes, then the exception's @ResponseStatus.
+// Call it inside catch (...). `x`: the exchange that failed. `status`: also
+// use the exception's own status.
+inline bool resolve_error(const Route *route, const ErrorHandling &eh, Exchange &x, Response &resp, bool status_too) {
+    if (!rt::make_throwable()) return false; // the program has no exception classes
+    ErrorChain chain;
+    const http::detail::RequestData &req = *x.data();
+    bool message = ErrorHandling::includes(eh.message, req, "message");
+    std::vector<const ErrorHandler *> handlers;
+    if (route && route->errors) handlers.push_back(&route->errors);
+    for (const ErrorHandler &h : eh.advice) handlers.push_back(&h);
+    for (const ErrorHandler *h : handlers) {
+        for (std::size_t level = 0; level < chain.levels.size(); level++) {
+            Exchange y(x.data(), {}, nullptr);
+            y.include_message = message;
+            y.response.headers = x.response.headers; // as the servlet's response keeps them
+            try {
+                if (!(*h)(y, chain, level)) continue;
+            } catch (const std::exception &e) {
+                detail::dispatcher_log().warn("Failure in @ExceptionHandler: {} [{} {}]", String(e.what()), req.method, req.path);
+                return false; // the original exception goes on
+            }
+            resp = std::move(y.response);
+            return true;
+        }
+    }
+    for (const rt::Caught &c : chain.levels) {
+        if (!status_too) break;
+        Int status = 0;
+        String reason;
+        Poly *p = c.object();
+        if (!p || !p->coil_status(status, reason)) continue;
+        if (message && reason.empty()) { // the exception's own message, as in Spring Boot
+            String text = p->coil_str();
+            std::size_t colon = text.find(": ");
+            if (colon != String::npos) reason = text.substr(colon + 2);
+        }
+        detail::error_response(resp, status, req.path, message ? &reason : nullptr);
+        return true;
+    }
+    return false;
 }
 
 // The handler for a request: the most specific route for its path and
@@ -1639,8 +1778,20 @@ inline std::optional<cors::Rules> cors_config(const Lookup &l, const cors::Mappi
 // into error responses. `global`: the CORS mappings of WebMvcConfigurer beans;
 // `before`: the headers that filters gave the response.
 inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr<http::detail::RequestData> &req,
-                         const cors::Mappings *global = nullptr, const cors::Headers *before = nullptr) {
+                         const ErrorHandling &eh, const cors::Mappings *global = nullptr,
+                         const cors::Headers *before = nullptr) {
     Response resp;
+    // An error that no handler method ran into: only advice can answer it.
+    auto advised = [&](const char *type, const String &text) {
+        if (eh.advice.empty()) return false;
+        Exchange x(req, {}, nullptr);
+        try {
+            throw BadRequest(type, text);
+        } catch (const BadRequest &) {
+            return resolve_error(nullptr, eh, x, resp, false);
+        }
+    };
+    bool message = ErrorHandling::includes(eh.message, *req, "message");
     Lookup l = lookup(routes, *req);
     const Route *best = l.best;
     bool path_found = l.path_found;
@@ -1659,8 +1810,10 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
     }
     if (!best) {
         if (!path_found) {
+            if (advised("NoHandlerFoundException", "No endpoint " + req->method + " " + req->path + ".")) return resp;
             detail::resolver_log().warn("Resolved [NoHandlerFoundException: No endpoint {} {}.]", req->method, req->path);
-            detail::error_response(resp, 404, req->path);
+            String text = "No endpoint " + req->method + " " + req->path + ".";
+            detail::error_response(resp, 404, req->path, message ? &text : nullptr);
             return resp;
         }
         // Spring answers OPTIONS itself and lists the methods in Allow.
@@ -1675,24 +1828,42 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
             resp.headers.emplace_back("Allow", allow);
             return resp;
         }
-        detail::resolver_log().warn("Resolved [HttpRequestMethodNotSupportedException: Request method '{}' is not supported]",
-                                    req->method);
-        detail::error_response(resp, 405, req->path);
+        String text = "Request method '" + req->method + "' is not supported";
+        if (advised("HttpRequestMethodNotSupportedException", text)) return resp;
+        detail::resolver_log().warn("Resolved [HttpRequestMethodNotSupportedException: {}]", text);
+        detail::error_response(resp, 405, req->path, message ? &text : nullptr);
         resp.headers.emplace_back("Allow", allow);
         return resp;
     }
     Exchange x(req, l.vars, best->produces);
+    x.include_message = message;
     cors::Headers cors_headers = std::move(resp.headers); // set before the handler runs, so kept on errors too
     try {
         best->invoke(x);
         resp = std::move(x.response);
     } catch (const BadRequest &e) {
-        detail::resolver_log().warn("Resolved [{}]", String(e.what()));
-        detail::error_response(resp, 400, req->path);
+        if (!resolve_error(best, eh, x, resp, false)) {
+            detail::resolver_log().warn("Resolved [{}]", String(e.what()));
+            String text = e.what();
+            if (e.errors && !e.errors->empty()) {
+                text = "Validation failed for object='" + validation::FieldError(e.errors->front()).getObjectName().unchecked() +
+                       "'. Error count: " + rt::str(Int(e.errors->size()));
+            } else {
+                text = text.substr(std::min(text.size(), text.find(": ") + 2));
+            }
+            bool errors = e.errors && ErrorHandling::includes(eh.binding_errors, *req, "errors");
+            detail::error_response(resp, 400, req->path, message ? &text : nullptr, errors ? e.errors.get() : nullptr);
+        }
     } catch (const std::exception &e) {
+        if (resolve_error(best, eh, x, resp, true)) {
+            resp.headers.insert(resp.headers.begin(), cors_headers.begin(), cors_headers.end());
+            return resp;
+        }
         if (pass_through() && pass_through()(e)) throw;
-        detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req->method, req->path);
-        detail::error_response(resp, 500, req->path);
+        String text = e.what();
+        detail::dispatcher_log().error("Request processing failed: {} [{} {}]", text, req->method, req->path);
+        text = text.find(": ") == String::npos ? String() : text.substr(text.find(": ") + 2);
+        detail::error_response(resp, 500, req->path, message ? &text : nullptr);
     }
     resp.headers.insert(resp.headers.begin(), cors_headers.begin(), cors_headers.end());
     return resp;
@@ -1706,8 +1877,8 @@ class Server {
 public:
     // handler: what answers a request; dispatch() over the routes if empty.
     using Handler = std::function<Response(const std::shared_ptr<http::detail::RequestData> &)>;
-    explicit Server(std::vector<Route> routes, Handler handler = nullptr)
-        : routes_(std::move(routes)), handler_(std::move(handler)) {}
+    explicit Server(std::vector<Route> routes, Handler handler = nullptr, ErrorHandling errors = {})
+        : routes_(std::move(routes)), handler_(std::move(handler)), errors_(std::move(errors)) {}
     ~Server() { stop(false); }
     Server(const Server &) = delete;
     Server &operator=(const Server &) = delete;
@@ -1785,6 +1956,8 @@ public:
     Int port() const { return port_; }
 
     // Starts answering on the port that bind() took.
+    // server.max-http-request-header-size: call it before start().
+    void header_limit(std::size_t octets) { max_header = octets; }
     void start(std::size_t max_threads) {
         workers_ = std::make_unique<Workers>(max_threads);
         thread_ = std::thread([this] { loop(); });
@@ -1829,7 +2002,7 @@ private:
     };
     using ConnPtr = std::shared_ptr<Conn>;
 
-    static constexpr std::size_t max_header = 8 * 1024;
+    std::size_t max_header = 8 * 1024;
     static constexpr std::size_t max_body = 2 * 1024 * 1024;
     static constexpr int keep_alive_seconds = 60;
 
@@ -1932,7 +2105,7 @@ private:
     }
 
     // False on a read error.
-    static bool read_some(Conn &c) {
+    bool read_some(Conn &c) const {
         char buf[16384];
         for (;;) {
             auto n = net::recv(c.fd, buf, sizeof buf);
@@ -2027,7 +2200,7 @@ private:
     void handle(const ConnPtr &conn, const std::shared_ptr<http::detail::RequestData> &req, bool close) {
         handling() = this;
         try {
-            Response resp = handler_ ? handler_(req) : dispatch(routes_, req);
+            Response resp = handler_ ? handler_(req) : dispatch(routes_, req, errors_);
             close = close || stopping_;
             conn->keep = send_all(conn->fd, render(resp, req->method == "HEAD", close)) && !close;
         } catch (...) { // no memory
@@ -2167,6 +2340,7 @@ private:
 
     std::vector<Route> routes_;
     Handler handler_;
+    ErrorHandling errors_;
     net::socket_t listen_fd_ = net::invalid;
     net::socket_t wake_[2] = {net::invalid, net::invalid};
     Int port_ = 0;

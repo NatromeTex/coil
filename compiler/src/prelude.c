@@ -11,6 +11,11 @@
  * the real ones (emit_throwable_body), which need the object's class name. */
 static const char throwable[] =
     "module coil.lang;\n"
+    "import coil.util.List;\n"
+    "import coil.util.Set;\n"
+    "import coil.validation.BindingResult;\n"
+    "import coil.validation.ConstraintViolation;\n"
+    "import coil.validation.FieldError;\n"
     "public class Throwable {\n"
     "    private String message;\n"
     "    private Throwable cause;\n"
@@ -88,9 +93,27 @@ static const char *const classes[][2] = {
     {"UnexpectedRollbackException", "TransactionException"},
     {"PropertyReferenceException", "RuntimeException"},
     {"JwtException", "RuntimeException"},
+    /* java.security's, which are checked in Java (keys.hpp) */
+    {"GeneralSecurityException", "RuntimeException"},
+    {"NoSuchAlgorithmException", "GeneralSecurityException"},
+    {"InvalidAlgorithmParameterException", "GeneralSecurityException"},
+    {"InvalidParameterException", "IllegalArgumentException"},
+    {"InvalidKeySpecException", "GeneralSecurityException"},
+    {"InvalidKeyException", "GeneralSecurityException"},
+    {"SignatureException", "GeneralSecurityException"},
+    {"DecapsulateException", "GeneralSecurityException"},
     {"JwtEncodingException", "JwtException"},
     {"BadJwtException", "JwtException"},
     {"JwtValidationException", "BadJwtException"},
+    /* a request that no handler can be called for (codegen.c: web_status) */
+    {"ServletException", "Exception"},
+    {"MissingServletRequestParameterException", "ServletException"},
+    {"MissingRequestHeaderException", "ServletException"},
+    {"HttpRequestMethodNotSupportedException", "ServletException"},
+    {"NoHandlerFoundException", "ServletException"},
+    {"HttpMessageNotReadableException", "RuntimeException"},
+    {"MethodArgumentTypeMismatchException", "IllegalArgumentException"},
+    {"ValidationException", "RuntimeException"},
     {"WebServerException", "RuntimeException"},
     {"PortInUseException", "WebServerException"},
     /* coil.security (runtime/include/coil/security/web.hpp: detail::parent_of) */
@@ -116,6 +139,43 @@ static const char *const classes[][2] = {
     {"MissingCsrfTokenException", "CsrfException"},
 };
 
+/* Exception classes with more to them. The runtime lends the errors it found
+ * to pending() while it creates the object (runtime: validation.hpp). */
+static const char others[] =
+    "public class MethodArgumentNotValidException extends Exception {\n"
+    "    private BindingResult bindingResult = BindingResult.pending();\n"
+    "    public MethodArgumentNotValidException(String message) { super(message); }\n"
+    "    public BindingResult getBindingResult() { return bindingResult; }\n"
+    "    public Int getErrorCount() { return bindingResult.getErrorCount(); }\n"
+    "    public List<FieldError> getAllErrors() { return bindingResult.getAllErrors(); }\n"
+    "    public List<FieldError> getFieldErrors() { return bindingResult.getFieldErrors(); }\n"
+    "    public FieldError getFieldError() { return bindingResult.getFieldError(); }\n"
+    "}\n"
+    "public class HandlerMethodValidationException extends RuntimeException {\n"
+    "    private BindingResult errors = BindingResult.pending();\n"
+    "    public HandlerMethodValidationException(String message) { super(message); }\n"
+    "    public List<FieldError> getAllErrors() { return errors.getAllErrors(); }\n"
+    "}\n"
+    "public class ConstraintViolationException extends ValidationException {\n"
+    "    private Set<ConstraintViolation> violations = ConstraintViolation.pending();\n"
+    "    public ConstraintViolationException(String message) { super(message); }\n"
+    "    public Set<ConstraintViolation> getConstraintViolations() { return violations; }\n"
+    "}\n"
+    "public class ResponseStatusException extends RuntimeException {\n"
+    "    private Int status;\n"
+    "    private String reason;\n"
+    "    public ResponseStatusException(Int status) { this(status, null, null); }\n"
+    "    public ResponseStatusException(Int status, String reason) { this(status, reason, null); }\n"
+    "    public ResponseStatusException(Int status, String reason, Throwable cause) {\n"
+    "        super(null, cause);\n"
+    "        this.status = status;\n"
+    "        this.reason = reason;\n"
+    "    }\n"
+    "    public Int getStatusCode() { return status; }\n"
+    "    public String getReason() { return reason; }\n"
+    "    public String getMessage() { return reason == null ? \"\" + status : status + \" \\\"\" + reason + \"\\\"\"; }\n"
+    "}\n";
+
 const CompilationUnit *prelude_unit(Arena *arena, Diag *diag) {
     StrBuf b = {0};
     sb_append(&b, throwable);
@@ -130,6 +190,7 @@ const CompilationUnit *prelude_unit(Arena *arena, Diag *diag) {
                   "}\n",
                   n, classes[i][1], n, n, n, n);
     }
+    sb_append(&b, others);
     SourceFile *src = arena_alloc(arena, sizeof *src);
     source_from_text(src, arena, "<coil.lang>", b.data, b.len);
     sb_free(&b);

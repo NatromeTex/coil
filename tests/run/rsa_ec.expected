@@ -1,0 +1,59 @@
+ INFO k.Main : -- signatures
+ INFO k.Main : SHA256withRSA RSA: true false false
+ INFO k.Main : SHA384withRSA RSA: true false false
+ INFO k.Main : SHA512withRSA RSA: true false false
+ INFO k.Main : KeyPair[RSA public key, RSA private key] secp384r1
+ INFO k.Main : secp256r1 PKCS#8
+ INFO k.Main : SHA256withECDSA EC: true false false
+ INFO k.Main : SHA512withECDSA EC: true false false
+ INFO k.Main : SHA384withECDSAinP1363Format EC: true false false
+ INFO k.Main : same keys: true true
+ INFO k.Main : secp384r1 PKCS#8
+ INFO k.Main : SHA256withECDSA EC: true false false
+ INFO k.Main : SHA512withECDSA EC: true false false
+ INFO k.Main : SHA384withECDSAinP1363Format EC: true false false
+ INFO k.Main : same keys: true true
+ INFO k.Main : secp521r1 PKCS#8
+ INFO k.Main : SHA256withECDSA EC: true false false
+ INFO k.Main : SHA512withECDSA EC: true false false
+ INFO k.Main : SHA384withECDSAinP1363Format EC: true false false
+ INFO k.Main : same keys: true true
+ INFO k.Main : secp256r1
+ INFO k.Main : null true
+ INFO k.Main : -- OpenSSL
+ INFO k.Main : RSA: true true true true
+ INFO k.Main : secp256r1: true true true true
+ INFO k.Main : secp384r1: true true true true
+ INFO k.Main : secp521r1: true true true true
+ INFO k.Main : -- tokens
+ INFO k.Main : {alg=RS256} ann 382
+ INFO k.Main : {alg=RS384} ann 382
+ INFO k.Main : {alg=RS512} ann 382
+ INFO k.Main : {alg=PS256} ann 382
+ INFO k.Main : {alg=PS384} ann 382
+ INFO k.Main : {alg=PS512} ann 382
+ INFO k.Main : {alg=ES256} ann 126
+ INFO k.Main : {alg=ES384} ann 168
+ INFO k.Main : {alg=ES512} ann 216
+ INFO k.Main : OpenSSL's: ann ann ann ann
+ INFO k.Main : PS384 token, RS256 decoder: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO k.Main : no signature: BadJwtException: An error occurred while attempting to decode the Jwt: Unsupported algorithm of none
+ INFO k.Main : another key: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Invalid signature
+ INFO k.Main : HMAC with the public key: BadJwtException: An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO k.Main : ES256 with RSA: IllegalArgumentException: A key for RSA cannot be used with ES256
+ INFO k.Main : ES256 with P-521: IllegalArgumentException: A key for secp521r1 cannot be used with ES256
+ INFO k.Main : not a pair: IllegalArgumentException: The public key and the private key are not a pair
+ INFO k.Main : PS256 header, RS256 encoder: JwtEncodingException: An error occurred while attempting to encode the Jwt: Failed to select a JWK signing key
+ INFO k.Main : -- errors
+ INFO k.Main : 1024 bits: InvalidParameterException: RSA keys must have 2048 to 8192 bits, a multiple of 64
+ INFO k.Main : curve size: InvalidParameterException: EC has no key size 224
+ INFO k.Main : curve: InvalidAlgorithmParameterException: secp256k1 is not a curve of EC
+ INFO k.Main : curve for RSA: InvalidAlgorithmParameterException: secp256r1 is not a curve of RSA
+ INFO k.Main : MD5: NoSuchAlgorithmException: MD5withRSA Signature not available
+ INFO k.Main : EC key for RSA: InvalidKeyException: secp256r1 key cannot be used with SHA256withRSA
+ INFO k.Main : RSA key for EC: InvalidKeyException: RSA key cannot be used with SHA256withECDSA
+ INFO k.Main : short RSA key: InvalidKeySpecException: RSA keys must have 2048 to 8192 bits, not 1024
+ INFO k.Main : unknown curve: InvalidKeySpecException: Unable to decode the public key: unsupported algorithm
+ INFO k.Main : RSA key as EC: InvalidKeySpecException: Expected a key for EC, not RSA
+--- stderr
+--- exit 0

@@ -43,6 +43,8 @@ public:
     const char *what() const noexcept override { return message_.c_str(); }
     // what(), with the causes of a Coil exception object.
     virtual String trace() const { return message_; }
+    // Validation errors (validation::Errors), for the exception's object.
+    virtual const void *details() const { return nullptr; }
 
 private:
     String message_;
@@ -98,6 +100,10 @@ struct ObjView;
 namespace web {
 class JsonWriter;
 }
+namespace validation {
+class Walk;
+}
+class Any;
 
 class Poly {
 public:
@@ -110,6 +116,10 @@ public:
     virtual bool coil_equals(const ObjView &o) = 0; // equals(Object)
     virtual String coil_trace() { return coil_str(); } // exceptions: with their causes
     virtual bool coil_json_any(web::JsonWriter &) { return false; } // writes its properties, if it has any
+    virtual void coil_validate_any(validation::Walk &) {} // checks its constraints
+    // Exceptions: getCause(), or null; and the status and reason of @ResponseStatus.
+    virtual std::shared_ptr<const Any> coil_cause() { return nullptr; }
+    virtual bool coil_status(Int &, String &) { return false; }
     // An inner or anonymous object: keeps `now` instead of `old` as its outer object.
     virtual void coil_reparent(const void *, void *) {}
 };
@@ -879,6 +889,7 @@ int run_main(F &&body) {
 #include <coil/lang/class.hpp>
 #include <coil/util/optional.hpp>
 #include <coil/security/security.hpp>
+#include <coil/validation/validation.hpp>
 #include <coil/data/repository.hpp>
 #include <coil/boot/convert.hpp>
 #include <coil/web/web.hpp>

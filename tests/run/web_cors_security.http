@@ -1,4 +1,4 @@
-wait main returned
+wait Started .* seconds
 OPTIONS /api/me
 Origin: https://app.example.com
 Access-Control-Request-Method: GET

@@ -1,0 +1,54 @@
+GET /order/5
+###
+GET /late
+###
+GET /argument
+###
+GET /divide?by=0
+###
+GET /divide?by=x
+###
+GET /divide
+###
+GET /cause
+###
+GET /status
+###
+GET /status?message
+###
+GET /status/inherited
+###
+GET /status/reason?message=true
+###
+GET /status/cause
+###
+GET /status/418?message=true
+###
+GET /unhandled
+###
+GET /unhandled?message=true
+###
+GET /builtin
+###
+GET /breaks
+###
+GET /index
+###
+POST /read
+Content-Type: application/json
+
+{"a":1}
+###
+GET /nowhere
+###
+POST /late
+###
+POST /created
+###
+POST /accepted
+###
+GET /gone
+###
+GET /local
+###
+GET /local/argument

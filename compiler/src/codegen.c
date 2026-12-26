@@ -1778,6 +1778,70 @@ static const char *locked_by(const MethodSym *m) {
     return m->owner->guarded || (m->modifiers & MOD_SYNCHRONIZED) ? "this->coil_monitor" : NULL;
 }
 
+static const MethodSym *own_method(const ClassSym *c, const char *name);
+static void emit_c_string(Gen *g, const char *s);
+static void emit_member_of(Gen *g, const ClassSym *c, const ClassSym *owner);
+static bool uses_validation; /* the program has constraints */
+
+/* Classes that get a coil_validate(). */
+static bool has_checks(const ClassSym *c) {
+    return uses_validation && !c->is_interface && !c->is_enum && !c->prelude && c->library == LIB_NONE;
+}
+
+/* The status of the exceptions of coil.web, as Spring's
+ * DefaultHandlerExceptionResolver has it; 0: none. */
+static int web_status(const ClassSym *c) {
+    static const struct {
+        const char *name;
+        int status;
+    } list[] = {
+        {"MissingServletRequestParameterException", 400}, {"MissingRequestHeaderException", 400},
+        {"HttpMessageNotReadableException", 400}, {"MethodArgumentTypeMismatchException", 400},
+        {"MethodArgumentNotValidException", 400}, {"HandlerMethodValidationException", 400},
+        {"NoHandlerFoundException", 404}, {"HttpRequestMethodNotSupportedException", 405},
+    };
+    for (size_t i = 0; c->prelude && i < sizeof list / sizeof *list; i++) {
+        if (strcmp(c->display, list[i].name) == 0) return list[i].status;
+    }
+    return 0;
+}
+
+static bool has_status(const ClassSym *c) {
+    if (c->status.cpp || web_status(c) || (c->prelude && strcmp(c->display, "ResponseStatusException") == 0)) return true;
+    for (size_t i = 0; i < c->superclass_count; i++) {
+        if (has_status(c->supers[i].cls)) return true;
+    }
+    return false;
+}
+
+/* coil_status(): @ResponseStatus of an exception class, or ResponseStatusException's status. */
+static void emit_status_override(Gen *g, const ClassSym *c) {
+    const char *head = "    bool coil_status([[maybe_unused]] ::coil::Int &s, [[maybe_unused]] ::coil::String &r) override {";
+    if (c->status.cpp) {
+        sb_printf(g->out, "%s\n        s = %s;\n        r = ", head, c->status.cpp);
+        emit_c_string(g, c->status.reason ? c->status.reason : "");
+        sb_append(g->out, ";\n        return true;\n    }\n");
+    } else if (web_status(c)) {
+        sb_printf(g->out, "%s\n        s = %d;\n        return true;\n    }\n", head, web_status(c));
+    } else if (c->prelude && strcmp(c->display, "ResponseStatusException") == 0) {
+        sb_printf(g->out, "%s\n        auto status = this->", head);
+        emit_method_name(g, own_method(c, "getStatusCode"));
+        sb_append(g->out, "();\n        auto reason = this->");
+        emit_method_name(g, own_method(c, "getReason"));
+        sb_append(g->out, "();\n        if (status.is_null()) return false;\n        s = status.unchecked();\n"
+                          "        if (!reason.is_null()) r = reason.unchecked();\n        return true;\n    }\n");
+    } else if (c->superclass_count > 1) {
+        /* Several superclasses may have one: the first counts. */
+        for (size_t i = 0; i < c->superclass_count; i++) {
+            if (!has_status(c->supers[i].cls)) continue;
+            sb_append(g->out, "    bool coil_status(::coil::Int &s, ::coil::String &r) override { return ");
+            emit_class_name(g, c->supers[i].cls);
+            sb_append(g->out, "::coil_status(s, r); }\n");
+            return;
+        }
+    }
+}
+
 /* The no-argument constructor Jackson creates a request body with, if any. */
 static const MethodSym *json_ctor(const ClassSym *c) {
     if (c->is_inner) return NULL; /* it needs an outer object, as in Jackson */
@@ -1942,8 +2006,10 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     }
     if (c->prelude && !c->superclass) {
         sb_append(g->out, "    ::coil::String coil_trace() override;\n"
+                          "    std::shared_ptr<const ::coil::Any> coil_cause() override;\n"
                           "    const char *coil_alias = nullptr; // a runtime error's class, if it is not emitted\n");
     }
+    if (c->is_throwable) emit_status_override(g, c);
     if (is_bean(c)) {
         sb_append(g->out, "    static ");
         emit_cls_ident(g, c);
@@ -1957,10 +2023,25 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     if (c->has_class_monitor) sb_append(g->out, "    static inline ::coil::rt::Monitor coil_class_monitor;\n");
     if (c->is_application) sb_append(g->out, "    static void coil_boot_context(::coil::boot::Context &coil_ctx);\n");
     for (size_t i = 0; i < c->method_count; i++) {
-        if (!c->methods[i]->route_path) continue;
-        sb_printf(g->out, "    static void coil_route%u(", c->methods[i]->route_index);
+        const MethodSym *m = c->methods[i];
+        if (!m->route_path && !m->handles_ann) continue;
+        sb_printf(g->out, "    static void coil_route%u(", m->route_index);
         emit_cls_ident(g, c);
-        sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x);\n");
+        sb_printf(g->out, " &coil_bean, ::coil::web::Exchange &coil_x%s);\n",
+                  m->handles_ann ? ", const ::coil::web::ErrorChain &coil_e" : "");
+    }
+    if (c->handled_count) {
+        sb_append(g->out, "    static bool coil_handle_error(");
+        emit_cls_ident(g, c);
+        sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x, const ::coil::web::ErrorChain &coil_e, "
+                          "std::size_t coil_level);\n");
+    }
+    if (has_checks(c)) {
+        sb_append(g->out, "    void coil_validate(::coil::validation::Walk &coil_w);\n");
+        if (c->in_hierarchy) {
+            sb_append(g->out, "    void coil_validate_any(::coil::validation::Walk &coil_w) override { "
+                              "coil_validate(coil_w); }\n");
+        }
     }
     if (g->web) sb_append(g->out, "    void coil_json(::coil::web::JsonWriter &coil_w);\n");
     if (g->web && c->in_hierarchy && !c->is_interface) {
@@ -2702,6 +2783,12 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
         sb_append(g->out, d->primary && !repository ? ", true);\n" : ");\n");
     }
     for (size_t i = 0; i < app->bean_count; i++) {
+        if (!app->beans[i]->is_advice) continue;
+        sb_append(g->out, "    coil_ctx.advice<");
+        emit_class_name(g, app->beans[i]);
+        sb_append(g->out, ">();\n");
+    }
+    for (size_t i = 0; i < app->bean_count; i++) {
         const ClassSym *b = app->beans[i];
         for (size_t k = 0; b->is_controller && k < b->method_count; k++) {
             const MethodSym *m = b->methods[k];
@@ -2775,6 +2862,122 @@ static void emit_cors_spec(Gen *g, const CorsSpec *spec) {
     sb_printf(g->out, "%d, %" PRId64 "}", spec->credentials, spec->max_age);
 }
 
+/* Reports to coil_w what of `value` (a C++ expression) isn't valid. */
+static void emit_checks(Gen *g, const Checks *ck, const char *name, const char *value, bool cascade) {
+    for (size_t i = 0; i < ck->count; i++) {
+        const Constraint *x = &ck->items[i];
+        sb_append(g->out, "    coil_w.check(");
+        emit_c_string(g, name);
+        sb_printf(g->out, ", %s, ", value);
+        if (x->regex) {
+            sb_append(g->out, "::coil::validation::Pattern([]() -> const coil_regex & {\n"
+                              "        static const ::coil::validation::Regex coil_r(");
+            emit_c_string(g, x->regex);
+            sb_append(g->out, ");\n        return coil_r.re;\n    }())");
+        } else {
+            sb_printf(g->out, "::coil::validation::%s", x->cpp);
+        }
+        sb_printf(g->out, ", \"%s\", ", x->code);
+        emit_c_string(g, x->message);
+        sb_append(g->out, ");\n");
+    }
+    if (cascade && ck->valid_ann) {
+        sb_append(g->out, "    coil_w.cascade(");
+        emit_c_string(g, name);
+        sb_printf(g->out, ", %s);\n", value);
+    }
+}
+
+/* coil_validate: the constraints on the superclass's fields, the class's own
+ * and its getters. */
+static void emit_validate(Gen *g, const ClassSym *c) {
+    if (!has_checks(c)) return;
+    open_namespace(g, c->package);
+    emit_class_template(g, c);
+    sb_append(g->out, "void ");
+    emit_self_type(g, c);
+    sb_append(g->out, "::coil_validate([[maybe_unused]] ::coil::validation::Walk &coil_w) {\n");
+    for (size_t i = 0; i < c->superclass_count; i++) {
+        if (!has_checks(c->supers[i].cls)) continue;
+        sb_append(g->out, "    ");
+        emit_member_of(g, c, c->supers[i].cls);
+        sb_append(g->out, "coil_validate(coil_w);\n");
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        size_t n = pass ? c->method_count : c->field_count;
+        for (size_t i = 0; i < n; i++) {
+            const Checks *ck = pass ? &c->methods[i]->checks : &c->fields[i]->checks;
+            if (!ck->count && !ck->valid_ann) continue;
+            StrBuf value = {0};
+            Gen vg = *g;
+            vg.out = &value;
+            sb_append(&value, "this->");
+            if (pass) {
+                emit_method_name(&vg, c->methods[i]);
+                sb_append(&value, "()");
+                emit_checks(g, ck, c->methods[i]->checks_name, value.data, true);
+            } else {
+                StrBuf name = {0};
+                sb_append_sv(&name, c->fields[i]->name);
+                emit_field_name(&vg, c->fields[i]);
+                emit_checks(g, ck, name.data, value.data, true);
+                sb_free(&name);
+            }
+            sb_free(&value);
+        }
+    }
+    sb_append(g->out, "}\n}\n\n");
+}
+
+/* A @Validated component's method: the check of its arguments. Opens a block. */
+static void emit_method_validation(Gen *g, const MethodSym *m) {
+    sb_append(g->out, "{\n    {\n    ::coil::validation::Walk coil_w{::coil::String()};\n");
+    for (size_t k = 0; k < m->param_count; k++) {
+        StrBuf name = {0}, value = {0};
+        Gen vg = *g;
+        vg.out = &value;
+        emit_param_name(&vg, m, k);
+        sb_printf(&name, SV_FMT "." SV_FMT, SV_ARG(m->name), SV_ARG(m->decl->params[k].name));
+        emit_checks(g, &m->param_checks[k], name.data, value.data, true);
+        sb_free(&name);
+        sb_free(&value);
+    }
+    sb_append(g->out, "    ::coil::validation::require_valid(coil_w);\n    }\n    ");
+}
+
+/* Spring's name for a @RequestBody object: its class's, "orderItem", or
+ * "orderItemList" for a List. */
+static void emit_object_name(Gen *g, Type t) {
+    const char *suffix = "";
+    while (t.kind == TY_OBJECT && t.cls->library != LIB_NONE && t.nargs) {
+        suffix = sv_eq_cstr(t.cls->name, "Map") ? "Map" : "List";
+        t = t.args[t.nargs - 1];
+    }
+    const char *n = t.kind == TY_OBJECT ? t.cls->qualified : type_name(t);
+    const char *dot = strrchr(n, '.');
+    if (dot) n = dot + 1;
+    bool keep = n[0] >= 'A' && n[0] <= 'Z' && n[1] >= 'A' && n[1] <= 'Z'; /* "URL" stays */
+    sb_printf(g->out, "\"%c%s%s\"", !keep && n[0] >= 'A' && n[0] <= 'Z' ? n[0] + 32 : n[0], n + 1, suffix);
+}
+
+/* The dispatch to a class's @ExceptionHandler methods. */
+static void emit_error_dispatch(Gen *g, const ClassSym *c) {
+    if (!c->handled_count) return;
+    sb_append(g->out, "bool ");
+    emit_cls_ident(g, c);
+    sb_append(g->out, "::coil_handle_error(");
+    emit_cls_ident(g, c);
+    sb_append(g->out, " &coil_bean, ::coil::web::Exchange &coil_x, const ::coil::web::ErrorChain &coil_e, "
+                      "std::size_t coil_level) {\n    const ::coil::rt::Caught &coil_c = coil_e.levels[coil_level];\n");
+    for (size_t i = 0; i < c->handled_count; i++) {
+        sb_append(g->out, "    if (coil_c.is<");
+        emit_type(g, c->handled[i].type);
+        sb_printf(g->out, ">()) {\n        coil_route%u(coil_bean, coil_x, coil_e);\n        return true;\n    }\n",
+                  c->handled[i].method->route_index);
+    }
+    sb_append(g->out, "    return false;\n}\n\n");
+}
+
 /* A handler method's adapter: gets its arguments from the request, calls
  * it on the controller bean and writes what it returns. */
 static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
@@ -2782,16 +2985,25 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
     emit_cls_ident(g, c);
     sb_printf(g->out, "::coil_route%u([[maybe_unused]] ", m->route_index);
     emit_cls_ident(g, c);
-    sb_append(g->out, " &coil_bean, [[maybe_unused]] ::coil::web::Exchange &coil_x) {\n");
+    sb_append(g->out, " &coil_bean, [[maybe_unused]] ::coil::web::Exchange &coil_x");
+    if (m->handles_ann) sb_append(g->out, ", [[maybe_unused]] const ::coil::web::ErrorChain &coil_e");
+    sb_append(g->out, ") {\n");
+    bool checks = false;
     for (size_t k = 0; k < m->param_count; k++) {
         const HandlerParam *hp = &m->hparams[k];
         sb_printf(g->out, "    auto coil_a%zu = ", k);
-        if (hp->kind != HP_AUTHENTICATION && hp->kind != HP_PRINCIPAL && hp->kind != HP_CSRF) {
+        if (hp->kind != HP_AUTHENTICATION && hp->kind != HP_PRINCIPAL && hp->kind != HP_CSRF && hp->kind != HP_ERROR) {
             sb_append(g->out, "coil_x.");
         }
         switch (hp->kind) {
         case HP_REQUEST: sb_append(g->out, "request()"); break;
         case HP_RESPONSE: sb_append(g->out, "response_handle()"); break;
+        case HP_BINDING: sb_append(g->out, "binding_result()"); break;
+        case HP_ERROR:
+            sb_append(g->out, "coil_e.get<");
+            emit_type(g, m->params[k]);
+            sb_append(g->out, ">()");
+            break;
         case HP_CSRF: sb_append(g->out, "::coil::security::detail::csrf_param()"); break;
         case HP_AUTHENTICATION:
         case HP_PRINCIPAL:
@@ -2830,6 +3042,26 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
             break;
         }
         sb_append(g->out, ";\n");
+        const Checks *ck = m->param_checks ? &m->param_checks[k] : NULL;
+        if (ck && ck->valid_ann && hp->kind == HP_BODY) {
+            sb_printf(g->out, "    coil_x.validate_body(coil_a%zu, ", k);
+            emit_object_name(g, m->params[k]);
+            sb_printf(g->out, ", %zu, \"%s." SV_FMT "\", %s);\n", k, c->qualified, SV_ARG(m->name),
+                      k + 1 < m->param_count && m->hparams[k + 1].kind == HP_BINDING ? "true" : "false");
+        }
+        checks = checks || (ck && (ck->count || (ck->valid_ann && hp->kind != HP_BODY)));
+    }
+    if (checks) {
+        sb_printf(g->out, "    {\n    ::coil::validation::Walk coil_w{::coil::String(\"" SV_FMT "\")};\n", SV_ARG(m->name));
+        for (size_t k = 0; k < m->param_count; k++) {
+            StrBuf name = {0}, value = {0};
+            sb_append_sv(&name, m->decl->params[k].name);
+            sb_printf(&value, "coil_a%zu", k);
+            emit_checks(g, &m->param_checks[k], name.data, value.data, m->hparams[k].kind != HP_BODY);
+            sb_free(&name);
+            sb_free(&value);
+        }
+        sb_append(g->out, "    coil_x.validate_params(coil_w);\n    }\n");
     }
     StrBuf call = {0};
     Gen cg = *g;
@@ -2839,11 +3071,18 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
     sb_append(&call, "(");
     for (size_t k = 0; k < m->param_count; k++) sb_printf(&call, "%scoil_a%zu", k ? ", " : "", k);
     sb_append(&call, ")");
+    if (m->status.cpp && !m->status.reason) sb_printf(g->out, "    coil_x.status(%s);\n", m->status.cpp);
     if (m->ret.kind == TY_VOID) {
-        sb_printf(g->out, "    %s;\n    coil_x.reply_void();\n}\n\n", call.data);
+        sb_printf(g->out, "    %s;\n    coil_x.reply_void();\n", call.data);
     } else {
-        sb_printf(g->out, "    coil_x.reply(%s);\n}\n\n", call.data);
+        sb_printf(g->out, "    coil_x.reply(%s);\n", call.data);
     }
+    if (m->status.cpp && m->status.reason) {
+        sb_printf(g->out, "    coil_x.error(%s, ", m->status.cpp);
+        emit_c_string(g, m->status.reason);
+        sb_append(g->out, ");\n");
+    }
+    sb_append(g->out, "}\n\n");
     sb_free(&call);
 }
 
@@ -3205,6 +3444,10 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
     emit_method_name(g, own_method(prog->throwable, "getCause"));
     sb_append(g->out, "();\n    ::coil::String s = this->coil_str();\n"
                       "    return cause.is_null() ? s : s + \"\\nCaused by: \" + cause.get(\"cause\").coil_trace();\n}\n\n"
+                      "std::shared_ptr<const ::coil::Any> Throwable::coil_cause() {\n    auto cause = this->");
+    emit_method_name(g, own_method(prog->throwable, "getCause"));
+    sb_append(g->out, "();\n    return cause.is_null() ? nullptr : "
+                      "std::make_shared<const ::coil::Any>(::coil::rt::view(cause));\n}\n\n"
                       "static ::coil::Any coil_make_throwable(const ::coil::String &name, "
                       "const ::coil::Nullable<::coil::String> &msg) {\n");
     for (size_t i = 0; i < prog->class_count; i++) {
@@ -3214,6 +3457,7 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
         for (size_t k = 0; k < c->ctor_count; k++) {
             if (c->ctors[k]->param_count == 1 && c->ctors[k]->params[0].kind == TY_STRING) ctor = c->ctors[k];
         }
+        if (!ctor) continue; /* ResponseStatusException: only programs throw it */
         /* Also for the classes below it that are left out: the program never
          * names those, so only the name they print as can tell. */
         sb_append(g->out, "    for (const char *n : {");
@@ -3325,6 +3569,8 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     const char *monitor = m->kind == MK_BRIDGE ? NULL : locked_by(m);
     bool secured = m->kind != MK_BRIDGE && m->security_ann && (m->pre_authorize || m->secured_count);
     if (secured) emit_method_security(g, m);
+    bool validated = m->kind != MK_BRIDGE && m->validated;
+    if (validated) emit_method_validation(g, m);
     if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
     if (m->kind == MK_BRIDGE) {
         sb_append(g->out, "{\n    return this->");
@@ -3342,6 +3588,7 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         emit_synthetic_body(g, m);
     }
     if (monitor) sb_append(g->out, "\n}");
+    if (validated) sb_append(g->out, "\n}");
     if (secured) sb_append(g->out, "\n}");
     sb_append(g->out, "\n}\n\n");
 }
@@ -3398,6 +3645,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     Gen g = {out, NULL, prog->uses_web, NULL, NULL};
     foreach_count = 0;
     multi_super = prog->multi_super;
+    uses_validation = prog->uses_validation;
     temp_count = 0;
     bound_len = 0;
     sb_append(out, "// Generated by coil " COIL_VERSION ". Do not edit.\n"
@@ -3478,15 +3726,17 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
             emit_json_read(&g, c);
         }
         bool routes = false;
-        for (size_t k = 0; k < c->method_count; k++) routes = routes || c->methods[k]->route_path;
+        for (size_t k = 0; k < c->method_count; k++) routes = routes || c->methods[k]->route_path || c->methods[k]->handles_ann;
         if (routes) {
             open_namespace(&g, c->package);
             for (size_t k = 0; k < c->method_count; k++) {
-                if (c->methods[k]->route_path) emit_route(&g, c, c->methods[k]);
+                if (c->methods[k]->route_path || c->methods[k]->handles_ann) emit_route(&g, c, c->methods[k]);
             }
+            emit_error_dispatch(&g, c);
             sb_append(out, "}\n\n");
         }
     }
+    for (size_t i = 0; i < prog->class_count; i++) emit_validate(&g, prog->classes[i]);
     if (logs) emit_app_info(&g, app);
     emit_main(&g, prog, logs);
 }

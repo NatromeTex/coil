@@ -1,0 +1,100 @@
+tests/sema/errors/validation/src/a/Main.cl:33:1: error: annotation '@NotNull' cannot be used on a class
+   33 | @NotNull
+      | ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:48:5: error: constraints on a static field are never checked
+   48 |     @NotNull static Int n = 1;
+      |     ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:50:5: error: @Valid takes no arguments: validation groups are not supported
+   50 |     @Valid(1) Item2 p;
+      |     ^~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:51:5: error: constraints on a method need a getter with a body, such as getName() or isValid(), whose property they check
+   51 |     @NotNull public Int size() { return 1; }
+      |     ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:52:5: error: constraints on a method need a getter with a body, such as getName() or isValid(), whose property they check
+   52 |     @NotNull public Int getSize(Int x) { return 1; }
+      |     ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:63:1: error: @ResponseStatus on a class needs an exception class
+   63 | @ResponseStatus(HttpStatus.NOT_FOUND)
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:71:5: error: @ExceptionHandler is only supported in a @RestController or @RestControllerAdvice class
+   71 |     @ExceptionHandler(Missing.class)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:88:53: error: parameter 'text' of @ExceptionHandler method 'extra' must be an exception, Request, Response or Principal
+   88 |     public String extra(IllegalArgumentException e, String text) { return ""; }
+      |                                                     ^~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:89:5: error: @ResponseStatus on a method needs @Get, @Post, @Put, @Delete, @Patch, @RouteMapping or @ExceptionHandler
+   89 |     @ResponseStatus(HttpStatus.OK)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:94:48: error: a BindingResult parameter must come right after the @Valid @RequestBody whose errors it gets
+   94 |     public String binding(@RequestBody Item i, BindingResult r) { return ""; }
+      |                                                ^~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:35:5: error: @NotBlank cannot check 'Int': it needs a String
+   35 |     @NotBlank Int a;
+      |     ^~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:36:5: error: @Size needs 0 <= min <= max
+   36 |     @Size(min = 3, max = 2) String b;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:37:11: error: @Size has no argument 'least' (it takes message, min or max)
+   37 |     @Size(least = 3) String c;
+      |           ^~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:38:5: error: @Min needs a value: @Min(1)
+   38 |     @Min Int d;
+      |     ^~~~
+tests/sema/errors/validation/src/a/Main.cl:39:10: error: @Min argument 'value' must be a constant Int
+   39 |     @Min("1") Int e;
+      |          ^~~
+tests/sema/errors/validation/src/a/Main.cl:40:17: error: @DecimalMin needs a number, not "x"
+   40 |     @DecimalMin("x") Double f;
+      |                 ^~~
+tests/sema/errors/validation/src/a/Main.cl:41:5: error: @Digits needs 'integer' and 'fraction': @Digits(integer = 5, fraction = 2)
+   41 |     @Digits(integer = 2) Double g;
+      |     ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:42:5: error: @Pattern needs 'regexp': @Pattern(regexp = "[a-z]+")
+   42 |     @Pattern String h;
+      |     ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:43:23: error: invalid regular expression: Unclosed character class near index 3
+   43 |     @Pattern(regexp = "[a-") String i;
+      |                       ^~~~~
+tests/sema/errors/validation/src/a/Main.cl:44:23: error: invalid regular expression: Back references and octal escapes are not supported near index 5
+   44 |     @Pattern(regexp = "(a)\\1") String j;
+      |                       ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:45:5: error: @Past cannot check 'String': it needs a Date, DateTime or Instant
+   45 |     @Past String k;
+      |     ^~~~~
+tests/sema/errors/validation/src/a/Main.cl:46:5: error: @Email cannot check 'List<String>': it needs a String
+   46 |     @Email List<String> l;
+      |     ^~~~~~
+tests/sema/errors/validation/src/a/Main.cl:47:5: error: @AssertTrue cannot check 'Int': it needs a Boolean
+   47 |     @AssertTrue Int m;
+      |     ^~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:49:24: error: @NotNull argument must be a constant String (a literal or a static final String)
+   49 |     @NotNull(message = 5) Int o;
+      |                        ^
+tests/sema/errors/validation/src/a/Main.cl:55:1: error: @Validated on a class needs a component, whose methods it checks
+   55 | @Validated
+      | ^~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:60:21: warning: @NotNull is not checked: it needs a public method of a component with @Validated on its class
+   60 |     public void run(@NotNull Int a) {}
+      |                     ^~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:66:17: error: @ResponseStatus takes a constant status, such as HttpStatus.NOT_FOUND
+   66 | @ResponseStatus("404")
+      |                 ^~~~~
+tests/sema/errors/validation/src/a/Main.cl:77:5: error: @ExceptionHandler method 'none' names no exception: give it an argument or a parameter with the exception's class
+   77 |     @ExceptionHandler
+      |     ^~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:79:23: error: @ExceptionHandler takes exception classes, such as NoSuchOrder.class
+   79 |     @ExceptionHandler(Item.class)
+      |                       ^~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:83:5: error: 'a.Missing' is already handled by @ExceptionHandler method 'first'
+   83 |     @ExceptionHandler({Missing.class, IllegalStateException.class})
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:86:26: error: parameter 'e' cannot hold a 'ArithmeticException', which the method handles
+   86 |     public String narrow(Missing e) { return ""; }
+      |                          ^~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:96:39: error: @NotBlank cannot check 'Int': it needs a String
+   96 |     public String blank(@RequestParam @NotBlank Int n) { return ""; }
+      |                                       ^~~~~~~~~
+tests/sema/errors/validation/src/a/Main.cl:91:32: error: @ResponseStatus takes a constant status, such as HttpStatus.NOT_FOUND
+   91 |     @Get("/a") @ResponseStatus(7)
+      |                                ^
+coil: 32 errors

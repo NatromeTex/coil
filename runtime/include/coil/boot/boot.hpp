@@ -134,6 +134,7 @@ struct State {
     std::vector<std::function<void()>> destroys;   // in creation order
     std::vector<web::Route> routes;
     std::shared_ptr<const web::cors::Mappings> cors; // WebMvcConfigurer.addCorsMappings
+    web::ErrorHandling errors;    // @RestControllerAdvice, server.error.*
     web::Server::Handler handler; // set by coil.security: wraps dispatch()
     std::unique_ptr<web::Server> server;
     Scheduler scheduler;
@@ -452,6 +453,32 @@ inline Int positive(const State &s, const String &key, Int def) {
     return n.unchecked();
 }
 
+// server.max-http-request-header-size: a number of bytes, or "16KB", "1MB".
+inline std::size_t header_size(const State &s) {
+    const String key = "server.max-http-request-header-size";
+    String v = upper(trim(s.property_or(key, "8KB"))), digits = v;
+    std::size_t unit = 1;
+    if (v.size() > 2 && v.compare(v.size() - 2, 2, "KB") == 0) unit = 1024;
+    else if (v.size() > 2 && v.compare(v.size() - 2, 2, "MB") == 0) unit = 1024 * 1024;
+    if (unit > 1) digits = trim(v.substr(0, v.size() - 2));
+    else if (v.size() > 1 && v.back() == 'B') digits = trim(v.substr(0, v.size() - 1));
+    bool ok = !digits.empty() && digits.size() < 9 && digits.find_first_not_of("0123456789") == String::npos;
+    std::size_t n = ok ? static_cast<std::size_t>(std::stoul(digits)) * unit : 0;
+    if (n < 1024 || n > 16 * 1024 * 1024) {
+        throw fail("IllegalArgumentException", "Invalid value '" + v + "' for '" + key + "' (expected 1KB to 16MB)");
+    }
+    return n;
+}
+
+// server.error.include-message, server.error.include-binding-errors
+inline web::ErrorHandling::Include error_include(const State &s, const String &key) {
+    String v = lower(trim(s.property_or(key, "never")));
+    if (v == "never") return web::ErrorHandling::Never;
+    if (v == "always") return web::ErrorHandling::Always;
+    if (v == "on_param" || v == "on-param") return web::ErrorHandling::OnParam;
+    throw fail("IllegalArgumentException", "Invalid value '" + v + "' for '" + key + "' (expected never, always or on_param)");
+}
+
 inline void print_banner(const State &s, const Logger &log) {
     String mode = lower(trim(s.property_or("coil.main.banner-mode", "console")));
     if (mode == "off") return;
@@ -505,6 +532,9 @@ public:
     template <class T>
     void route(const char *method, const char *path, const char *produces, const char *handler,
                void (*fn)(T &, web::Exchange &), std::shared_ptr<const web::cors::Rules> cors = nullptr);
+    // A @RestControllerAdvice or @ControllerAdvice class.
+    template <class T>
+    void advice();
     // A @Scheduled method; `name` is "shop.Cleaner.sweep".
     template <class T>
     void schedule(const char *name, ScheduleText when, void (*fn)(T &));
@@ -657,6 +687,32 @@ std::shared_ptr<Nullable<B>> Context::named(const char *name) {
     throw detail::fail("NoSuchBeanDefinitionException", String("No bean named '") + name + "' available");
 }
 
+namespace detail {
+// Classes with @ExceptionHandler methods have a coil_handle_error().
+template <class T, class = void>
+struct has_error_handlers : std::false_type {};
+template <class T>
+struct has_error_handlers<T, std::void_t<decltype(&T::coil_handle_error)>> : std::true_type {};
+
+template <class T>
+web::ErrorHandler error_handler_of(std::shared_ptr<Nullable<T>> bean) {
+    if constexpr (has_error_handlers<T>::value) {
+        return [bean = std::move(bean)](web::Exchange &x, const web::ErrorChain &chain, std::size_t level) {
+            return T::coil_handle_error(bean->get("bean"), x, chain, level);
+        };
+    } else {
+        return nullptr;
+    }
+}
+} // namespace detail
+
+template <class T>
+void Context::advice() {
+    binders_.push_back([this] {
+        if (web::ErrorHandler h = detail::error_handler_of<T>(get<T>())) s_.errors.advice.push_back(std::move(h));
+    });
+}
+
 template <class T>
 void Context::route(const char *method, const char *path, const char *produces, const char *handler,
                     void (*fn)(T &, web::Exchange &), std::shared_ptr<const web::cors::Rules> cors) {
@@ -664,7 +720,8 @@ void Context::route(const char *method, const char *path, const char *produces, 
     binders_.push_back([this, method, path, produces, handler, fn, cors] {
         std::shared_ptr<Nullable<T>> bean = get<T>();
         s_.routes.push_back(web::make_route(method, path, produces, handler,
-                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }, cors));
+                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }, cors,
+                                            detail::error_handler_of<T>(bean)));
     });
 }
 
@@ -981,13 +1038,16 @@ inline ApplicationContext start(const std::vector<String> &argv) {
             if (port.is_null() || port.unchecked() < 0 || port.unchecked() > 65535) {
                 throw fail("IllegalArgumentException", "Invalid value for 'server.port': " + rt::str(port));
             }
+            s->errors.message = error_include(*s, "server.error.include-message");
+            s->errors.binding_errors = error_include(*s, "server.error.include-binding-errors");
             server_log.info("Coil web server initialized with port {} (http)", port);
         }
         auto scheduler_threads = static_cast<std::size_t>(positive(*s, "coil.task.scheduling.pool.size", 1));
         try {
             ctx.refresh();
             if (web) {
-                s->server = std::make_unique<web::Server>(s->routes, s->handler);
+                s->server = std::make_unique<web::Server>(s->routes, s->handler, s->errors);
+                s->server->header_limit(header_size(*s));
                 s->server->bind(s->property_or("server.address", ""), port.unchecked());
                 s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
                 s->server->start(static_cast<std::size_t>(positive(*s, "server.threads.max", 200)));

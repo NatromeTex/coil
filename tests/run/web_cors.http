@@ -1,4 +1,4 @@
-wait main returned
+wait Started .* seconds
 GET /plain
 Origin: http://other.example
 ###

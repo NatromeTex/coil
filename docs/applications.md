@@ -477,6 +477,9 @@ An element of an array is `shop.regions[0]`.
 | --- | --- | --- |
 | `server.port` | `8080` | Port to listen on. `0` picks a free one |
 | `server.address` | every interface | Address to listen on, such as `127.0.0.1` |
+| `server.max-http-request-header-size` | `8KB` | Limit for all headers of a request, such as `16KB`. Longer ones answer `400` |
+| `server.error.include-message` | `never` | Whether [error responses](web.md#errors) have a `message`: `never`, `always` or `on_param` |
+| `server.error.include-binding-errors` | `never` | The same for the `errors` of [validation](web.md#validation) |
 | `server.threads.max` | `200` | How many requests are handled [at the same time](web.md#threads) |
 | `logging.level.root` | `INFO` | Lowest level to log |
 | `logging.level.<package or class>` | root's | The same, for part of the program. See [Logging](#logging) |

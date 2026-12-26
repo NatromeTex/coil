@@ -900,7 +900,7 @@ inline web::Response Call::run() {
 
 inline void Engine::app(const RequestPtr &req, web::Response &resp, std::size_t k) {
     if (k == servlet_filters.size()) {
-        web::Response r = web::dispatch(s->routes, req, s->cors.get(), &resp.headers);
+        web::Response r = web::dispatch(s->routes, req, s->errors, s->cors.get(), &resp.headers);
         r.headers.insert(r.headers.begin(), resp.headers.begin(), resp.headers.end());
         resp = std::move(r);
         return;

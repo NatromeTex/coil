@@ -97,6 +97,7 @@ variables), `.http` (requests to send, with `PARALLEL` at the same time) and `.s
 ```sh
 ONLY=web bash tests/run.sh      # only run tests with "web" in their name
 UPDATE=1 bash tests/run.sh      # accept the new output: review the diff
+JOBS=4 bash tests/run.sh        # split the tests between 4 processes
 ```
 
 Generated code must compile without warnings in both g++ and Clang, so check changes to

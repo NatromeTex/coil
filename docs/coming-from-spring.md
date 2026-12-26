@@ -83,25 +83,16 @@ whole service, including its data, so call methods on the field directly.
 `throw`, `try`/`catch`, `throws`, checked exceptions and Java's familiar exception classes all
 work. [Exceptions](language.md#exceptions) has the details. The differences are:
 
-- **There is no `finally`**, and no `try` with resources.
+- **There is no `finally`.** Use [`try` with resources](language.md#try-with-resources).
 - **An exception class can extend several exception classes.**
 - **Builtin values can be thrown**: `throw 404;` is caught by `catch (Int e)`, not by
   `catch (Throwable e)`. `catch (Object e)` catches everything.
 - **There are no stack traces.** `printStackTrace()` prints the exception and its causes.
 
-There is no `@ExceptionHandler` yet, so an exception that leaves a web handler always answers
-`500`. Catch it in the handler to send another status:
-
-```java
-@Get("/orders/{id}")
-public ResponseEntity<Order> one(@PathVariable Int id) {
-    try {
-        return ResponseEntity.ok(orders.find(id));
-    } catch (NoSuchOrder e) {
-        return ResponseEntity.notFound();
-    }
-}
-```
+`@ExceptionHandler`, `@RestControllerAdvice`, `@ResponseStatus` and `ResponseStatusException`
+work as in Spring: see [Errors](web.md#errors). So do `@Valid`, `@Validated` and the
+[constraints](web.md#validation), which are in the package `coil.validation`. An advice class
+applies to all controllers, and there are no validation groups or constraints of your own.
 
 ## Types
 
@@ -159,7 +150,8 @@ local without an initializer starts as `null`, not `0`.
 | HikariCP, `spring.datasource.hikari.*` | [BurnBabyBurn](database.md#the-connection-pool), `database.pool.*` | |
 | `@Scheduled`, `spring.task.scheduling.pool.size` | [`@Scheduled`](applications.md#scheduled-methods) in `coil.boot`, `coil.task.scheduling.pool.size` | |
 | `PasswordEncoder` and its encoders, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators` | The same names in [`coil.security`](standard-library.md#security) | No ldap, MD4, MD5 or SHA encoders. The stored passwords and encrypted texts are Spring Security's |
-| `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC only (HS256, HS384, HS512). `withSecretKey` takes the secret as a `String` |
+| `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC (HS256, HS384, HS512), where `withSecretKey` takes the secret as a `String`, and RSA, EC and ML-DSA keys with [`withKeyPair` and `withPublicKey`](standard-library.md#with-a-key-pair) |
+| `KeyPairGenerator`, `KeyFactory`, `Signature`, `KEM` | The same names in [`coil.security`](standard-library.md#key-pairs-signatures-and-key-exchange) | RSA, ECDSA, ML-DSA and ML-KEM. Keys and signatures are Base64 `String`s, not `byte[]` |
 | `DigestUtils`, `HmacUtils` of Commons Codec | The same names in `coil.security` | Texts only, as there are no byte arrays |
 | `SecurityFilterChain`, `HttpSecurity` and its configurers, `UserDetailsService`, `User`, `InMemoryUserDetailsManager`, `AuthenticationManager`, `SecurityContextHolder` | The same names in [`coil.security`](security.md) | The starter alone doesn't turn security on: see [Turning it on](security.md#turning-it-on) |
 | `@EnableMethodSecurity`, `@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@AuthenticationPrincipal` | The same names in `coil.security` | `@PreAuthorize` has a [part of SpEL](security.md#method-security) |
@@ -189,10 +181,11 @@ local without an initializer starts as `null`, not `0`.
 
 - Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
-- `@ExceptionHandler`, `@ResponseStatus`, validation, HTTPS, context paths
+- Advice for some controllers only, validation groups, your own constraints, an injectable `Validator`
+- HTTPS, context paths
 - Remember-me, OAuth2 login and clients, custom `AuthenticationEntryPoint` and
   `AccessDeniedHandler`, success and failure handlers, `@PostAuthorize`
-- JWTs signed with RSA or EC keys, `JwtValidators` and JWK sets
+- `JwtValidators` and JWK sets
 - Inheritance between entities, `@Embedded`, and lazy loading
 - JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers
 - `@Async`, AOP, testing support

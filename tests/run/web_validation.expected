@@ -1,0 +1,166 @@
+
+   ______      _ __
+  / ____/___  (_) /
+ / /   / __ \/ / /
+/ /___/ /_/ / / /
+\____/\____/_/_/
+ :: Coil ::                (v0.1.0)
+
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentNotValidException: Validation failed for argument [0] in t.Api.signUp: [Field error in object 'signUp' on field 'name': rejected value [null]; default message [must not be null]]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentNotValidException: Validation failed for argument [0] in t.Api.signUp with 2 errors: [Field error in object 'signUp' on field 'name': rejected value [A]; default message [size must be between 2 and 10]] [Field error in object 'signUp' on field 'email': rejected value [nope]; default message [must be a well-formed email address]]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentNotValidException: Validation failed for argument [0] in t.Api.list: [Field error in object 'addressList' on field '[1].street': rejected value []; default message [must not be blank]]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HandlerMethodValidationException: 400 BAD_REQUEST "Validation failure"]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HandlerMethodValidationException: 400 BAD_REQUEST "Validation failure"]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### POST /signup
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 11
+Connection: close
+
+welcome Ann
+
+### POST /signup
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 11
+Connection: close
+
+welcome Bob
+
+### POST /signup
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 97
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/signup"}
+
+### POST /signup?errors&message
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 429
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"Validation failed for object='signUp'. Error count: 2","errors":[{"code":"Size","defaultMessage":"size must be between 2 and 10","field":"name","objectName":"signUp","rejectedValue":"A"},{"code":"Email","defaultMessage":"must be a well-formed email address","field":"email","objectName":"signUp","rejectedValue":"nope"}],"path":"/signup"}
+
+### POST /unchecked
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 7
+Connection: close
+
+hello A
+
+### POST /handled
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 556
+Connection: close
+
+{"name":"size must be between 2 and 10","email":"must be a well-formed email address","age":"must be greater than or equal to 18","price":"must be greater than 0.5","amount":"must be greater than 0","birthday":"must be a past date","password":"needs 8 characters, a capital and a digit","address.street":"must not be blank","address.zip":"must be 5 digits, not match \\d{5}","others[1].street":"must not be blank","others[1].zip":"must be 5 digits, not match \\d{5}","named[home].street":"must not be blank","passwordRepeated":"passwords must be the same"}
+
+### POST /handled
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 143
+Connection: close
+
+{"age":"must be less than or equal to 150","price":"numeric value out of bounds (<3 digits>.<2 digits> expected)","others":"must not be empty"}
+
+### GET /handled?n=4
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 34
+Connection: close
+
+must be greater than or equal to 5
+
+### GET /handled?n=5
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 1
+Connection: close
+
+5
+
+### POST /binding
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 247
+Connection: close
+
+[{"code":"NotBlank","defaultMessage":"must not be blank","field":"street","objectName":"address","rejectedValue":""},{"code":"Pattern","defaultMessage":"must be 5 digits, not match \\d{5}","field":"zip","objectName":"address","rejectedValue":"x"}]
+
+### POST /binding
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 2
+Connection: close
+
+[]
+
+### POST /list?message&errors
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 301
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"Validation failed for object='addressList'. Error count: 1","errors":[{"code":"NotBlank","defaultMessage":"must not be blank","field":"[1].street","objectName":"addressList","rejectedValue":""}],"path":"/list"}
+
+### POST /list?message&errors
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 364
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"Validation failed for object='list'. Error count: 1","errors":[{"code":"Size","defaultMessage":"size must be between 0 and 2","field":"all","objectName":"list","rejectedValue":[{"street":"a","zip":null},{"street":"b","zip":null},{"street":"c","zip":null}]}],"path":"/list"}
+
+### GET /page/2
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 2
+Connection: close
+
+20
+
+### GET /page/0?size=101&errors&message
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 414
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"Validation failed for object='page'. Error count: 2","errors":[{"code":"Min","defaultMessage":"must be greater than or equal to 1","field":"n","objectName":"page","rejectedValue":0},{"code":"Max","defaultMessage":"must be less than or equal to 100","field":"size","objectName":"page","rejectedValue":101}],"path":"/page/0"}
+
+### GET /greet?name=Ann
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 6
+Connection: close
+
+Dr Ann
+
+### GET /greet?name=+&title=Prof
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Content-Length: 90
+Connection: close
+
+{"greet.name":"must not be blank ( )","greet.title":"size must be between 0 and 3 (Prof)"}
+
+### GET /move
+HTTP/1.1 422 Unprocessable Entity
+Content-Type: application/json
+Content-Length: 106
+Connection: close
+
+{"move.address.street":"must not be blank ()","move.address.zip":"must be 5 digits, not match \\d{5} (1)"}
+
+--- stderr
+--- exit 143

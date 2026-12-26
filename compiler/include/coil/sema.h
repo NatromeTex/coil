@@ -21,6 +21,30 @@ typedef struct CorsSpec {
 
 typedef struct FileScope FileScope;
 
+/* One constraint of coil.validation, checked and folded. */
+typedef struct {
+    const char *code;    /* "Size" */
+    const char *cpp;     /* the ::coil::validation object: "Size(1, 5)"; NULL: a Pattern */
+    const char *regex;
+    const char *message; /* with {min} and the like filled in */
+} Constraint;
+
+/* What @Valid and constraints ask of a field, getter or parameter. */
+typedef struct {
+    const Annotation **anns; /* the constraints */
+    size_t ann_count;
+    const Annotation *valid_ann; /* @Valid, or @Validated on a parameter */
+    Constraint *items;
+    size_t count;
+} Checks;
+
+/* @ResponseStatus, folded. */
+typedef struct {
+    const Annotation *ann;
+    const char *cpp; /* the status, a C++ expression; NULL: none */
+    const char *reason; /* NULL: none */
+} StatusSpec;
+
 /* @JsonIgnore, @JsonProperty and @JsonAlias of a field or method. */
 typedef struct {
     const Annotation *ignore_ann, *property_ann, *alias_ann;
@@ -99,6 +123,7 @@ struct FieldSym {
     const FieldSym *mapped_by;   /* the other entity's field that has the column or table */
     unsigned cascade;            /* CASCADE_* */
     bool orphan_removal;
+    Checks checks;
     JsonInfo json;
     const char *join_table, *join_owner, *join_target; /* @ManyToMany without mappedBy: table and columns */
     /* Enums: a constant, its number and declaration. */
@@ -153,6 +178,11 @@ typedef enum {
     LIB_ENABLE_METHOD_SECURITY, /* coil.security.EnableMethodSecurity */
     LIB_METHOD_SECURITY,        /* coil.security.PreAuthorize / Secured / RolesAllowed */
     LIB_AUTH_PRINCIPAL,         /* coil.security.AuthenticationPrincipal */
+    LIB_ADVICE,            /* coil.web.RestControllerAdvice / ControllerAdvice */
+    LIB_EXCEPTION_HANDLER, /* coil.web.ExceptionHandler */
+    LIB_RESPONSE_STATUS,   /* coil.web.ResponseStatus */
+    LIB_CONSTRAINT,        /* coil.validation.NotNull, Size, ... */
+    LIB_VALID,             /* coil.validation.Valid / Validated */
 } LibraryKind;
 
 /* How a handler method's parameter gets its value. */
@@ -166,6 +196,8 @@ typedef enum {
     HP_AUTHENTICATION, /* coil.security.Authentication or Principal: the user, null if anonymous */
     HP_PRINCIPAL,      /* @AuthenticationPrincipal: the authentication's principal */
     HP_CSRF,           /* coil.security.CsrfToken */
+    HP_BINDING,        /* coil.validation.BindingResult, after a @Valid @RequestBody */
+    HP_ERROR,          /* @ExceptionHandler methods: the exception */
 } HandlerParamKind;
 
 typedef struct {
@@ -278,7 +310,19 @@ struct MethodSym {
     const char **secured;            /* @Secured / @RolesAllowed: the authorities, any of which will do */
     size_t secured_count;
     JsonInfo json;
+    StatusSpec status;              /* @ResponseStatus on a handler */
+    const Annotation *handles_ann;  /* @ExceptionHandler */
+    Checks checks;                  /* constraints on a getter: of its property */
+    const char *checks_name;        /* that property's name */
+    Checks *param_checks;           /* per parameter, or NULL */
+    bool validated;                 /* a @Validated component's: they are checked on each call */
 };
+
+/* An exception class that a class's @ExceptionHandler method handles. */
+typedef struct {
+    Type type;
+    MethodSym *method;
+} HandledError;
 
 /* What a method's name can refer to: a property of the entity, or of one that
  * it refers to. */
@@ -358,6 +402,11 @@ struct ClassSym {
     /* Components (@Component, @Service, @Repository, @RestController). */
     bool is_component;
     bool is_controller;             /* @RestController */
+    bool is_advice;                 /* @RestControllerAdvice, @ControllerAdvice */
+    HandledError *handled;          /* its @ExceptionHandler methods: subclasses before their superclasses */
+    size_t handled_count;
+    StatusSpec status;              /* exception classes: @ResponseStatus */
+    const Annotation *validated_ann; /* @Validated */
     const Annotation *component_ann;
     const char *bean_name;          /* beans: "userService" */
     const Annotation *prefix_ann;   /* @RouteMapping on the class */
@@ -442,6 +491,7 @@ typedef struct {
     ClassSym **exceptions;     /* all of coil.lang's; `classes` has only the used ones */
     size_t exception_count;
     bool uses_web;  /* has a @RestController: classes get JSON writers */
+    bool uses_validation; /* has constraints: classes get coil_validate() */
 } Program;
 
 /* Returns true if no errors were reported. `out` is valid only on success. */
