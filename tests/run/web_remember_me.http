@@ -1,0 +1,63 @@
+GET /me
+Accept: text/html
+###
+GET /login
+###
+POST /login
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=secret
+###
+POST /logout
+Cookie: <jar>
+###
+POST /login
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=secret&remember-me=on
+###
+GET /change
+Cookie: <jar>
+###
+GET /me
+Cookie: <jar:remember-me>
+###
+GET /again
+Cookie: <jar:remember-me>
+###
+GET /change
+Cookie: <jar:remember-me>
+###
+GET /method
+Cookie: <jar:remember-me>
+###
+GET /me
+Cookie: remember-me=YW5uOjk5OTk5OTk5OTk5OTk6U0hBMjU2OmFiY2Q
+###
+GET /me
+Cookie: remember-me=%%%
+###
+POST /login
+Content-Type: application/x-www-form-urlencoded
+Cookie: <jar:JSESSIONID>
+
+username=ann&password=secret&remember-me=true
+###
+POST /password
+Cookie: <jar>
+###
+GET /me
+Cookie: <jar:remember-me>
+###
+POST /login
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=other&remember-me=1
+###
+POST /logout
+Cookie: <jar>
+###
+POST /login
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=bad&remember-me=1

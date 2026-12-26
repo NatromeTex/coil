@@ -1,0 +1,110 @@
+ INFO p.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO p.App : Started App in <t> seconds (process running for <t>)
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /
+HTTP/1.1 302 Found
+Location: http://localhost/login
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /
+HTTP/1.1 302 Found
+Location: http://localhost/login
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 596
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+      <table class="table table-striped">
+        <tr><td><a href="/oauth2/authorization/google">Google</a></td></tr>
+        <tr><td><a href="/oauth2/authorization/github">GitHub</a></td></tr>
+        <tr><td><a href="/oauth2/authorization/work">Work &lt;SSO&gt;</a></td></tr>
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/google
+HTTP/1.1 302 Found
+Location: https://accounts.google.com/o/oauth2/v2/auth?response_type=code&client_id=google-id&scope=openid%20profile%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fgoogle&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /oauth2/authorization/github
+HTTP/1.1 302 Found
+Location: https://github.com/login/oauth/authorize?response_type=code&client_id=github-id&scope=read%3Auser%20user%3Aemail&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fgithub&code_challenge=<code_challenge>&code_challenge_method=S256
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /oauth2/authorization/work
+HTTP/1.1 302 Found
+Location: https://sso.example.com/authorize?tenant=1&response_type=code&client_id=work-id&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fwork&code_challenge=<code_challenge>&code_challenge_method=S256
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+--- exit 143

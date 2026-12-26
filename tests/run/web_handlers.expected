@@ -1,0 +1,488 @@
+ INFO h.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO h.App : Started App in <t> seconds (process running for <t>)
+ INFO h.Orders : looked for ann
+ INFO h.Orders : looked for bob
+ INFO h.Orders : looked for nobody
+ INFO h.Orders : swept
+ INFO h.Orders : swept
+ INFO h.Orders : looked for ann
+ INFO h.SecurityConfig : bye ann
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /orders/ann
+HTTP/1.1 401 Unauthorized
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 125
+Connection: close
+
+{"path":"/orders/ann","error":"InsufficientAuthenticationException: Full authentication is required to access this resource"}
+
+### GET /orders/ann
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 3
+Connection: close
+
+ann
+
+### GET /orders/bob
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /orders/nobody
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+none
+
+### GET /maybe/ann
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 3
+Connection: close
+
+ann
+
+### GET /maybe/bob
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /close/ann/fine
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+fine
+
+### GET /close/ann/secret
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /close/bob/fine
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /sweep
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /admin/x
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 51
+Connection: close
+
+denied: AuthorizationDeniedException: Access Denied
+
+### GET /throws
+HTTP/1.1 401 Unauthorized
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 60
+Connection: close
+
+{"path":"/throws","error":"LockedException: too many tries"}
+
+### GET /maybe/ann
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 3
+Connection: close
+
+ann
+
+### GET /sweep
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+done
+
+### GET /admin/x
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+admin
+
+### GET /plain/admin
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 11
+Connection: close
+
+plain admin
+
+### GET /orders/ann
+HTTP/1.1 401 Unauthorized
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 73
+Connection: close
+
+{"path":"/orders/ann","error":"BadCredentialsException: Bad credentials"}
+
+### GET /orders/ann
+HTTP/1.1 401 Unauthorized
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 101
+Connection: close
+
+{"path":"/orders/ann","error":"BadCredentialsException: Failed to decode basic authentication token"}
+
+### POST /form
+HTTP/1.1 403 Forbidden
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 114
+Connection: close
+
+denied: MissingCsrfTokenException: Could not verify the provided CSRF token because no token was found to compare.
+
+### POST /form
+HTTP/1.1 403 Forbidden
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 114
+Connection: close
+
+denied: MissingCsrfTokenException: Could not verify the provided CSRF token because no token was found to compare.
+
+### GET /plain/admin
+HTTP/1.1 418 I'm a teapot
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /plain/admin
+HTTP/1.1 418 I'm a teapot
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /plain/admin
+HTTP/1.1 403 Forbidden
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 5
+Connection: close
+
+sorry
+
+### GET /login
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 926
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="login-form" method="post" action="/login">
+        <h2>Please sign in</h2>
+        <p>
+          <label for="username">Username</label>
+          <input type="text" id="username" name="username" placeholder="Username" required autofocus>
+        </p>
+        <p>
+          <label for="password">Password</label>
+          <input type="password" id="password" name="password" placeholder="Password" required>
+        </p>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button type="submit" class="primary">Sign in</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /login
+HTTP/1.1 401 Unauthorized
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 34
+Connection: close
+
+ann: Bad credentials (credentials)
+
+### POST /login
+HTTP/1.1 200 OK
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 11
+Connection: close
+
+welcome ann
+
+### GET /orders/ann
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 3
+Connection: close
+
+ann
+
+### GET /logout
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 603
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Confirm Log Out?</title>
+  </head>
+  <body>
+    <div class="content">
+      <form class="logout-form" method="post" action="/logout">
+        <h2>Are you sure you want to log out?</h2>
+<input name="_csrf" type="hidden" value="<csrf>" />
+        <button class="primary" type="submit">Log Out</button>
+      </form>
+    </div>
+  </body>
+</html>
+
+### POST /logout
+HTTP/1.1 204 No Content
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Connection: close
+
+
+### GET /orders/ann
+HTTP/1.1 401 Unauthorized
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 125
+Connection: close
+
+{"path":"/orders/ann","error":"InsufficientAuthenticationException: Full authentication is required to access this resource"}
+
+--- stderr
+--- exit 143

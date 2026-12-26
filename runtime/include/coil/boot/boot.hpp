@@ -720,7 +720,11 @@ void Context::route(const char *method, const char *path, const char *produces, 
     binders_.push_back([this, method, path, produces, handler, fn, cors] {
         std::shared_ptr<Nullable<T>> bean = get<T>();
         s_.routes.push_back(web::make_route(method, path, produces, handler,
-                                            [bean, fn](web::Exchange &x) { fn(bean->get("bean"), x); }, cors,
+                                            [bean, fn, state = &s_](web::Exchange &x) {
+                                                x.settings = [state](const String &key) { return state->property(key); };
+                                                fn(bean->get("bean"), x);
+                                            },
+                                            cors,
                                             detail::error_handler_of<T>(bean)));
     });
 }

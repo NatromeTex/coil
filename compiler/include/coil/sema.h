@@ -89,6 +89,11 @@ typedef enum {
 
 enum { CASCADE_PERSIST = 1, CASCADE_MERGE = 2, CASCADE_REMOVE = 4 }; /* as ::coil::data::Cascade */
 
+/* The class annotations of LIB_ENTITY_CLASS. */
+enum { EA_EMBEDDABLE, EA_MAPPED_SUPERCLASS, EA_INHERITANCE, EA_DISCRIMINATOR_COLUMN, EA_DISCRIMINATOR_VALUE, EA_COUNT };
+
+typedef enum { INHERIT_NONE, INHERIT_SINGLE_TABLE, INHERIT_JOINED, INHERIT_TABLE_PER_CLASS } InheritanceKind;
+
 struct FieldSym {
     StrView name;
     Type type;
@@ -125,6 +130,10 @@ struct FieldSym {
     bool orphan_removal;
     Checks checks;
     JsonInfo json;
+    const Annotation *embedded_ann, *json_type_ann;
+    const Annotation **override_anns; /* @AttributeOverride, one or more */
+    size_t override_count;
+    bool embedded;               /* its columns are those of its class's fields */
     const char *join_table, *join_owner, *join_target; /* @ManyToMany without mappedBy: table and columns */
     /* Enums: a constant, its number and declaration. */
     bool enum_constant;
@@ -167,16 +176,21 @@ typedef enum {
     LIB_QUERY,        /* coil.data.Query */
     LIB_MODIFYING,    /* coil.data.Modifying */
     LIB_PARAM,        /* coil.data.Param */
+    LIB_PAGEABLE_DEFAULT, /* coil.data.PageableDefault / SortDefault */
     LIB_TRANSACTIONAL, /* coil.data.Transactional */
     LIB_RELATION,     /* coil.data.ManyToOne / OneToOne / OneToMany / ManyToMany */
     LIB_JOIN_COLUMN,  /* coil.data.JoinColumn */
     LIB_JOIN_TABLE,   /* coil.data.JoinTable */
+    LIB_EMBEDDED,     /* coil.data.Embedded */
+    LIB_OVERRIDES,    /* coil.data.AttributeOverride / AttributeOverrides */
+    LIB_JDBC_TYPE,    /* coil.data.JdbcTypeCode */
+    LIB_ENTITY_CLASS, /* coil.data.Embeddable / MappedSuperclass / Inheritance / Discriminator... (EntityAnn) */
     LIB_JSON_IGNORE,  /* coil.json.JsonIgnore */
     LIB_JSON_PROPERTY, /* coil.json.JsonProperty */
     LIB_JSON_ALIAS,   /* coil.json.JsonAlias */
     LIB_ENABLE_WEB_SECURITY,    /* coil.security.EnableWebSecurity */
     LIB_ENABLE_METHOD_SECURITY, /* coil.security.EnableMethodSecurity */
-    LIB_METHOD_SECURITY,        /* coil.security.PreAuthorize / Secured / RolesAllowed */
+    LIB_METHOD_SECURITY,        /* coil.security.PreAuthorize / PostAuthorize / Secured / RolesAllowed */
     LIB_AUTH_PRINCIPAL,         /* coil.security.AuthenticationPrincipal */
     LIB_ADVICE,            /* coil.web.RestControllerAdvice / ControllerAdvice */
     LIB_EXCEPTION_HANDLER, /* coil.web.ExceptionHandler */
@@ -198,6 +212,8 @@ typedef enum {
     HP_CSRF,           /* coil.security.CsrfToken */
     HP_BINDING,        /* coil.validation.BindingResult, after a @Valid @RequestBody */
     HP_ERROR,          /* @ExceptionHandler methods: the exception */
+    HP_PAGEABLE,       /* coil.data.Pageable: ?page=0&size=20&sort=name,desc */
+    HP_SORT,           /* coil.data.Sort: ?sort=name,desc */
 } HandlerParamKind;
 
 typedef struct {
@@ -206,6 +222,10 @@ typedef struct {
     const char *name;          /* path variable / parameter / header name */
     bool required;
     const char *default_value; /* NULL: none */
+    int64_t page, page_size;   /* @PageableDefault's; page_size 0: the application's */
+    const char **sort;
+    size_t sort_count;
+    bool sort_descending;
 } HandlerParam;
 
 typedef enum {
@@ -306,7 +326,11 @@ struct MethodSym {
     const Annotation *transactional_ann; /* @Transactional, its own or its class's */
     /* Method security (coil.security): checked before the body runs. */
     const Annotation *security_ann;  /* @PreAuthorize, @Secured or @RolesAllowed, its own or its class's */
+    const Annotation *post_security_ann; /* @PostAuthorize, its own or its class's */
     const char *pre_authorize;       /* @PreAuthorize's expression, folded */
+    const char *post_authorize;      /* @PostAuthorize's: checked with the result */
+    struct ExprPath *pre_paths, *post_paths; /* what they read of the method's values */
+    size_t pre_path_count, post_path_count;
     const char **secured;            /* @Secured / @RolesAllowed: the authorities, any of which will do */
     size_t secured_count;
     JsonInfo json;
@@ -317,6 +341,19 @@ struct MethodSym {
     Checks *param_checks;           /* per parameter, or NULL */
     bool validated;                 /* a @Validated component's: they are checked on each call */
 };
+
+/* "#order.owner" or "returnObject.owner" in a security expression: a
+ * parameter or the result, then getters and fields. */
+typedef struct {
+    MethodSym *method; /* a method without parameters, or NULL */
+    FieldSym *field;
+} PathStep;
+typedef struct ExprPath {
+    const char *text; /* without the '#' */
+    int param;        /* -1: the result */
+    PathStep steps[8];
+    size_t step_count;
+} ExprPath;
 
 /* An exception class that a class's @ExceptionHandler method handles. */
 typedef struct {
@@ -331,7 +368,19 @@ typedef struct {
     const char *path; /* "customer.name" */
     Type type;
     bool is_entity;
+    bool is_json;
 } EntityProp;
+
+/* A column of an entity, with those it inherits and those of @Embedded objects. */
+typedef struct {
+    FieldSym **path; /* the @Embedded fields it is in, then the field itself */
+    size_t depth;
+    const char *property; /* "address.city" */
+    const char *name, *type; /* as FieldSym's column and column_type */
+    int64_t length;
+    bool nullable, unique;
+    const char *table; /* which of a JOINED entity's tables has it */
+} EntityColumn;
 
 /* A method that the compiler implements for a repository: its query, and how
  * a ::coil::data::Store runs it. */
@@ -421,12 +470,26 @@ struct ClassSym {
     /* coil.security */
     const Annotation *enable_web_security_ann, *enable_method_security_ann;
     const Annotation *security_ann; /* @PreAuthorize, @Secured or @RolesAllowed on the class */
+    const Annotation *post_security_ann; /* @PostAuthorize on the class */
+    bool needs_data;            /* library: a class of coil/data/jdbc.hpp */
+    bool takes_security_errors;     /* a library class whose lambdas get an AuthenticationException, ... */
     bool lib_extendable;            /* a library class a project class may extend (OncePerRequestFilter) */
     const Annotation *primary_ann;  /* @Primary */
     bool is_configuration;          /* @Configuration */
     const Annotation *entity_ann;   /* @Entity */
     const Annotation *table_ann;    /* @Table */
-    const char *table;              /* entities: the table's name */
+    const char *table;              /* entities: the table's name (SINGLE_TABLE: the root's) */
+    const Annotation *entity_anns[EA_COUNT]; /* @Embeddable, ... */
+    EntityColumn *columns;
+    size_t column_count;
+    FieldSym **relations;           /* its relation fields, with inherited ones */
+    size_t relation_count;
+    ClassSym *entity_parent, *entity_root; /* the entity it extends, and the topmost one (itself if none) */
+    InheritanceKind inheritance;    /* the root's strategy; INHERIT_NONE without entity subclasses */
+    const char *discriminator, *kind; /* the column that tells the class of a row, and its value */
+    const char *entity_name;
+    ClassSym **family;              /* itself and its entity subclasses, abstract ones too */
+    size_t family_count;
     ClassSym **entities;            /* @Application: the entities in its packages */
     size_t entity_count;
     bool entity_visit;              /* ordering state */
@@ -491,6 +554,8 @@ typedef struct {
     ClassSym **exceptions;     /* all of coil.lang's; `classes` has only the used ones */
     size_t exception_count;
     bool uses_web;  /* has a @RestController: classes get JSON writers */
+    bool uses_json; /* a column holds JSON: classes get JSON writers */
+    bool uses_jdbc; /* names JdbcTemplate, RowMapper or ResultSet */
     bool uses_validation; /* has constraints: classes get coil_validate() */
 } Program;
 

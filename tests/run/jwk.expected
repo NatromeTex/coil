@@ -1,0 +1,35 @@
+ INFO j.Main : default: ok ann
+ INFO j.Main : issuer: ok ann
+ INFO j.Main : other issuer: An error occurred while attempting to decode the Jwt: The iss claim is not valid
+ INFO j.Main : audience: ok ann
+ INFO j.Main : other audience: An error occurred while attempting to decode the Jwt: The aud claim is not valid
+ INFO j.Main : claim: ok ann
+ INFO j.Main : claim too low: An error occurred while attempting to decode the Jwt: The level claim is not valid
+ INFO j.Main : claim of another type: An error occurred while attempting to decode the Jwt: The level claim is not valid
+ INFO j.Main : missing claim: An error occurred while attempting to decode the Jwt: The nope claim is not valid
+ INFO j.Main : lambda: An error occurred while attempting to decode the Jwt: only bob
+ INFO j.Main : several: An error occurred while attempting to decode the Jwt: The aud claim is not valid
+ INFO j.Main : skew: ok ann
+ INFO j.Main : expired: true
+ INFO j.Main : [[invalid_token] The iss claim is not valid, [invalid_token] The aud claim is not valid]
+ INFO j.Main : 3 keys, private false true
+ INFO j.Main : true false
+ INFO j.Main : ann b
+ INFO j.Main : ann c
+ INFO j.Main : An error occurred while attempting to encode the Jwt: Failed to select a key since there are multiple for the signing algorithm [ES256]; choose one with the header's keyId
+ INFO j.Main : An error occurred while attempting to encode the Jwt: Failed to select a JWK signing key
+ INFO j.Main : An error occurred while attempting to encode the Jwt: Failed to select a JWK signing key
+ INFO j.Main : An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO j.Main : An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO j.Main : An error occurred while attempting to decode the Jwt: Signed JWT rejected: Another algorithm expected, or no matching key(s) found
+ INFO j.Main : 1 EC enc null EC
+ INFO j.Main : 2011-04-29 RSA null RS256 RSA
+ INFO j.Main : {"kty":"EC","use":"enc","kid":"1","crv":"P-256","x":"MKBCTNIcKUSDii11ySs3526iDZ8AiTo7Tu6KPAqv7D4","y":"4Etl6SRW2YiLUrN5vfvVHuhp7x8PxltmWWlbbM4IFyM"}
+ INFO j.Main : true
+ INFO j.Main : Not a key for this kind of JWK: RSA
+ INFO j.Main : ParseException: The JWK is not a JSON object
+ INFO j.Main : ParseException: unsupported key type ""
+ INFO j.Main : ParseException: Invalid secp256r1 public key
+ INFO j.Main : ParseException: unsupported key type "oct"
+--- stderr
+--- exit 0

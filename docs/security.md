@@ -15,6 +15,7 @@ An application is secured when it has any of these:
 - a `SecurityFilterChain` bean
 - a `UserDetailsService`, `AuthenticationProvider` or `AuthenticationManager` bean
 - a class with `@EnableWebSecurity`
+- settings under `coil.security.oauth2`
 
 In Spring Boot, adding the starter is enough. Coil has no class path, so add
 `@EnableWebSecurity` to get the same defaults:
@@ -66,7 +67,8 @@ Then, as in Spring Boot:
   ```
 
 The generated user exists only when the application has no `UserDetailsService`,
-`AuthenticationProvider`, `AuthenticationManager` or `JwtDecoder` bean.
+`AuthenticationProvider`, `AuthenticationManager`, `JwtDecoder` or `ClientRegistrationRepository`
+bean, and no settings for them.
 
 ## The filter chain
 
@@ -129,7 +131,10 @@ Each `@Bean` method that asks for an `HttpSecurity` gets a new one. Several chai
 | `formLogin(...)` | [The login form](#form-login) |
 | `httpBasic(...)` | HTTP Basic: `realmName(name)` |
 | `oauth2ResourceServer(o -> o.jwt(...))` | [Bearer JWTs](#jwts) |
-| `logout(...)` | `logoutUrl`, `logoutSuccessUrl`, `invalidateHttpSession`, `clearAuthentication`, `deleteCookies`, `permitAll` |
+| `oauth2Login(...)` | [Logins with Google, GitHub and others](#oauth2-login) |
+| `rememberMe(...)` | [Logins that outlive the session](#remember-me) |
+| `exceptionHandling(...)` | [Your own answers](#your-own-answers): `authenticationEntryPoint`, `accessDeniedHandler`, `accessDeniedPage` |
+| `logout(...)` | `logoutUrl`, `logoutSuccessUrl`, `logoutSuccessHandler`, `addLogoutHandler`, `invalidateHttpSession`, `clearAuthentication`, `deleteCookies`, `permitAll` |
 | `csrf(...)` | [CSRF](#csrf) |
 | `sessionManagement(...)` | `sessionCreationPolicy(SessionCreationPolicy.STATELESS)`, `ALWAYS`, `NEVER` or `IF_REQUIRED` |
 | `headers(...)` | `frameOptions(f -> f.sameOrigin())`, `deny()` or `disable()`; `cacheControl(c -> c.disable())` |
@@ -163,7 +168,9 @@ matches `/api`), `?` one character, and `{id}` one segment.
 | --- | --- |
 | `permitAll()` | Everyone, logged in or not |
 | `denyAll()` | No one |
-| `authenticated()`, `fullyAuthenticated()` | Users who logged in |
+| `authenticated()` | Users who logged in |
+| `fullyAuthenticated()` | Those who did so in this session, and weren't [remembered](#remember-me) |
+| `rememberMe()` | Only those who were remembered |
 | `anonymous()` | Only users who didn't |
 | `hasRole("ADMIN")`, `hasAnyRole("A", "B")` | Users with `ROLE_ADMIN`, ... |
 | `hasAuthority("SCOPE_read")`, `hasAnyAuthority(...)` | Users with exactly this authority |
@@ -185,6 +192,28 @@ get an empty body.
 Every answer of the chain carries Spring Security's headers: `X-Content-Type-Options: nosniff`,
 `X-XSS-Protection: 0`, `Cache-Control: no-cache, no-store, max-age=0, must-revalidate`,
 `Pragma: no-cache`, `Expires: 0` and `X-Frame-Options: DENY`.
+
+### Your own answers
+
+An `AuthenticationEntryPoint` answers those who aren't logged in, and an `AccessDeniedHandler` those
+who aren't allowed. Each has one method, so a lambda can be one:
+
+```java
+http.exceptionHandling(e -> e
+    .authenticationEntryPoint((request, response, problem) -> {
+        response.setStatus(401);
+        response.setContentType("application/json");
+        response.getWriter().write("{\"error\":\"log in first\"}");
+    })
+    .accessDeniedHandler((request, response, problem) -> response.sendError(404)));
+```
+
+- `new HttpStatusEntryPoint(401)` answers with only a status.
+- `httpBasic(b -> b.authenticationEntryPoint(...))` answers wrong passwords.
+- `formLogin` and `oauth2Login` have `successHandler((request, response, authentication) -> ...)` and
+  `failureHandler((request, response, exception) -> ...)`, which replace the redirects after a login.
+- `logout` has `logoutSuccessHandler`, for example `new HttpStatusReturningLogoutSuccessHandler(204)`,
+  and `addLogoutHandler`, which runs before it.
 
 ## Users
 
@@ -270,6 +299,89 @@ a new id when the user logs in. Sessions are kept in memory, so they end when th
 
 With `SessionCreationPolicy.STATELESS` there are no sessions: each request has to log in, as
 with JWTs.
+
+### Remember-me
+
+`rememberMe(r -> r.key("a long secret"))` adds a checkbox to the login page. Whoever ticks it gets a
+`remember-me` cookie, and is logged in by it when the session has ended.
+
+| `RememberMeConfigurer` method | |
+| --- | --- |
+| `key(secret)` | Signs the cookies. Without one it is random, so cookies end when the program does |
+| `tokenValiditySeconds(n)` | How long a cookie lasts: two weeks by default |
+| `alwaysRemember(true)` | Without asking |
+| `rememberMeParameter(name)` | The form's field, `remember-me` by default |
+| `rememberMeCookieName(name)`, `rememberMeCookieDomain(domain)`, `useSecureCookie(true)` | The cookie |
+| `userDetailsService(users)` | Where to look up the user, if not the bean |
+
+Changing the password makes a user's cookies invalid, and logging out deletes the cookie. Ask for
+`fullyAuthenticated()` where a remembered user should enter the password again.
+
+## OAuth2 login
+
+Users can log in with an account they have elsewhere. Register your application there, with
+`https://your-server/login/oauth2/code/google` as its redirect URL, and put what you get into
+`application.toml`:
+
+```toml
+[coil.security.oauth2.client.registration.google]
+client-id = "..."
+client-secret = "${env.GOOGLE_SECRET}"
+
+[coil.security.oauth2.client.registration.github]
+client-id = "..."
+client-secret = "${env.GITHUB_SECRET}"
+```
+
+That is enough: every request then needs a login, and `/login` offers these providers. If there is
+only one, it goes there at once. With a `SecurityFilterChain` of your own, add
+`oauth2Login(Customizer.withDefaults())`.
+
+`google` and `github` are known. For others, name the provider too. One with OpenID Connect needs
+only its issuer:
+
+```toml
+[coil.security.oauth2.client.registration.work]
+client-id = "shop"
+client-secret = "${env.WORK_SECRET}"
+client-name = "Work account"
+scope = ["openid", "email"]
+provider = "corp"
+
+[coil.security.oauth2.client.provider.corp]
+issuer-uri = "https://sso.example.com/realms/main"
+```
+
+Without an issuer, set `authorization-uri`, `token-uri`, `user-info-uri` and `user-name-attribute`.
+
+A handler gets the user as `@AuthenticationPrincipal OAuth2User user`, or `OidcUser` with OpenID
+Connect. `getAttribute("email")` has what the provider told, and `getName()` is their id there.
+They have the authority `OAUTH2_USER` or `OIDC_USER`, and `SCOPE_...` for each scope. To give roles of
+your own, replace the service that loads the user:
+
+```java
+http.oauth2Login(login -> login
+    .defaultSuccessUrl("/home")
+    .userInfoEndpoint(info -> info.userService(request -> {
+        OAuth2User user = new DefaultOAuth2UserService().loadUser(request);
+        return new DefaultOAuth2User(List.of(new SimpleGrantedAuthority("ROLE_ADMIN")), user.getAttributes(), "id");
+    })));
+```
+
+- `info.oidcUserService(...)` does the same for OpenID Connect.
+- `oauth2Login` also has `loginPage`, `failureUrl`, `successHandler`, `failureHandler`, `permitAll` and
+  `clientRegistrationRepository`. That, or a `ClientRegistrationRepository` bean such as
+  `InMemoryClientRegistrationRepository`, replaces the settings:
+  `CommonOAuth2Provider.GOOGLE.getBuilder("google").clientId(...).clientSecret(...).build()`.
+- Coil always uses PKCE, and checks `state`, and the `nonce` and signature of an ID token.
+- Tokens are not refreshed, and only the authorization code grant is supported.
+
+### HTTPS to other servers
+
+Coil has its own TLS client for these requests, which no one outside the project has reviewed yet.
+It speaks **only TLS 1.3**, with `TLS_AES_128_GCM_SHA256` and `secp256r1`, so it can't reach servers
+that lack them. Certificates are checked against the system's: on Windows its certificate store, on
+Linux and macOS the usual files. `SSL_CERT_FILE` names another file.
 
 ## CSRF
 
@@ -378,6 +490,19 @@ public class ApiSecurity {
   `error="insufficient_scope"`.
 - `jwt(j -> j.decoder(d))` uses a decoder that isn't a bean.
 
+If another server makes the tokens, no bean is needed. Name it in `application.toml`:
+
+```toml
+[coil.security.oauth2.resourceserver.jwt]
+issuer-uri = "https://sso.example.com/realms/main"
+audiences = ["shop"]
+```
+
+Coil then gets its keys [over HTTPS](#https-to-other-servers) and checks the tokens' signature, times
+and issuer, and the audience if you set `audiences`. `jwk-set-uri` names the address of the keys, if
+the server has no OpenID Connect discovery. [More checks](standard-library.md#more-checks) are
+possible with a decoder of your own.
+
 ## Method security
 
 With `@EnableMethodSecurity` on a class, as on `SecurityConfig` [above](#the-filter-chain),
@@ -408,6 +533,7 @@ public class Orders {
 | Annotation | Needs | Checks |
 | --- | --- | --- |
 | `@PreAuthorize("expression")` | `@EnableMethodSecurity` | The expression |
+| `@PostAuthorize("expression")` | `@EnableMethodSecurity` | The expression, after the method ran, with its result as `returnObject` |
 | `@Secured({"ROLE_A", "ROLE_B"})` | `@EnableMethodSecurity(securedEnabled = true)` | Any of these authorities |
 | `@RolesAllowed({"A", "B"})` | `@EnableMethodSecurity(jsr250Enabled = true)` | Any of these roles |
 
@@ -419,10 +545,15 @@ login for users who haven't logged in. Without a logged-in or anonymous user (in
 `@Scheduled` method, say), it throws `AuthenticationCredentialsNotFoundException`.
 
 Expressions have `hasRole`, `hasAnyRole`, `hasAuthority`, `hasAnyAuthority`,
-`isAuthenticated()`, `isAnonymous()`, `isFullyAuthenticated()`, `permitAll`, `denyAll`,
+`isAuthenticated()`, `isAnonymous()`, `isRememberMe()`, `isFullyAuthenticated()`, `permitAll`, `denyAll`,
 `and`, `or`, `not` (also `&&`, `||`, `!`), `==` and `!=`, the method's parameters as `#name`,
 `authentication.name`, `principal.username`, and text and number literals. Using a parameter
 that doesn't exist is a compile error.
+
+They can go into objects, by a field, getter or method without arguments:
+`@PostAuthorize("returnObject == null or returnObject.owner == authentication.name")`, or
+`#order.customer.getName()`. **`@PostAuthorize` can't undo what the method did**, unless that was in a
+transaction that the exception ends.
 
 ## Filters
 
@@ -451,8 +582,9 @@ public class TraceFilter extends OncePerRequestFilter {
   chain.
 - `http.addFilterBefore(new TraceFilter(), UsernamePasswordAuthenticationFilter.class)` puts
   it in the security chain instead. The places are Spring's: `SecurityContextHolderFilter`,
-  `CorsFilter`, `CsrfFilter`, `LogoutFilter`, `UsernamePasswordAuthenticationFilter`,
-  `BearerTokenAuthenticationFilter`, `BasicAuthenticationFilter`,
+  `CorsFilter`, `CsrfFilter`, `LogoutFilter`, `OAuth2AuthorizationRequestRedirectFilter`,
+  `OAuth2LoginAuthenticationFilter`, `UsernamePasswordAuthenticationFilter`,
+  `BearerTokenAuthenticationFilter`, `BasicAuthenticationFilter`, `RememberMeAuthenticationFilter`,
   `AnonymousAuthenticationFilter`, `ExceptionTranslationFilter` and `AuthorizationFilter`.
 - Not calling `chain.doFilter` ends the request with the response as the filter left it.
   `coil.http.Response` has `setStatus`, `setHeader`, `addHeader`, `setContentType`,
@@ -466,7 +598,6 @@ public class TraceFilter extends OncePerRequestFilter {
   proxies don't see.
 - Exceptions of Spring Security, such as `BadCredentialsException`, need no import, like the
   other [exception classes](language.md#the-exception-classes).
-- Not available yet: remember-me, OAuth2 login and clients, custom
-  `AuthenticationEntryPoint` and `AccessDeniedHandler`, success and failure handlers,
-  `@PostAuthorize` and the filters of `@PreFilter`, `@Order` on chains, and sessions shared
+- Not available yet: `@PreFilter` and `@PostFilter`, OAuth2 clients other than the login, `@Order` on
+  chains, ready-made handlers such as `SimpleUrlAuthenticationSuccessHandler`, and sessions shared
   between processes.

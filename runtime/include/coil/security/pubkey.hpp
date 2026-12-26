@@ -478,6 +478,14 @@ public:
         return decoded(q, p);
     }
 
+    // ECDH: the x coordinate of d times the other side's point, or "" if that
+    // isn't a point of this curve.
+    Bytes shared_secret(const Bytes &d, const Bytes &q) const {
+        Point p;
+        if (!decoded(q, p)) return {};
+        return encoded(times(p, big::from_bytes(d, n_.size()))).substr(1, size_);
+    }
+
     // r and s, each of size() octets. The nonce is RFC 6979's: made from the
     // key and the message, so it doesn't depend on a random generator.
     Bytes sign(const Bytes &d, int hash, const Bytes &msg) const {

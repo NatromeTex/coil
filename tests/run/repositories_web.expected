@@ -102,5 +102,45 @@ Connection: close
 
 {"content":[{"id":2,"text":"buy milk","done":false},{"id":3,"text":"call Ann","done":false}],"totalElements":2,"totalPages":1,"size":5,"number":0,"numberOfElements":2,"first":true,"last":true,"empty":false}
 
+### GET /notes/pages?size=2&page=0&sort=text,desc
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 206
+Connection: close
+
+{"content":[{"id":3,"text":"call Ann","done":false},{"id":2,"text":"buy milk","done":false}],"totalElements":2,"totalPages":1,"size":2,"number":0,"numberOfElements":2,"first":true,"last":true,"empty":false}
+
+### GET /notes/pages?page=x&size=0
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 207
+Connection: close
+
+{"content":[{"id":2,"text":"buy milk","done":false},{"id":3,"text":"call Ann","done":false}],"totalElements":2,"totalPages":1,"size":20,"number":0,"numberOfElements":2,"first":true,"last":true,"empty":false}
+
+### GET /notes/described
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 72
+Connection: close
+
+Page request [number: 0, size 5, sort: done: DESC,text: DESC] / UNSORTED
+
+### GET /notes/described?sort=text,asc&sort=id,done,DESC&page=3&size=9999
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 104
+Connection: close
+
+Page request [number: 3, size 2000, sort: text: ASC,id: DESC,done: DESC] / text: ASC,id: DESC,done: DESC
+
+### GET /notes/described?page=-1&size=-2&sort=,
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 72
+Connection: close
+
+Page request [number: 0, size 5, sort: done: DESC,text: DESC] / UNSORTED
+
 --- stderr
 --- exit 143

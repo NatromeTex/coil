@@ -76,6 +76,9 @@ typedef struct {
     ClassSym *coil_app_cls; /* coil.boot.CoilApplication */
     ClassSym *request_cls;  /* coil.http.Request */
     ClassSym *optional_cls, *crud_cls, *jpa_cls, *page_cls, *sort_cls, *pageable_cls; /* coil.util, coil.data */
+    ClassVec entity_kin; /* every @Entity class */
+    bool uses_json; /* a column holds JSON */
+    bool uses_jdbc; /* a class of coil/data/jdbc.hpp is named */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
     ClassSym *entry;
     bool saw_entry_header; /* an 'entry' line exists, even if it failed */
@@ -113,6 +116,7 @@ typedef struct {
     Type expect;
     /* @EnableMethodSecurity somewhere in the program, and what it turns on. */
     const Annotation *method_security_ann;
+    ClassSym *authentication_exc_cls, *access_denied_exc_cls; /* coil.lang's, for coil.security's handlers */
     const ClassSym *method_security_cls;
     bool pre_post_enabled, secured_enabled, jsr250_enabled;
     Vec(const Annotation *) security_warned; /* method security annotations already warned about */
@@ -394,7 +398,12 @@ static void mark_used(Sema *S, ClassSym *c) {
 }
 
 static ClassSym *note_class(Sema *S, ClassSym *c) {
+    S->uses_jdbc = S->uses_jdbc || c->needs_data;
     if (c->prelude && !S->file->prelude) mark_used(S, c);
+    if (c->takes_security_errors && !S->file->prelude) {
+        mark_used(S, S->authentication_exc_cls);
+        mark_used(S, S->access_denied_exc_cls);
+    }
     return c;
 }
 
@@ -424,6 +433,7 @@ static ClassSym *top_class(ClassSym *c) {
 
 /* A simple class name in file f: classes declared in the current class and
  * those around it, imports, then the file's own package. */
+static bool is_value_class(const ClassSym *c);
 static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
     for (ClassSym *o = S->cls && S->cls->file == f ? S->cls : NULL; o; o = o->outer) {
         ClassSym *n = nested_named(S, o, name);
@@ -669,8 +679,9 @@ static Type resolve_type_base(Sema *S, const TypeRef *t) {
             args[i] = resolve_type(S, t->args[i]);
             if (args[i].kind == TY_ERROR) ok = false;
         }
-        if (ok && c == S->class_cls && !(args[0].kind == TY_OBJECT && args[0].cls->library == LIB_NONE)) {
-            error(S, t->args[0]->span, "the type argument of 'Class' must be a project class, not '%s'",
+        if (ok && c == S->class_cls && args[0].kind == TY_OBJECT && args[0].cls->library != LIB_NONE &&
+            !is_value_class(args[0].cls)) {
+            error(S, t->args[0]->span, "the type argument of 'Class' must be a builtin type, date, UUID or project class, not '%s'",
                   type_name(args[0]));
             return ty(TY_ERROR);
         }
@@ -1819,13 +1830,21 @@ static Type check_this_call(Sema *S, Expr *e) {
     return set_type(e, ty(TY_VOID));
 }
 
-/* X.class: a Class<X> for a project class X. */
+/* Library classes that X.class works for: values that a column can have. */
+static bool is_value_class(const ClassSym *c) {
+    static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID"};
+    for (size_t i = 0; c->library != LIB_NONE && i < sizeof values / sizeof *values; i++) {
+        if (strcmp(c->display, values[i]) == 0) return true;
+    }
+    return false;
+}
+
+/* X.class: a Class<X>. */
 static Type check_class_lit(Sema *S, Expr *e) {
     Expr *t = e->as.class_lit.type;
     Type bt;
     if (t->kind == EXPR_NAME && builtin_type(t->as.name, &bt)) {
-        error(S, e->span, "'.class' is not supported for builtin type '%s'", type_name(bt));
-        return set_type(e, ty(TY_ERROR));
+        return set_type(e, ty_generic(S->class_cls, &bt, 1));
     }
     const char *path = expr_path(S, t);
     ClassSym *c = NULL;
@@ -1848,8 +1867,8 @@ static Type check_class_lit(Sema *S, Expr *e) {
     }
     bool filter_class = c->library != LIB_NONE && strncmp(c->qualified, "coil.security.", 14) == 0 &&
                         strlen(c->qualified) > 6 && strcmp(c->qualified + strlen(c->qualified) - 6, "Filter") == 0;
-    if (c->library != LIB_NONE && !filter_class) {
-        error(S, e->span, "'.class' is only supported for project classes, not '%s'", class_label(c));
+    if (c->library != LIB_NONE && !filter_class && !is_value_class(c)) {
+        error(S, e->span, "'.class' is only supported for builtin types, dates, UUID and project classes, not '%s'", class_label(c));
         return set_type(e, ty(TY_ERROR));
     }
     if (!c->is_public && strcmp(c->package, S->file->package) != 0) {
@@ -2247,6 +2266,11 @@ static bool only_reads(const MethodSym *m) {
                                            "NimbusJwtDecoder.SecretKeyJwtDecoderBuilder",
                                            "NimbusJwtEncoder.KeyPairJwtEncoderBuilder",
                                            "NimbusJwtDecoder.PublicKeyJwtDecoderBuilder",
+                                           "NimbusJwtDecoder.JwkSourceJwtDecoderBuilder",
+                                           "RSAKey.Builder",
+                                           "ClientRegistration.Builder",
+                                           "ECKey.Builder",
+                                           "AKPKey.Builder",
                                            "KeyPairGenerator",
                                            "Signature",
                                            NULL};
@@ -2409,9 +2433,9 @@ static Type check_call(Sema *S, Expr *e) {
     }
     if (target == S->coil_app_cls && sv_eq_cstr(name, "run") && r.targs) {
         Type app = r.targs[0];
-        if (app.kind == TY_OBJECT && app.cls->library == LIB_NONE && !app.cls->is_application) {
-            error(S, args->items[0]->span,
-                  "'%s' is not an @Application class; annotate it with @Application to run it", app.cls->qualified);
+        if (app.kind != TY_ERROR && !(app.kind == TY_OBJECT && app.cls->is_application)) {
+            error(S, args->items[0]->span, "'%s' is not an @Application class%s", type_name(app),
+                  app.kind == TY_OBJECT && app.cls->library == LIB_NONE ? "; annotate it with @Application to run it" : "");
             return set_type(e, ty(TY_ERROR));
         }
     }
@@ -4179,6 +4203,22 @@ static const char *const jpa_members[] = {
     CRUD_MEMBERS, "abstract List<T> findAll(Sort)", "abstract Page<T> findAll(Pageable)", NULL,
 };
 
+#define RESULT_GETTER(T, N) T " get" N "(String)", T " get" N "(Int)"
+static const char *const result_set_members[] = {
+    RESULT_GETTER("String", "String"), RESULT_GETTER("Int", "Int"), RESULT_GETTER("Double", "Double"),
+    RESULT_GETTER("Float", "Float"), RESULT_GETTER("Boolean", "Boolean"), RESULT_GETTER("Date", "Date"),
+    RESULT_GETTER("DateTime", "DateTime"), RESULT_GETTER("Instant", "Instant"), RESULT_GETTER("UUID", "UUID"),
+    RESULT_GETTER("Object", "Object"), "Int findColumn(String)", "Int getColumnCount()", "String getColumnLabel(Int)",
+    "Int getRow()", "String toString()", "Int hashCode()", "Boolean equals(ResultSet)", NULL,
+};
+static const char *const row_mapper_members[] = {"abstract T mapRow(ResultSet, Int)", NULL};
+static const char *const jdbc_members[] = {
+    "void execute(String)", "Int update(String, Object...)", "<T> List<Int> batchUpdate(String, List<List<T>>)",
+    "<T> List<T> query(String, RowMapper<T>, Object...)", "<T> T queryForObject(String, RowMapper<T>, Object...)",
+    "<T> T queryForObject(String, Class<T>, Object...)", "<T> List<T> queryForList(String, Class<T>, Object...)",
+    "List<Map<String, Object>> queryForList(String, Object...)", "Map<String, Object> queryForMap(String, Object...)",
+    "String toString()", "Int hashCode()", "Boolean equals(JdbcTemplate)", NULL,
+};
 static const LibDef data_defs[] = {
     {"Sort", "Sort", "coil.data.Sort", "::coil::data::Sort", {0}, 0, NULL, false, sort_members, false, NULL, false},
     {"Pageable", "Pageable", "coil.data.Pageable", "::coil::data::Pageable", {0}, 0, NULL, false, pageable_members,
@@ -4190,6 +4230,12 @@ static const LibDef data_defs[] = {
      NULL, true, crud_members, false, NULL, true},
     {"JpaRepository", "JpaRepository", "coil.data.JpaRepository", "::coil::data::JpaRepository", {"T", "ID"}, 2,
      "CrudRepository<T, ID>", true, jpa_members, false, NULL, true},
+    {"ResultSet", "ResultSet", "coil.data.ResultSet", "::coil::data::ResultSet", {0}, 0, NULL, false, result_set_members,
+     false, NULL, false},
+    {"RowMapper", "RowMapper", "coil.data.RowMapper", "::coil::data::RowMapper", {"T"}, 1, NULL, true, row_mapper_members,
+     false, NULL, true},
+    {"JdbcTemplate", "JdbcTemplate", "coil.data.JdbcTemplate", "::coil::data::JdbcTemplate", {0}, 0, NULL, false,
+     jdbc_members, false, NULL, false},
 };
 
 /* coil.security (runtime/include/coil/security/security.hpp). */
@@ -4441,7 +4487,7 @@ static const char *const jwt_decoder_members[] = {"abstract Jwt decode(String)",
 static const char *const nimbus_encoder_members[] = {
     "static NimbusJwtEncoder.SecretKeyJwtEncoderBuilder withSecretKey(String)",
     "static NimbusJwtEncoder.KeyPairJwtEncoderBuilder withKeyPair(PublicKey, PrivateKey)",
-    "Jwt encode(JwtEncoderParameters)",
+    "NimbusJwtEncoder(JWKSource)", "Jwt encode(JwtEncoderParameters)",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtEncoder)", NULL,
 };
 static const char *const secret_encoder_builder_members[] = {
@@ -4459,11 +4505,93 @@ static const char *const key_decoder_builder_members[] = {
 static const char *const nimbus_decoder_members[] = {
     "static NimbusJwtDecoder.SecretKeyJwtDecoderBuilder withSecretKey(String)",
     "static NimbusJwtDecoder.PublicKeyJwtDecoderBuilder withPublicKey(PublicKey)", "Jwt decode(String)",
+    "static NimbusJwtDecoder.JwkSourceJwtDecoderBuilder withJwkSource(JWKSource)",
+    "static NimbusJwtDecoder.JwkSourceJwtDecoderBuilder withJwkSetUri(String)",
+    "static NimbusJwtDecoder.JwkSourceJwtDecoderBuilder withIssuerLocation(String)",
+    "void setJwtValidator(OAuth2TokenValidator<Jwt>)",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder)", NULL,
 };
 static const char *const secret_decoder_builder_members[] = {
     "NimbusJwtDecoder.SecretKeyJwtDecoderBuilder macAlgorithm(MacAlgorithm)", "NimbusJwtDecoder build()",
     "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder.SecretKeyJwtDecoderBuilder)", NULL,
+};
+
+static const char *const source_decoder_builder_members[] = {
+    "NimbusJwtDecoder.JwkSourceJwtDecoderBuilder jwsAlgorithm(SignatureAlgorithm)", "NimbusJwtDecoder build()",
+    "String toString()", "Int hashCode()", "Boolean equals(NimbusJwtDecoder.JwkSourceJwtDecoderBuilder)", NULL,
+};
+/* Validators and JSON Web Keys (runtime/include/coil/security/jwk.hpp). */
+#define JWT_VALIDATE(C)                                                                                    \
+    "OAuth2TokenValidatorResult validate(Jwt)", "String toString()", "Int hashCode()", "Boolean equals(" C ")", NULL
+static const char *const timestamp_validator_members[] = {
+    "JwtTimestampValidator()", "JwtTimestampValidator(Duration)", JWT_VALIDATE("JwtTimestampValidator"),
+};
+static const char *const issuer_validator_members[] = {"JwtIssuerValidator(String)", JWT_VALIDATE("JwtIssuerValidator")};
+static const char *const audience_validator_members[] = {
+    "JwtAudienceValidator(String)", JWT_VALIDATE("JwtAudienceValidator"),
+};
+static const char *const claim_validator_members[] = {
+    "JwtClaimValidator(String, Predicate<T>)", JWT_VALIDATE("JwtClaimValidator<T>"),
+};
+static const char *const jwt_validators_members[] = {
+    "static OAuth2TokenValidator<Jwt> createDefault()", "static OAuth2TokenValidator<Jwt> createDefaultWithIssuer(String)",
+    "static OAuth2TokenValidator<Jwt> createDefaultWithValidators(OAuth2TokenValidator<Jwt>...)", NULL,
+};
+#define JWK_MEMBERS                                                                                        \
+    "String getKeyID()", "String getKeyUse()", "SignatureAlgorithm getAlgorithm()", "String getKeyType()",  \
+        "Boolean isPrivate()", "PublicKey toPublicKey()", "PrivateKey toPrivateKey()", "JWK toPublicJWK()", \
+        "Map<String, Object> toJSONObject()", "String toJSONString()"
+static const char *const jwk_members[] = {"static JWK parse(String)", JWK_MEMBERS, NULL};
+#define JWK_KEY(C) {JWK_MEMBERS, "String toString()", "Int hashCode()", "Boolean equals(" C ")", NULL}
+#define JWK_BUILDER(C)                                                                                     \
+    {"Builder(PublicKey)", C ".Builder privateKey(PrivateKey)", C ".Builder keyID(String)",                \
+     C ".Builder algorithm(SignatureAlgorithm)", C ".Builder keyUse(String)", C " build()",               \
+     "String toString()", "Int hashCode()", "Boolean equals(" C ".Builder)", NULL}
+static const char *const rsa_key_members[] = JWK_KEY("RSAKey");
+static const char *const ec_key_members[] = JWK_KEY("ECKey");
+static const char *const akp_key_members[] = JWK_KEY("AKPKey");
+static const char *const rsa_key_builder_members[] = JWK_BUILDER("RSAKey");
+static const char *const ec_key_builder_members[] = JWK_BUILDER("ECKey");
+static const char *const akp_key_builder_members[] = JWK_BUILDER("AKPKey");
+static const char *const jwk_set_members[] = {
+    "JWKSet(JWK...)", "static JWKSet parse(String)", "List<JWK> getKeys()", "JWK getKeyByKeyId(String)",
+    "JWKSet toPublicJWKSet()", "Map<String, Object> toJSONObject()", "Map<String, Object> toJSONObject(Boolean)",
+    "String toString()", "Int hashCode()", "Boolean equals(JWKSet)", NULL,
+};
+static const char *const no_jwk_members[] = {NULL};
+static const char *const jwt_decoders_members[] = {"static JwtDecoder fromIssuerLocation(String)", NULL};
+static const char *const immutable_jwk_set_members[] = {
+    "ImmutableJWKSet(JWKSet)", "JWKSet getJWKSet()", "String toString()", "Int hashCode()",
+    "Boolean equals(ImmutableJWKSet)", NULL,
+};
+
+/* coil.security.oauth2: what JWTs, resource servers and logins share. */
+static const char *const oauth2_error_members[] = {
+    "OAuth2Error(String)", "OAuth2Error(String, String, String)", "String getErrorCode()", "String getDescription()",
+    "String getUri()", "String toString()", "Int hashCode()", "Boolean equals(OAuth2Error)", NULL,
+};
+static const char *const validator_result_members[] = {
+    "static OAuth2TokenValidatorResult success()", "static OAuth2TokenValidatorResult failure(OAuth2Error...)",
+    "Boolean hasErrors()", "List<OAuth2Error> getErrors()", "String toString()", "Int hashCode()",
+    "Boolean equals(OAuth2TokenValidatorResult)", NULL,
+};
+static const char *const token_validator_members[] = {"abstract OAuth2TokenValidatorResult validate(T)", NULL};
+static const char *const delegating_validator_members[] = {
+    "DelegatingOAuth2TokenValidator(OAuth2TokenValidator<T>...)", "OAuth2TokenValidatorResult validate(T)",
+    "String toString()", "Int hashCode()", "Boolean equals(DelegatingOAuth2TokenValidator<T>)", NULL,
+};
+#define OAUTH2_CLASS(display, name, cpp, super, members, fields, iface)                                     \
+    {display, name, "coil.security.oauth2." display, "::coil::security::oauth2::" cpp, {0}, 0, super, iface, members, \
+     false, fields, iface}
+static const LibDef oauth2_defs[] = {
+    OAUTH2_CLASS("OAuth2Error", "OAuth2Error", "OAuth2Error", NULL, oauth2_error_members, NULL, false),
+    OAUTH2_CLASS("OAuth2TokenValidatorResult", "OAuth2TokenValidatorResult", "OAuth2TokenValidatorResult", NULL,
+                 validator_result_members, NULL, false),
+    {"OAuth2TokenValidator", "OAuth2TokenValidator", "coil.security.oauth2.OAuth2TokenValidator",
+     "::coil::security::oauth2::OAuth2TokenValidator", {"T"}, 1, NULL, true, token_validator_members, false, NULL, true},
+    {"DelegatingOAuth2TokenValidator", "DelegatingOAuth2TokenValidator",
+     "coil.security.oauth2.DelegatingOAuth2TokenValidator", "::coil::security::oauth2::DelegatingOAuth2TokenValidator",
+     {"T"}, 1, "OAuth2TokenValidator<T>", false, delegating_validator_members, false, NULL, false},
 };
 
 #define JWT_CLASS(display, name, cpp, super, members, fields, iface)                                             \
@@ -4494,6 +4622,32 @@ static const LibDef jwt_defs[] = {
               false),
     JWT_CLASS("NimbusJwtDecoder.SecretKeyJwtDecoderBuilder", "SecretKeyJwtDecoderBuilder", "SecretKeyJwtDecoderBuilder",
               NULL, secret_decoder_builder_members, NULL, false),
+    JWT_CLASS("NimbusJwtDecoder.JwkSourceJwtDecoderBuilder", "JwkSourceJwtDecoderBuilder", "JwkSourceJwtDecoderBuilder",
+              NULL, source_decoder_builder_members, NULL, false),
+    JWT_CLASS("JwtTimestampValidator", "JwtTimestampValidator", "JwtTimestampValidator", "OAuth2TokenValidator<Jwt>",
+              timestamp_validator_members, NULL, false),
+    JWT_CLASS("JwtIssuerValidator", "JwtIssuerValidator", "JwtIssuerValidator", "OAuth2TokenValidator<Jwt>",
+              issuer_validator_members, NULL, false),
+    JWT_CLASS("JwtAudienceValidator", "JwtAudienceValidator", "JwtAudienceValidator", "OAuth2TokenValidator<Jwt>",
+              audience_validator_members, NULL, false),
+    {"JwtClaimValidator", "JwtClaimValidator", "coil.security.jwt.JwtClaimValidator",
+     "::coil::security::jwt::JwtClaimValidator", {"T"}, 1, "OAuth2TokenValidator<Jwt>", false, claim_validator_members,
+     false, NULL, false},
+    {"JwtValidators", "JwtValidators", "coil.security.jwt.JwtValidators", "::coil::security::jwt::JwtValidators", {0}, 0,
+     NULL, false, jwt_validators_members, true, NULL, false},
+    {"JwtDecoders", "JwtDecoders", "coil.security.jwt.JwtDecoders", "::coil::security::jwt::JwtDecoders", {0}, 0, NULL,
+     false, jwt_decoders_members, true, NULL, false},
+    JWT_CLASS("JWK", "JWK", "JWK", NULL, jwk_members, NULL, true),
+    JWT_CLASS("RSAKey", "RSAKey", "RSAKey", "JWK", rsa_key_members, NULL, false),
+    JWT_CLASS("ECKey", "ECKey", "ECKey", "JWK", ec_key_members, NULL, false),
+    JWT_CLASS("AKPKey", "AKPKey", "AKPKey", "JWK", akp_key_members, NULL, false),
+    JWT_CLASS("RSAKey.Builder", "Builder", "RSAKeyBuilder", NULL, rsa_key_builder_members, NULL, false),
+    JWT_CLASS("ECKey.Builder", "Builder", "ECKeyBuilder", NULL, ec_key_builder_members, NULL, false),
+    JWT_CLASS("AKPKey.Builder", "Builder", "AKPKeyBuilder", NULL, akp_key_builder_members, NULL, false),
+    JWT_CLASS("JWKSet", "JWKSet", "JWKSet", NULL, jwk_set_members, NULL, false),
+    JWT_CLASS("JWKSource", "JWKSource", "JWKSource", NULL, no_jwk_members, NULL, true),
+    JWT_CLASS("ImmutableJWKSet", "ImmutableJWKSet", "ImmutableJWKSet", "JWKSource", immutable_jwk_set_members, NULL,
+              false),
 };
 
 static const LibDef util_defs[] = {
@@ -4724,6 +4878,10 @@ static const char *const anonymous_token_members[] = {
     "AnonymousAuthenticationToken(String, Object, Collection<GrantedAuthority>)", "Int getKeyHash()",
     TOKEN_MEMBERS("AnonymousAuthenticationToken"), NULL,
 };
+static const char *const remember_me_token_members[] = {
+    "RememberMeAuthenticationToken(String, Object, Collection<GrantedAuthority>)", "Int getKeyHash()",
+    TOKEN_MEMBERS("RememberMeAuthenticationToken"), NULL,
+};
 static const char *const user_members[] = {
     "User(String, String, Collection<GrantedAuthority>)",
     "User(String, String, Boolean, Boolean, Boolean, Boolean, Collection<GrantedAuthority>)",
@@ -4837,6 +4995,8 @@ static const LibDef security_auth_defs[] = {
               "UsernamePasswordAuthenticationToken", "Authentication", false, password_token_members, false, NULL),
     SEC_CLASS("AnonymousAuthenticationToken", "AnonymousAuthenticationToken", "AnonymousAuthenticationToken",
               "Authentication", false, anonymous_token_members, false, NULL),
+    SEC_CLASS("RememberMeAuthenticationToken", "RememberMeAuthenticationToken", "RememberMeAuthenticationToken",
+              "Authentication", false, remember_me_token_members, false, NULL),
     SEC_CLASS("User", "User", "User", "UserDetails", false, user_members, false, NULL),
     SEC_CLASS("User.UserBuilder", "UserBuilder", "UserBuilder", NULL, false, user_builder_members, false, NULL),
     SEC_CLASS("InMemoryUserDetailsManager", "InMemoryUserDetailsManager", "InMemoryUserDetailsManager",
@@ -4891,6 +5051,165 @@ static const LibDef jwt_auth_defs[] = {
               jwt_converter_members, NULL, false),
 };
 
+/* OAuth2 and OpenID Connect logins (runtime/include/coil/security/oauth2.hpp). */
+static const char *const client_auth_method_members[] = {
+    "ClientAuthenticationMethod(String)", "String getValue()", LIB_OBJECT_MEMBERS("ClientAuthenticationMethod"), NULL,
+};
+static const char *const client_auth_method_fields[] = {
+    "ClientAuthenticationMethod CLIENT_SECRET_BASIC", "ClientAuthenticationMethod CLIENT_SECRET_POST",
+    "ClientAuthenticationMethod NONE", NULL,
+};
+static const char *const grant_type_members[] = {
+    "AuthorizationGrantType(String)", "String getValue()", LIB_OBJECT_MEMBERS("AuthorizationGrantType"), NULL,
+};
+static const char *const grant_type_fields[] = {"AuthorizationGrantType AUTHORIZATION_CODE", NULL};
+static const char *const client_registration_members[] = {
+    "static ClientRegistration.Builder withRegistrationId(String)", "String getRegistrationId()", "String getClientId()",
+    "String getClientName()", "String getRedirectUri()", "Set<String> getScopes()",
+    LIB_OBJECT_MEMBERS("ClientRegistration"), NULL,
+};
+#define CLIENT(M) "ClientRegistration.Builder " M
+static const char *const client_builder_members[] = {
+    CLIENT("registrationId(String)"), CLIENT("clientId(String)"), CLIENT("clientSecret(String)"),
+    CLIENT("clientName(String)"), CLIENT("redirectUri(String)"), CLIENT("authorizationUri(String)"),
+    CLIENT("tokenUri(String)"), CLIENT("userInfoUri(String)"), CLIENT("userNameAttributeName(String)"),
+    CLIENT("jwkSetUri(String)"), CLIENT("issuerUri(String)"), CLIENT("scope(String...)"),
+    CLIENT("clientAuthenticationMethod(ClientAuthenticationMethod)"), CLIENT("authorizationGrantType(AuthorizationGrantType)"),
+    "ClientRegistration build()", LIB_OBJECT_MEMBERS("ClientRegistration.Builder"), NULL,
+};
+#undef CLIENT
+static const char *const client_registrations_members[] = {
+    "static ClientRegistration.Builder fromIssuerLocation(String)", NULL,
+};
+static const char *const common_provider_members[] = {
+    "ClientRegistration.Builder getBuilder(String)", LIB_OBJECT_MEMBERS("CommonOAuth2Provider"), NULL,
+};
+static const char *const common_provider_fields[] = {"CommonOAuth2Provider GOOGLE", "CommonOAuth2Provider GITHUB", NULL};
+static const char *const client_repository_members[] = {"abstract ClientRegistration findByRegistrationId(String)", NULL};
+static const char *const in_memory_clients_members[] = {
+    "InMemoryClientRegistrationRepository(ClientRegistration...)", "ClientRegistration findByRegistrationId(String)",
+    LIB_OBJECT_MEMBERS("InMemoryClientRegistrationRepository"), NULL,
+};
+static const char *const oauth2_user_members[] = {
+    "abstract String getName()", "abstract Map<String, Object> getAttributes()",
+    "abstract Collection<GrantedAuthority> getAuthorities()", "Object getAttribute(String)", NULL,
+};
+#define OIDC_CLAIMS                                                                                               \
+    "Object getAttribute(String)", "Map<String, Object> getClaims()", "String getSubject()", "String getEmail()", \
+        "String getFullName()", "String getPreferredUsername()", "String getPicture()"
+static const char *const oidc_user_members[] = {
+    "abstract String getName()", "abstract Map<String, Object> getAttributes()",
+    "abstract Collection<GrantedAuthority> getAuthorities()", "abstract Jwt getIdToken()", OIDC_CLAIMS, NULL,
+};
+static const char *const default_oauth2_user_members[] = {
+    "DefaultOAuth2User(Collection<GrantedAuthority>, Map<String, Object>, String)", "String getName()",
+    "Map<String, Object> getAttributes()", "Collection<GrantedAuthority> getAuthorities()", "Object getAttribute(String)",
+    LIB_OBJECT_MEMBERS("DefaultOAuth2User"), NULL,
+};
+static const char *const default_oidc_user_members[] = {
+    "DefaultOidcUser(Collection<GrantedAuthority>, Jwt)", "String getName()", "Map<String, Object> getAttributes()",
+    "Collection<GrantedAuthority> getAuthorities()", "Jwt getIdToken()", OIDC_CLAIMS,
+    LIB_OBJECT_MEMBERS("DefaultOidcUser"), NULL,
+};
+static const char *const access_token_members[] = {
+    "String getTokenValue()", "Instant getExpiresAt()", "Set<String> getScopes()", LIB_OBJECT_MEMBERS("OAuth2AccessToken"), NULL,
+};
+static const char *const oauth2_request_members[] = {
+    "ClientRegistration getClientRegistration()", "OAuth2AccessToken getAccessToken()",
+    LIB_OBJECT_MEMBERS("OAuth2UserRequest"), NULL,
+};
+static const char *const oidc_request_members[] = {
+    "ClientRegistration getClientRegistration()", "OAuth2AccessToken getAccessToken()", "Jwt getIdToken()",
+    LIB_OBJECT_MEMBERS("OidcUserRequest"), NULL,
+};
+static const char *const user_service_members[] = {"abstract U loadUser(R)", NULL};
+static const char *const default_user_service_members[] = {
+    "DefaultOAuth2UserService()", "OAuth2User loadUser(OAuth2UserRequest)", LIB_OBJECT_MEMBERS("DefaultOAuth2UserService"), NULL,
+};
+static const char *const oidc_user_service_members[] = {
+    "OidcUserService()", "OidcUser loadUser(OidcUserRequest)", LIB_OBJECT_MEMBERS("OidcUserService"), NULL,
+};
+static const char *const oauth2_token_members[] = {
+    "OAuth2AuthenticationToken(Object, Collection<GrantedAuthority>, String)", "String getAuthorizedClientRegistrationId()",
+    TOKEN_MEMBERS("OAuth2AuthenticationToken"), NULL,
+};
+static const LibDef oauth2_client_defs[] = {
+    OAUTH2_CLASS("ClientAuthenticationMethod", "ClientAuthenticationMethod", "ClientAuthenticationMethod", NULL,
+                 client_auth_method_members, client_auth_method_fields, false),
+    OAUTH2_CLASS("AuthorizationGrantType", "AuthorizationGrantType", "AuthorizationGrantType", NULL, grant_type_members,
+                 grant_type_fields, false),
+    OAUTH2_CLASS("ClientRegistration", "ClientRegistration", "ClientRegistration", NULL, client_registration_members, NULL,
+                 false),
+    OAUTH2_CLASS("ClientRegistration.Builder", "Builder", "ClientRegistrationBuilder", NULL, client_builder_members, NULL,
+                 false),
+    {"ClientRegistrations", "ClientRegistrations", "coil.security.oauth2.ClientRegistrations",
+     "::coil::security::oauth2::ClientRegistrations", {0}, 0, NULL, false, client_registrations_members, true, NULL, false},
+    OAUTH2_CLASS("CommonOAuth2Provider", "CommonOAuth2Provider", "CommonOAuth2Provider", NULL, common_provider_members,
+                 common_provider_fields, false),
+    OAUTH2_CLASS("ClientRegistrationRepository", "ClientRegistrationRepository", "ClientRegistrationRepository", NULL,
+                 client_repository_members, NULL, true),
+    OAUTH2_CLASS("InMemoryClientRegistrationRepository", "InMemoryClientRegistrationRepository",
+                 "InMemoryClientRegistrationRepository", "ClientRegistrationRepository", in_memory_clients_members, NULL, false),
+    OAUTH2_CLASS("OAuth2User", "OAuth2User", "OAuth2User", "Principal", oauth2_user_members, NULL, true),
+    OAUTH2_CLASS("OidcUser", "OidcUser", "OidcUser", "OAuth2User", oidc_user_members, NULL, true),
+    OAUTH2_CLASS("DefaultOAuth2User", "DefaultOAuth2User", "DefaultOAuth2User", "OAuth2User", default_oauth2_user_members,
+                 NULL, false),
+    OAUTH2_CLASS("DefaultOidcUser", "DefaultOidcUser", "DefaultOidcUser", "OidcUser", default_oidc_user_members, NULL, false),
+    OAUTH2_CLASS("OAuth2AccessToken", "OAuth2AccessToken", "OAuth2AccessToken", NULL, access_token_members, NULL, false),
+    OAUTH2_CLASS("OAuth2UserRequest", "OAuth2UserRequest", "OAuth2UserRequest", NULL, oauth2_request_members, NULL, false),
+    OAUTH2_CLASS("OidcUserRequest", "OidcUserRequest", "OidcUserRequest", NULL, oidc_request_members, NULL, false),
+    {"OAuth2UserService", "OAuth2UserService", "coil.security.oauth2.OAuth2UserService",
+     "::coil::security::oauth2::OAuth2UserService", {"R", "U"}, 2, NULL, true, user_service_members, false, NULL, true},
+    OAUTH2_CLASS("DefaultOAuth2UserService", "DefaultOAuth2UserService", "DefaultOAuth2UserService",
+                 "OAuth2UserService<OAuth2UserRequest, OAuth2User>", default_user_service_members, NULL, false),
+    OAUTH2_CLASS("OidcUserService", "OidcUserService", "OidcUserService", "OAuth2UserService<OidcUserRequest, OidcUser>",
+                 oidc_user_service_members, NULL, false),
+    OAUTH2_CLASS("OAuth2AuthenticationToken", "OAuth2AuthenticationToken", "OAuth2AuthenticationToken", "Authentication",
+                 oauth2_token_members, NULL, false),
+};
+
+/* What a program can answer itself (runtime/include/coil/security/handlers.hpp). */
+static const char *const entry_point_members[] = {"abstract void commence(Request, Response, AuthenticationException)", NULL};
+static const char *const denied_handler_members[] = {"abstract void handle(Request, Response, AccessDeniedException)", NULL};
+static const char *const success_handler_members[] = {
+    "abstract void onAuthenticationSuccess(Request, Response, Authentication)", NULL,
+};
+static const char *const failure_handler_members[] = {
+    "abstract void onAuthenticationFailure(Request, Response, AuthenticationException)", NULL,
+};
+static const char *const logout_success_handler_members[] = {
+    "abstract void onLogoutSuccess(Request, Response, Authentication)", NULL,
+};
+static const char *const logout_handler_members[] = {"abstract void logout(Request, Response, Authentication)", NULL};
+static const char *const status_entry_point_members[] = {
+    "HttpStatusEntryPoint(Int)", "void commence(Request, Response, AuthenticationException)",
+    LIB_OBJECT_MEMBERS("HttpStatusEntryPoint"), NULL,
+};
+static const char *const login_entry_point_members[] = {
+    "LoginUrlAuthenticationEntryPoint(String)", "void commence(Request, Response, AuthenticationException)",
+    LIB_OBJECT_MEMBERS("LoginUrlAuthenticationEntryPoint"), NULL,
+};
+static const char *const status_logout_handler_members[] = {
+    "HttpStatusReturningLogoutSuccessHandler()", "HttpStatusReturningLogoutSuccessHandler(Int)",
+    "void onLogoutSuccess(Request, Response, Authentication)",
+    LIB_OBJECT_MEMBERS("HttpStatusReturningLogoutSuccessHandler"), NULL,
+};
+#define HANDLER(N, members) SEC_CLASS(N, N, N, NULL, true, members, false, NULL)
+#define HANDLER_CLASS(N, iface, members) SEC_CLASS(N, N, N, iface, false, members, false, NULL)
+static const LibDef handler_defs[] = {
+    HANDLER("AuthenticationEntryPoint", entry_point_members),
+    HANDLER("AccessDeniedHandler", denied_handler_members),
+    HANDLER("AuthenticationSuccessHandler", success_handler_members),
+    HANDLER("AuthenticationFailureHandler", failure_handler_members),
+    HANDLER("LogoutSuccessHandler", logout_success_handler_members),
+    HANDLER("LogoutHandler", logout_handler_members),
+    HANDLER_CLASS("HttpStatusEntryPoint", "AuthenticationEntryPoint", status_entry_point_members),
+    HANDLER_CLASS("LoginUrlAuthenticationEntryPoint", "AuthenticationEntryPoint", login_entry_point_members),
+    HANDLER_CLASS("HttpStatusReturningLogoutSuccessHandler", "LogoutSuccessHandler", status_logout_handler_members),
+};
+#undef HANDLER
+#undef HANDLER_CLASS
+
 /* HttpSecurity and its configurers (runtime/include/coil/security/websecurity.hpp). */
 static const char *const customizer_members[] = {"abstract void customize(T)", "static Customizer<T> withDefaults()", NULL};
 #define CONFIGURER_MEMBERS(C) "HttpSecurity disable()", LIB_OBJECT_MEMBERS(C)
@@ -4903,16 +5222,19 @@ static const char *const cors_configurer_members[] = {
     "CorsConfigurer configurationSource(CorsConfigurationSource)", CONFIGURER_MEMBERS("CorsConfigurer"), NULL,
 };
 static const char *const basic_configurer_members[] = {
-    "HttpBasicConfigurer realmName(String)", CONFIGURER_MEMBERS("HttpBasicConfigurer"), NULL,
+    "HttpBasicConfigurer realmName(String)", "HttpBasicConfigurer authenticationEntryPoint(AuthenticationEntryPoint)",
+    CONFIGURER_MEMBERS("HttpBasicConfigurer"), NULL,
 };
 static const char *const form_configurer_members[] = {
     "FormLoginConfigurer loginPage(String)", "FormLoginConfigurer loginProcessingUrl(String)",
     "FormLoginConfigurer defaultSuccessUrl(String)", "FormLoginConfigurer defaultSuccessUrl(String, Boolean)",
-    "FormLoginConfigurer failureUrl(String)", "FormLoginConfigurer usernameParameter(String)",
+    "FormLoginConfigurer failureUrl(String)", "FormLoginConfigurer successHandler(AuthenticationSuccessHandler)",
+    "FormLoginConfigurer failureHandler(AuthenticationFailureHandler)", "FormLoginConfigurer usernameParameter(String)",
     "FormLoginConfigurer passwordParameter(String)", "FormLoginConfigurer permitAll()",
     "FormLoginConfigurer permitAll(Boolean)", CONFIGURER_MEMBERS("FormLoginConfigurer"), NULL,
 };
 static const char *const logout_configurer_members[] = {
+    "LogoutConfigurer logoutSuccessHandler(LogoutSuccessHandler)", "LogoutConfigurer addLogoutHandler(LogoutHandler)",
     "LogoutConfigurer logoutUrl(String)", "LogoutConfigurer logoutSuccessUrl(String)",
     "LogoutConfigurer invalidateHttpSession(Boolean)", "LogoutConfigurer clearAuthentication(Boolean)",
     "LogoutConfigurer deleteCookies(String...)", "LogoutConfigurer permitAll()", "LogoutConfigurer permitAll(Boolean)",
@@ -4935,7 +5257,31 @@ static const char *const session_configurer_members[] = {
     CONFIGURER_MEMBERS("SessionManagementConfigurer"), NULL,
 };
 static const char *const exception_configurer_members[] = {
-    "ExceptionHandlingConfigurer accessDeniedPage(String)", CONFIGURER_MEMBERS("ExceptionHandlingConfigurer"), NULL,
+    "ExceptionHandlingConfigurer accessDeniedPage(String)",
+    "ExceptionHandlingConfigurer accessDeniedHandler(AccessDeniedHandler)",
+    "ExceptionHandlingConfigurer authenticationEntryPoint(AuthenticationEntryPoint)",
+    CONFIGURER_MEMBERS("ExceptionHandlingConfigurer"), NULL,
+};
+static const char *const remember_me_members[] = {
+    "RememberMeConfigurer key(String)", "RememberMeConfigurer tokenValiditySeconds(Int)",
+    "RememberMeConfigurer rememberMeParameter(String)", "RememberMeConfigurer rememberMeCookieName(String)",
+    "RememberMeConfigurer rememberMeCookieDomain(String)", "RememberMeConfigurer useSecureCookie(Boolean)",
+    "RememberMeConfigurer alwaysRemember(Boolean)", "RememberMeConfigurer userDetailsService(UserDetailsService)",
+    CONFIGURER_MEMBERS("RememberMeConfigurer"), NULL,
+};
+static const char *const user_info_config_members[] = {
+    "OAuth2LoginConfigurer.UserInfoEndpointConfig userService(OAuth2UserService<OAuth2UserRequest, OAuth2User>)",
+    "OAuth2LoginConfigurer.UserInfoEndpointConfig oidcUserService(OAuth2UserService<OidcUserRequest, OidcUser>)",
+    LIB_OBJECT_MEMBERS("OAuth2LoginConfigurer.UserInfoEndpointConfig"), NULL,
+};
+static const char *const oauth2_login_members[] = {
+    "OAuth2LoginConfigurer clientRegistrationRepository(ClientRegistrationRepository)",
+    "OAuth2LoginConfigurer userInfoEndpoint(Customizer<OAuth2LoginConfigurer.UserInfoEndpointConfig>)",
+    "OAuth2LoginConfigurer loginPage(String)", "OAuth2LoginConfigurer defaultSuccessUrl(String)",
+    "OAuth2LoginConfigurer defaultSuccessUrl(String, Boolean)", "OAuth2LoginConfigurer failureUrl(String)",
+    "OAuth2LoginConfigurer successHandler(AuthenticationSuccessHandler)",
+    "OAuth2LoginConfigurer failureHandler(AuthenticationFailureHandler)", "OAuth2LoginConfigurer permitAll()",
+    CONFIGURER_MEMBERS("OAuth2LoginConfigurer"), NULL,
 };
 static const char *const anonymous_configurer_members[] = {CONFIGURER_MEMBERS("AnonymousConfigurer"), NULL};
 static const char *const jwt_configurer_members[] = {
@@ -4945,12 +5291,14 @@ static const char *const jwt_configurer_members[] = {
 };
 static const char *const resource_server_members[] = {
     "OAuth2ResourceServerConfigurer jwt(Customizer<OAuth2ResourceServerConfigurer.JwtConfigurer>)",
+    "OAuth2ResourceServerConfigurer authenticationEntryPoint(AuthenticationEntryPoint)",
+    "OAuth2ResourceServerConfigurer accessDeniedHandler(AccessDeniedHandler)",
     CONFIGURER_MEMBERS("OAuth2ResourceServerConfigurer"), NULL,
 };
 #define REGISTRY "AuthorizeHttpRequestsConfigurer.AuthorizationManagerRequestMatcherRegistry"
 static const char *const authorized_url_members[] = {
     REGISTRY " permitAll()", REGISTRY " denyAll()", REGISTRY " authenticated()", REGISTRY " fullyAuthenticated()",
-    REGISTRY " anonymous()", REGISTRY " hasRole(String)", REGISTRY " hasAnyRole(String...)",
+    REGISTRY " rememberMe()", REGISTRY " anonymous()", REGISTRY " hasRole(String)", REGISTRY " hasAnyRole(String...)",
     REGISTRY " hasAuthority(String)", REGISTRY " hasAnyAuthority(String...)",
     LIB_OBJECT_MEMBERS("AuthorizeHttpRequestsConfigurer.AuthorizedUrl"), NULL,
 };
@@ -4969,6 +5317,8 @@ static const char *const http_security_members[] = {
     "HttpSecurity headers(Customizer<HeadersConfigurer>)",
     "HttpSecurity sessionManagement(Customizer<SessionManagementConfigurer>)",
     "HttpSecurity exceptionHandling(Customizer<ExceptionHandlingConfigurer>)",
+    "HttpSecurity oauth2Login(Customizer<OAuth2LoginConfigurer>)",
+    "HttpSecurity rememberMe(Customizer<RememberMeConfigurer>)",
     "HttpSecurity anonymous(Customizer<AnonymousConfigurer>)",
     "HttpSecurity oauth2ResourceServer(Customizer<OAuth2ResourceServerConfigurer>)",
     "HttpSecurity securityMatcher(String...)", "HttpSecurity userDetailsService(UserDetailsService)",
@@ -5004,6 +5354,12 @@ static const LibDef security_config_defs[] = {
               "AbstractHttpConfigurer", false, session_configurer_members, false, NULL),
     SEC_CLASS("ExceptionHandlingConfigurer", "ExceptionHandlingConfigurer", "ExceptionHandlingConfigurer",
               "AbstractHttpConfigurer", false, exception_configurer_members, false, NULL),
+    SEC_CLASS("OAuth2LoginConfigurer.UserInfoEndpointConfig", "UserInfoEndpointConfig", "UserInfoEndpointConfig", NULL, false,
+              user_info_config_members, false, NULL),
+    SEC_CLASS("OAuth2LoginConfigurer", "OAuth2LoginConfigurer", "OAuth2LoginConfigurer", "AbstractHttpConfigurer", false,
+              oauth2_login_members, false, NULL),
+    SEC_CLASS("RememberMeConfigurer", "RememberMeConfigurer", "RememberMeConfigurer", "AbstractHttpConfigurer", false,
+              remember_me_members, false, NULL),
     SEC_CLASS("AnonymousConfigurer", "AnonymousConfigurer", "AnonymousConfigurer", "AbstractHttpConfigurer", false,
               anonymous_configurer_members, false, NULL),
     SEC_CLASS("OAuth2ResourceServerConfigurer.JwtConfigurer", "JwtConfigurer", "JwtConfigurer",
@@ -5021,9 +5377,12 @@ static const LibDef security_config_defs[] = {
     FILTER_CLASS(CorsFilter),
     FILTER_CLASS(CsrfFilter),
     FILTER_CLASS(LogoutFilter),
+    FILTER_CLASS(OAuth2AuthorizationRequestRedirectFilter),
+    FILTER_CLASS(OAuth2LoginAuthenticationFilter),
     FILTER_CLASS(UsernamePasswordAuthenticationFilter),
     FILTER_CLASS(BearerTokenAuthenticationFilter),
     FILTER_CLASS(BasicAuthenticationFilter),
+    FILTER_CLASS(RememberMeAuthenticationFilter),
     FILTER_CLASS(AnonymousAuthenticationFilter),
     FILTER_CLASS(ExceptionTranslationFilter),
     FILTER_CLASS(AuthorizationFilter),
@@ -5073,16 +5432,28 @@ static const struct {
     {"coil.data.ManyToMany", LIB_RELATION},
     {"coil.data.JoinColumn", LIB_JOIN_COLUMN},
     {"coil.data.JoinTable", LIB_JOIN_TABLE},
+    {"coil.data.Embedded", LIB_EMBEDDED},
+    {"coil.data.AttributeOverride", LIB_OVERRIDES},
+    {"coil.data.AttributeOverrides", LIB_OVERRIDES},
+    {"coil.data.JdbcTypeCode", LIB_JDBC_TYPE},
+    {"coil.data.Embeddable", LIB_ENTITY_CLASS},
+    {"coil.data.MappedSuperclass", LIB_ENTITY_CLASS},
+    {"coil.data.Inheritance", LIB_ENTITY_CLASS},
+    {"coil.data.DiscriminatorColumn", LIB_ENTITY_CLASS},
+    {"coil.data.DiscriminatorValue", LIB_ENTITY_CLASS},
     {"coil.json.JsonIgnore", LIB_JSON_IGNORE},
     {"coil.json.JsonProperty", LIB_JSON_PROPERTY},
     {"coil.json.JsonAlias", LIB_JSON_ALIAS},
     {"coil.data.Query", LIB_QUERY},
     {"coil.data.Modifying", LIB_MODIFYING},
     {"coil.data.Param", LIB_PARAM},
+    {"coil.data.PageableDefault", LIB_PAGEABLE_DEFAULT},
+    {"coil.data.SortDefault", LIB_PAGEABLE_DEFAULT},
     {"coil.data.Transactional", LIB_TRANSACTIONAL},
     {"coil.security.EnableWebSecurity", LIB_ENABLE_WEB_SECURITY},
     {"coil.security.EnableMethodSecurity", LIB_ENABLE_METHOD_SECURITY},
     {"coil.security.PreAuthorize", LIB_METHOD_SECURITY},
+    {"coil.security.PostAuthorize", LIB_METHOD_SECURITY},
     {"coil.security.Secured", LIB_METHOD_SECURITY},
     {"coil.security.RolesAllowed", LIB_METHOD_SECURITY},
     {"coil.security.AuthenticationPrincipal", LIB_AUTH_PRINCIPAL},
@@ -5222,6 +5593,10 @@ static Type sig_type(SigParser *sp) {
         ClassSym *l = sp->S->libs.items[i];
         if (l->display && sv_eq_cstr(w, l->display)) c = l;
     }
+    for (size_t i = 0; i < sp->S->classes.len && !c; i++) { /* an exception class: AuthenticationException */
+        ClassSym *l = sp->S->classes.items[i];
+        if (l->prelude && l->display && sv_eq_cstr(w, l->display)) c = l;
+    }
     if (!c) {
         fprintf(stderr, "coil: internal error: unknown type '%.*s' in library signature\n", (int)w.len, w.ptr);
         abort();
@@ -5340,8 +5715,8 @@ static FieldSym *sig_field(Sema *S, ClassSym *owner, const char *sig, size_t ind
 }
 
 static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind kind) {
-    ClassSym *cls[32];
-    if (n > 32) abort(); /* raise the bound */
+    ClassSym *cls[64];
+    if (n > 64) abort(); /* raise the bound */
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
         ClassSym *c = make_library_class(S, d->name, d->qualified, kind);
@@ -5384,7 +5759,10 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Page") == 0) S->page_cls = c;
         if (strcmp(d->display, "Sort") == 0) S->sort_cls = c;
         if (strcmp(d->display, "Pageable") == 0) S->pageable_cls = c;
+        c->needs_data = defs == data_defs && (strcmp(d->display, "JdbcTemplate") == 0 || strcmp(d->display, "RowMapper") == 0 ||
+                                              strcmp(d->display, "ResultSet") == 0);
         if (strcmp(d->qualified, "coil.web.OncePerRequestFilter") == 0) c->lib_extendable = true;
+        c->takes_security_errors = defs == handler_defs || strcmp(d->qualified, "coil.security.HttpSecurity") == 0;
     }
     for (size_t i = 0; i < n; i++) {
         const LibDef *d = &defs[i];
@@ -6226,6 +6604,8 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
     for (size_t i = 0; i < a->arg_count; i++) {
         const AnnotationArg *arg = &a->args[i];
         if (!arg->nested && !arg->is_list) continue;
+        if (c->library == LIB_PAGEABLE_DEFAULT && !arg->nested) continue; /* fold_page_defaults */
+        if (c->library == LIB_OVERRIDES) continue; /* fold_overrides */
         bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
                                                 : sv_eq_cstr(arg->name, "joinColumns") ||
                                                       sv_eq_cstr(arg->name, "inverseJoinColumns");
@@ -6391,7 +6771,7 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
         for (size_t a = 0; a < p->annotation_count; a++) {
             const Annotation *an = &p->annotations[a];
             LibraryKind lk = resolve_annotation(S, an);
-            if (lk == LIB_WEB_PARAM || lk == LIB_AUTH_PRINCIPAL) {
+            if (lk == LIB_WEB_PARAM || lk == LIB_AUTH_PRINCIPAL || lk == LIB_PAGEABLE_DEFAULT) {
                 if (!ms->param_anns) {
                     ms->param_anns = arena_alloc(S->arena, m->param_count * sizeof *ms->param_anns);
                     for (size_t j = 0; j < m->param_count; j++) ms->param_anns[j] = NULL;
@@ -6825,6 +7205,10 @@ static bool check_transactional(Sema *S, const ClassSym *c, const MethodSym *m, 
 
 /* @PreAuthorize, @Secured, @RolesAllowed: on a component's methods, as
  * Spring's proxies check them. */
+static bool is_post_authorize(const Annotation *a) {
+    return sv_eq_cstr(a->name.parts[a->name.count - 1], "PostAuthorize");
+}
+
 static bool check_method_security(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
     if (!needs_component(S, c, a, "the container checks its callers")) return false;
     if (m && ((m->modifiers & MOD_STATIC) || m->is_abstract)) {
@@ -6909,6 +7293,17 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         hp->ann = pa;
         hp->name = arena_strndup(S->arena, p->name.ptr, p->name.len);
         hp->required = true;
+        bool pages = t.kind == TY_OBJECT && t.cls == S->pageable_cls, sorts = t.kind == TY_OBJECT && t.cls == S->sort_cls;
+        bool defaults = pa && (sv_eq_cstr(annotation_simple(pa), "PageableDefault") ||
+                               sv_eq_cstr(annotation_simple(pa), "SortDefault"));
+        if (defaults && !pages && !sorts && t.kind != TY_ERROR) {
+            error(S, pa->span, "@%s needs a Pageable or Sort parameter, not '%s'", qualname_str(S, &pa->name), type_name(t));
+        }
+        if (defaults || (!pa && (pages || sorts))) {
+            hp->kind = pages ? HP_PAGEABLE : HP_SORT;
+            hp->required = false;
+            continue;
+        }
         if (!pa) {
             if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.validation.BindingResult")) {
                 hp->kind = HP_BINDING;
@@ -7093,6 +7488,17 @@ static void declare_members(Sema *S, ClassSym *c) {
             *slot = a;
             continue;
         }
+        if (k == LIB_ENTITY_CLASS) {
+            static const char *const names[EA_COUNT] = {"Embeddable", "MappedSuperclass", "Inheritance",
+                                                        "DiscriminatorColumn", "DiscriminatorValue"};
+            for (size_t n = 0; n < EA_COUNT; n++) {
+                if (!sv_eq_cstr(annotation_simple(a), names[n])) continue;
+                if (c->entity_anns[n]) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+                if (n <= EA_MAPPED_SUPERCLASS && a->arg_count) error(S, a->span, "@%s takes no arguments", names[n]);
+                c->entity_anns[n] = a;
+            }
+            continue;
+        }
         if (k == LIB_TRANSACTIONAL) {
             if (c->transactional_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
             c->transactional_ann = a;
@@ -7101,8 +7507,9 @@ static void declare_members(Sema *S, ClassSym *c) {
         if (k == LIB_ENABLE_WEB_SECURITY || k == LIB_ENABLE_METHOD_SECURITY || k == LIB_METHOD_SECURITY) {
             const Annotation **slot = k == LIB_ENABLE_WEB_SECURITY      ? &c->enable_web_security_ann
                                       : k == LIB_ENABLE_METHOD_SECURITY ? &c->enable_method_security_ann
+                                      : is_post_authorize(a)            ? &c->post_security_ann
                                                                         : &c->security_ann;
-            if (*slot && k == LIB_METHOD_SECURITY) {
+            if (*slot && slot == &c->security_ann) {
                 error(S, a->span, "a class takes only one of @PreAuthorize, @Secured and @RolesAllowed");
             } else if (*slot) {
                 error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
@@ -7115,8 +7522,9 @@ static void declare_members(Sema *S, ClassSym *c) {
         if (k == LIB_VALUE || k == LIB_POST_CONSTRUCT || k == LIB_PRE_DESTROY || k == LIB_AUTOWIRED ||
             k == LIB_WEB_PARAM || k == LIB_ID || k == LIB_GENERATED || k == LIB_COLUMN || k == LIB_TRANSIENT ||
             k == LIB_QUERY || k == LIB_MODIFYING || k == LIB_PARAM || k == LIB_RELATION || k == LIB_JOIN_COLUMN ||
-            k == LIB_JOIN_TABLE || k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
-            k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL || k == LIB_EXCEPTION_HANDLER ||
+            k == LIB_JOIN_TABLE || k == LIB_EMBEDDED || k == LIB_OVERRIDES || k == LIB_JDBC_TYPE ||
+            k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
+            k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL || k == LIB_PAGEABLE_DEFAULT || k == LIB_EXCEPTION_HANDLER ||
             k == LIB_CONSTRAINT || k == LIB_VALID) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
@@ -7159,6 +7567,7 @@ static void declare_members(Sema *S, ClassSym *c) {
     unsigned routes = 0;
     bool all_transactional = c->transactional_ann && check_transactional(S, c, NULL, c->transactional_ann);
     if (c->security_ann && !check_method_security(S, c, NULL, c->security_ann)) c->security_ann = NULL;
+    if (c->post_security_ann && !check_method_security(S, c, NULL, c->post_security_ann)) c->post_security_ann = NULL;
 
     FieldVec fields = {0};
     MethodVec methods = {0}, ctors = {0};
@@ -7172,8 +7581,10 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *override_ann = NULL, *id = NULL, *generated = NULL, *column = NULL, *transient = NULL,
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
-                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *cross_origin = NULL,
+                         *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *post_security = NULL, *cross_origin = NULL,
                          *handles = NULL, *status = NULL;
+        const Annotation *embedded = NULL, *json_type = NULL;
+        Vec(const Annotation *) overrides = {0};
         JsonInfo json = {0};
         Checks checks = {0};
         for (size_t k = 0; k < m->annotation_count; k++) {
@@ -7245,6 +7656,13 @@ static void declare_members(Sema *S, ClassSym *c) {
                     error(S, a->span, "duplicate annotation '@%s'", an);
                 }
                 *slot = a;
+            } else if ((lk == LIB_EMBEDDED || lk == LIB_JDBC_TYPE) && m->kind == MEMBER_FIELD) {
+                const Annotation **slot = lk == LIB_EMBEDDED ? &embedded : &json_type;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (lk == LIB_EMBEDDED && a->arg_count) error(S, a->span, "@Embedded takes no arguments");
+                *slot = a;
+            } else if (lk == LIB_OVERRIDES && m->kind == MEMBER_FIELD) {
+                vec_push(&overrides, a);
             } else if ((lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY || lk == LIB_JSON_ALIAS) &&
                        (m->kind == MEMBER_FIELD || m->kind == MEMBER_METHOD)) {
                 const Annotation **slot = lk == LIB_JSON_IGNORE     ? &json.ignore_ann
@@ -7257,8 +7675,14 @@ static void declare_members(Sema *S, ClassSym *c) {
                 *slot = a;
                 json.given = true;
             } else if (lk == LIB_METHOD_SECURITY && m->kind == MEMBER_METHOD) {
-                if (security) error(S, a->span, "a method takes only one of @PreAuthorize, @Secured and @RolesAllowed");
-                else security = a;
+                if (is_post_authorize(a)) {
+                    if (post_security) error(S, a->span, "duplicate annotation '@%s'", an);
+                    post_security = a;
+                } else if (security) {
+                    error(S, a->span, "a method takes only one of @PreAuthorize, @Secured and @RolesAllowed");
+                } else {
+                    security = a;
+                }
             } else if ((lk == LIB_CONSTRAINT || lk == LIB_VALID) && m->kind != MEMBER_CONSTRUCTOR) {
                 add_check(S, &checks, a, lk);
             } else if ((lk == LIB_EXCEPTION_HANDLER || lk == LIB_RESPONSE_STATUS) && m->kind == MEMBER_METHOD) {
@@ -7280,7 +7704,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_TRANSACTIONAL || lk == LIB_RELATION || lk == LIB_JOIN_COLUMN ||
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
                        lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
-                       lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN) {
+                       lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN ||
+                       lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -7364,6 +7789,11 @@ static void declare_members(Sema *S, ClassSym *c) {
             f->relation_ann = relation;
             f->join_column_ann = join_column;
             f->join_table_ann = join_table;
+            f->embedded_ann = embedded;
+            f->json_type_ann = json_type;
+            f->override_anns = arena_memdup(S->arena, overrides.items, overrides.len * sizeof *overrides.items);
+            f->override_count = overrides.len;
+            vec_free(&overrides);
             f->json = json;
             f->checks = checks;
             if ((checks.ann_count || checks.valid_ann) && (f->modifiers & MOD_STATIC)) {
@@ -7441,6 +7871,12 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (c->security_ann && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) && !ms->is_abstract &&
                        !post && !pre && !bean) {
                 ms->security_ann = c->security_ann; /* like Spring's proxies: the public methods */
+            }
+            if (post_security) {
+                if (check_method_security(S, c, ms, post_security)) ms->post_security_ann = post_security;
+            } else if (c->post_security_ann && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) &&
+                       !ms->is_abstract && !post && !pre && !bean) {
+                ms->post_security_ann = c->post_security_ann;
             }
             if (cross_origin && !route) {
                 error(S, cross_origin->span, "@CrossOrigin on a method needs @Get, @Post, @Put, @Delete, @Patch or "
@@ -8241,6 +8677,47 @@ static bool route_has_var(const char *path, const char *name) {
 
 static void fold_bool(Sema *S, const Annotation *a, const ArgSpec *arg, bool *out);
 
+static const AnnotationArg *find_arg(const Annotation *a, const char *name);
+static int enum_constant(Sema *S, const Annotation *a, const Expr *v, const char *type, const char *const *names);
+
+/* @PageableDefault(size = 10, sort = "name", direction = Direction.DESC) */
+static void fold_page_defaults(Sema *S, HandlerParam *hp) {
+    const Annotation *a = hp->ann;
+    const char *an = qualname_str(S, &a->name);
+    bool sort_only = sv_eq_cstr(annotation_simple(a), "SortDefault");
+    for (size_t i = 0; i < a->arg_count; i++) {
+        const AnnotationArg *arg = &a->args[i];
+        const char *n = arena_strndup(S->arena, arg->name.ptr, arg->name.len);
+        bool number = !sort_only && (strcmp(n, "size") == 0 || strcmp(n, "page") == 0 || !n[0] || strcmp(n, "value") == 0);
+        bool sort = strcmp(n, "sort") == 0 || (sort_only && (!n[0] || strcmp(n, "value") == 0));
+        if (number) {
+            if (arg->is_list || arg->nested || check_value(S, arg->value).kind == TY_ERROR) continue;
+            int64_t least = strcmp(n, "page") == 0 ? 0 : 1;
+            if (arg->value->kind != EXPR_INT || arg->value->value.i < least) {
+                error(S, arg->span, "@%s argument '%s' must be a whole number from %d", an, n[0] ? n : "size", (int)least);
+            } else if (least) {
+                hp->page_size = arg->value->value.i;
+            } else {
+                hp->page = arg->value->value.i;
+            }
+        } else if (sort) {
+            size_t count = arg->is_list ? arg->list_count : 1;
+            hp->sort = zalloc(S, (count + 1) * sizeof *hp->sort);
+            for (size_t k = 0; k < count; k++) {
+                const AnnotationArg *one = arg->is_list ? &arg->list[k] : arg;
+                const char *text = one->nested ? NULL : fold_string(S, a, one->value);
+                if (text) hp->sort[hp->sort_count++] = text;
+            }
+        } else if (strcmp(n, "direction") == 0 && !arg->is_list && !arg->nested) {
+            static const char *const names[] = {"ASC", "DESC", NULL};
+            hp->sort_descending = enum_constant(S, a, arg->value, "Direction", names) == 1;
+        } else {
+            error(S, arg->span, "@%s has no argument '%s' (it takes %ssort and direction)", an, n,
+                  sort_only ? "" : "size, page, ");
+        }
+    }
+}
+
 static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
     ArgSpec rs[] = {{"value", "path", NULL}, {"produces", NULL, NULL}};
     if (!annotation_args(S, m->route_ann, rs, 2)) return;
@@ -8256,6 +8733,10 @@ static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
             ArgSpec none[] = {{"errorOnInvalidType", NULL, NULL}};
             bool error_on_invalid;
             if (annotation_args(S, pa, none, 1)) fold_bool(S, pa, &none[0], &error_on_invalid);
+            continue;
+        }
+        if (hp->kind == HP_PAGEABLE || hp->kind == HP_SORT) {
+            fold_page_defaults(S, hp);
             continue;
         }
         /* name, required, defaultValue: as many as the annotation takes */
@@ -8380,9 +8861,72 @@ static void check_column_free(Sema *S, const ClassSym *c, const FieldSym *f) {
 }
 
 static bool element_type(const Sema *S, Type t, Type *out);
+static const AnnotationArg *find_arg(const Annotation *a, const char *name);
+static int enum_constant(Sema *S, const Annotation *a, const Expr *v, const char *type, const char *const *names);
+
+/* @Column's arguments: those given replace what is there. */
+static void fold_column_args(Sema *S, const Annotation *a, const char **name, int64_t *length, bool *nullable,
+                             bool *unique) {
+    ArgSpec spec[] = {{"name", NULL, NULL}, {"nullable", NULL, NULL}, {"unique", NULL, NULL}, {"length", NULL, NULL}};
+    if (!annotation_args(S, a, spec, 4)) return;
+    const char *given = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    if (given && given[0]) *name = snake_case(S, sv_from_cstr(given));
+    fold_bool(S, a, &spec[1], nullable);
+    fold_bool(S, a, &spec[2], unique);
+    Expr *len = spec[3].value;
+    if (!len || check_value(S, len).kind == TY_ERROR) return;
+    if (len->kind != EXPR_INT || len->value.i < 1 || len->value.i > INT32_MAX) {
+        error(S, len->span, "@%s argument 'length' must be a positive whole number", qualname_str(S, &a->name));
+    } else {
+        *length = len->value.i;
+    }
+}
+
+static bool is_embeddable(Type t) {
+    return t.kind == TY_OBJECT && t.cls->library == LIB_NONE && t.cls->entity_anns[EA_EMBEDDABLE];
+}
 
 static void fold_column(Sema *S, ClassSym *c, FieldSym *f) {
     const char *type = column_type(f->type);
+    if (is_embeddable(f->type) && !f->json_type_ann) {
+        if (f->column_ann || f->id_ann) {
+            const Annotation *a = f->id_ann ? f->id_ann : f->column_ann;
+            error(S, a->span, f->id_ann ? "@%s cannot be used on an embedded object: composite keys are not supported yet"
+                                        : "@%s cannot be used on an embedded object; use @AttributeOverride",
+                  qualname_str(S, &a->name));
+        }
+        f->embedded = true;
+        return;
+    }
+    if (f->embedded_ann || f->override_count) {
+        const Annotation *a = f->embedded_ann ? f->embedded_ann : f->override_anns[0];
+        error(S, a->span, "@%s needs a field of an @Embeddable class, not '%s'", qualname_str(S, &a->name), type_name(f->type));
+        return;
+    }
+    if (f->json_type_ann) {
+        static const char *const names[] = {"JSON", NULL};
+        const Annotation *a = f->json_type_ann;
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        if (!annotation_args(S, a, spec, 1)) return;
+        if (!spec[0].value) {
+            error(S, a->span, "@JdbcTypeCode needs a type: @JdbcTypeCode(SqlTypes.JSON)");
+            return;
+        }
+        if (enum_constant(S, a, spec[0].value, "SqlTypes", names) < 0) return;
+        if (f->id_ann) {
+            error(S, a->span, "the @Id field cannot be JSON");
+            return;
+        }
+        if (f->type.kind == TY_ERROR) return;
+        if (!json_body_type_ok(S, f->type, 0)) {
+            error(S, f->decl->type->span, "field '" SV_FMT "' of type '%s' cannot be read from JSON; use a builtin type, a "
+                                          "class, or a List, Set or Map of those",
+                  SV_ARG(f->name), type_name(f->type));
+            return;
+        }
+        type = "Json";
+        S->uses_json = true;
+    }
     if (!type) {
         Type el;
         bool many = element_type(S, f->type, &el);
@@ -8394,8 +8938,8 @@ static void fold_column(Sema *S, ClassSym *c, FieldSym *f) {
                   many ? "@OneToMany or @ManyToMany" : "@ManyToOne or @OneToOne");
         } else if (f->type.kind != TY_ERROR) {
             error(S, f->decl->type->span,
-                  "field '" SV_FMT "' of entity '%s' has type '%s', which can't be stored in a column yet; use String, "
-                  "Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient",
+                  "field '" SV_FMT "' of entity '%s' has type '%s', which has no column type; store it as JSON "
+                  "with @JdbcTypeCode(SqlTypes.JSON), make its class @Embeddable, or leave it out with @Transient",
                   SV_ARG(f->name), c->qualified, type_name(f->type));
         }
         return;
@@ -8405,23 +8949,7 @@ static void fold_column(Sema *S, ClassSym *c, FieldSym *f) {
     f->column_length = 255;
     f->column_nullable = true;
     if (f->column_ann) {
-        const Annotation *a = f->column_ann;
-        ArgSpec spec[] = {{"name", NULL, NULL}, {"nullable", NULL, NULL}, {"unique", NULL, NULL}, {"length", NULL, NULL}};
-        if (annotation_args(S, a, spec, 4)) {
-            const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
-            if (name && name[0]) f->column = snake_case(S, sv_from_cstr(name));
-            fold_bool(S, a, &spec[1], &f->column_nullable);
-            fold_bool(S, a, &spec[2], &f->column_unique);
-            Expr *len = spec[3].value;
-            if (len && check_value(S, len).kind != TY_ERROR) {
-                if (len->kind != EXPR_INT || len->value.i < 1 || len->value.i > INT32_MAX) {
-                    error(S, len->span, "@%s argument 'length' must be a positive whole number",
-                          qualname_str(S, &a->name));
-                } else {
-                    f->column_length = len->value.i;
-                }
-            }
-        }
+        fold_column_args(S, f->column_ann, &f->column, &f->column_length, &f->column_nullable, &f->column_unique);
     }
     if (f->id_ann) f->column_nullable = false;
     check_column_free(S, c, f);
@@ -8537,9 +9065,14 @@ static const char *join_table_column(Sema *S, const Annotation *a, const char *a
     return NULL;
 }
 
+/* Does an entity that extends c get c's fields? */
+static bool is_persistent(const ClassSym *c) { return c->entity_ann || c->entity_anns[EA_MAPPED_SUPERCLASS]; }
+
 static const FieldSym *id_field(const ClassSym *c) {
-    for (size_t i = 0; i < c->field_count; i++) {
-        if (c->fields[i]->id_ann) return c->fields[i];
+    for (; c; c = c->superclass ? c->superclass->cls : NULL) {
+        for (size_t i = 0; is_persistent(c) && i < c->field_count; i++) {
+            if (c->fields[i]->id_ann) return c->fields[i];
+        }
     }
     return NULL;
 }
@@ -8557,8 +9090,12 @@ static void fold_relation(Sema *S, ClassSym *c, FieldSym *f) {
     const Annotation *a = f->relation_ann;
     const char *an = qualname_str(S, &a->name);
     const FieldSym *own_id = id_field(c), *id = id_field(f->target);
-    if (!own_id || !own_id->column || !id || !id->column) return; /* reported */
     bool many = f->relation != REL_TO_ONE, one_to_many = f->relation == REL_ONE_TO_MANY;
+    if (many && !c->entity_ann) {
+        error(S, a->span, "a @%s field cannot be in a @MappedSuperclass; declare it in the entities", an);
+        return;
+    }
+    if ((many && (!own_id || !own_id->column)) || !id || !id->column) return; /* reported */
 
     /* fetch, cascade, then optional / mappedBy, orphanRemoval */
     ArgSpec spec[] = {{"fetch", NULL, NULL}, {"cascade", NULL, NULL}, {many ? "mappedBy" : "optional", NULL, NULL},
@@ -8593,9 +9130,14 @@ static void fold_relation(Sema *S, ClassSym *c, FieldSym *f) {
     if (spec[2].value && !mapped) return;
     if (mapped) {
         RelationKind want = one_to_many ? REL_TO_ONE : REL_MANY_TO_MANY;
-        for (size_t i = 0; i < f->target->field_count; i++) {
-            const FieldSym *o = f->target->fields[i];
-            if (sv_eq_cstr(o->name, mapped) && o->relation == want && o->target == c) f->mapped_by = o;
+        for (const ClassSym *t = f->target; t && !f->mapped_by; t = t->superclass ? t->superclass->cls : NULL) {
+            for (size_t i = 0; is_persistent(t) && i < t->field_count; i++) {
+                const FieldSym *o = t->fields[i];
+                if (!sv_eq_cstr(o->name, mapped) || o->relation != want) continue;
+                for (const ClassSym *up = c; up; up = up->entity_parent) {
+                    if (o->target == up) f->mapped_by = o; /* or it refers to a superclass */
+                }
+            }
         }
         if (!f->mapped_by || (f->mapped_by->relation_ann && find_arg(f->mapped_by->relation_ann, "mappedBy"))) {
             error(S, spec[2].value->span, "'%s' is not a @%s field of '%s' that refers to '%s'", mapped,
@@ -8652,9 +9194,39 @@ static void fold_relations(Sema *S, ClassSym *c) {
 
 static MethodSym *find_no_arg_ctor(ClassSym *c);
 
-/* @Entity: the table's name and its columns. */
+/* A class whose fields become columns: which mistakes it has. */
+static bool check_entity_class(Sema *S, ClassSym *c) {
+    bool mapped = c->entity_anns[EA_MAPPED_SUPERCLASS] != NULL, embedded = c->entity_anns[EA_EMBEDDABLE] != NULL;
+    const char *what = c->entity_ann ? "entity" : mapped ? "@MappedSuperclass" : "@Embeddable class";
+    if ((c->entity_ann != NULL) + mapped + embedded > 1) {
+        error(S, c->decl->name_span, "class '%s' can be only one of @Entity, @Embeddable and @MappedSuperclass", c->qualified);
+        return false;
+    }
+    const char *bad = c->is_interface                      ? "an interface"
+                      : c->is_enum                         ? "an enum"
+                      : c->is_record                       ? "a record (its fields never change); make it a class"
+                      : c->is_abstract && embedded         ? "an abstract class"
+                      : c->tparam_count                    ? "a generic class"
+                      : is_bean_class(c)                   ? "a component"
+                      : c->superclass_count > 1            ? "a class with several superclasses"
+                      : c->superclass_count && embedded    ? "a subclass"
+                      : c->is_throwable                    ? "an exception"
+                                                           : NULL;
+    if (bad) {
+        error(S, c->decl->name_span, "%s '%s' cannot be %s", what, c->qualified, bad);
+        return false;
+    }
+    if (!c->is_abstract && !mapped && !find_no_arg_ctor(c)) {
+        error(S, c->decl->name_span, "%s '%s' needs a no-argument constructor", what, c->qualified);
+        return embedded ? false : true;
+    }
+    return true;
+}
+
+/* @Entity, @MappedSuperclass and @Embeddable: the table's name, and the
+ * columns of the class's own fields. */
 static void fold_entity(Sema *S, ClassSym *c) {
-    if (!c->entity_ann) {
+    if (!c->entity_ann && !c->entity_anns[EA_MAPPED_SUPERCLASS] && !c->entity_anns[EA_EMBEDDABLE]) {
         if (c->table_ann) error(S, c->table_ann->span, "@Table needs @Entity on the class");
         for (size_t i = 0; i < c->field_count; i++) {
             const FieldSym *f = c->fields[i];
@@ -8664,31 +9236,34 @@ static void fold_entity(Sema *S, ClassSym *c) {
                                   : f->relation_ann    ? f->relation_ann
                                   : f->join_column_ann ? f->join_column_ann
                                   : f->join_table_ann  ? f->join_table_ann
+                                  : f->embedded_ann    ? f->embedded_ann
+                                  : f->json_type_ann   ? f->json_type_ann
+                                  : f->override_count  ? f->override_anns[0]
                                                        : f->transient_ann;
             if (a) error(S, a->span, "@%s is only allowed in an @Entity class", qualname_str(S, &a->name));
         }
-        return;
     }
-    Span at = c->decl->name_span;
-    const char *bad = c->is_interface       ? "an interface"
-                      : c->is_abstract      ? "an abstract class"
-                      : c->tparam_count     ? "a generic class"
-                      : is_bean_class(c)    ? "a component"
-                      : c->superclass_count ? "a subclass (inheritance is not supported yet)"
-                                            : NULL;
-    if (bad) {
-        error(S, at, "entity '%s' cannot be %s", c->qualified, bad);
-        return;
+    for (size_t n = EA_INHERITANCE; n < EA_COUNT; n++) {
+        const Annotation *a = c->entity_anns[n];
+        if (a && !c->entity_ann) error(S, a->span, "@%s needs @Entity on the class", qualname_str(S, &a->name));
     }
-    if (!find_no_arg_ctor(c)) error(S, at, "entity '%s' needs a no-argument constructor", c->qualified);
-
-    c->table = snake_case(S, c->name);
-    const Annotation *named[] = {c->entity_ann, c->table_ann}; /* @Table's name wins */
-    for (size_t i = 0; i < 2; i++) {
-        ArgSpec spec[] = {{"name", NULL, NULL}};
-        if (!named[i] || !annotation_args(S, named[i], spec, 1) || !spec[0].value) continue;
-        const char *name = fold_string(S, named[i], spec[0].value);
-        if (name && name[0]) c->table = snake_case(S, sv_from_cstr(name));
+    if (!is_persistent(c) && !c->entity_anns[EA_EMBEDDABLE]) return;
+    if (!check_entity_class(S, c)) return;
+    const char *name = NULL;
+    if (c->entity_ann) {
+        c->table = snake_case(S, c->name);
+        c->entity_name = arena_strndup(S->arena, c->name.ptr, c->name.len);
+        const Annotation *named[] = {c->entity_ann, c->table_ann}; /* @Table's name wins */
+        for (size_t i = 0; i < 2; i++) {
+            ArgSpec spec[] = {{"name", NULL, NULL}};
+            if (!named[i] || !annotation_args(S, named[i], spec, 1) || !spec[0].value) continue;
+            name = fold_string(S, named[i], spec[0].value);
+            if (!name || !name[0]) continue;
+            c->table = snake_case(S, sv_from_cstr(name));
+            if (!i) c->entity_name = name;
+        }
+    } else if (c->table_ann) {
+        error(S, c->table_ann->span, "@Table needs @Entity on the class");
     }
 
     const FieldSym *id = NULL;
@@ -8699,6 +9274,11 @@ static void fold_entity(Sema *S, ClassSym *c) {
             if (simple[k] && simple[k]->arg_count) {
                 error(S, simple[k]->span, "@%s takes no arguments", qualname_str(S, &simple[k]->name));
             }
+        }
+        if (c->entity_anns[EA_EMBEDDABLE] && (f->id_ann || f->relation_ann)) {
+            const Annotation *a = f->id_ann ? f->id_ann : f->relation_ann;
+            error(S, a->span, "@%s cannot be used in an @Embeddable class", qualname_str(S, &a->name));
+            continue;
         }
         if (f->generated_ann) check_generated(S, f);
         if (f->id_ann) {
@@ -8719,11 +9299,282 @@ static void fold_entity(Sema *S, ClassSym *c) {
             const Annotation *j = f->join_column_ann ? f->join_column_ann : f->join_table_ann;
             error(S, j->span, "@%s needs %s on the field", qualname_str(S, &j->name),
                   f->join_column_ann ? "@ManyToOne or @OneToOne" : "@ManyToMany");
-        } else if (!is_static_field(f) && !f->transient_ann) {
+        } else if (!is_static_field(f) && !f->transient_ann && !f->is_logger) {
             fold_column(S, c, f);
         }
     }
-    if (!id) error(S, at, "entity '%s' has no identifier: mark a field with @Id", c->qualified);
+    if (c->entity_ann && !id && !id_field(c)) {
+        error(S, c->decl->name_span, "entity '%s' has no identifier: mark a field with @Id", c->qualified);
+    }
+}
+
+/* The entity that c extends, if any, and how the family is stored. */
+static void link_entity(Sema *S, ClassSym *c) {
+    if (!c->table) return;
+    S->file = c->file;
+    S->cls = c;
+    for (ClassSym *p = c->superclass ? c->superclass->cls : NULL; p; p = p->superclass ? p->superclass->cls : NULL) {
+        if (!p->entity_ann) continue;
+        if (!p->table) return; /* reported */
+        if (!c->entity_parent) c->entity_parent = p;
+        c->entity_root = p;
+    }
+    if (!c->entity_root) c->entity_root = c;
+    vec_push(&S->entity_kin, c);
+    const Annotation *a = c->entity_anns[EA_DISCRIMINATOR_VALUE];
+    c->kind = c->entity_name;
+    if (a) {
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        const char *v = annotation_args(S, a, spec, 1) && spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+        if (v) c->kind = v;
+        else if (!spec[0].value) error(S, a->span, "@DiscriminatorValue needs a value: @DiscriminatorValue(\"...\")");
+    }
+    if (!c->entity_parent) return;
+    static const int roots_only[] = {EA_INHERITANCE, EA_DISCRIMINATOR_COLUMN};
+    for (size_t i = 0; i < 2; i++) {
+        a = c->entity_anns[roots_only[i]];
+        if (a) error(S, a->span, "@%s belongs on the root of the hierarchy, '%s'", qualname_str(S, &a->name), c->entity_root->qualified);
+    }
+    const FieldSym *id = id_field(c);
+    if (id && id_field(c->entity_parent) != id) {
+        error(S, id->id_ann->span, "entity '%s' inherits its @Id from '%s'", c->qualified, c->entity_parent->qualified);
+    }
+}
+
+/* For the root of a hierarchy: its strategy, for all its classes. */
+static void check_family(Sema *S, ClassSym *c) {
+    if (!c->table || c->entity_root != c) return;
+    S->file = c->file;
+    S->cls = c;
+    static const char *const names[] = {"SINGLE_TABLE", "JOINED", "TABLE_PER_CLASS", NULL};
+    int strategy = 0;
+    const Annotation *a = c->entity_anns[EA_INHERITANCE], *dc = c->entity_anns[EA_DISCRIMINATOR_COLUMN];
+    if (a) {
+        ArgSpec spec[] = {{"strategy", NULL, NULL}};
+        if (annotation_args(S, a, spec, 1) && spec[0].value) strategy = enum_constant(S, a, spec[0].value, "InheritanceType", names);
+        if (strategy < 0) strategy = 0;
+    }
+    const char *column = "dtype";
+    if (dc) {
+        ArgSpec spec[] = {{"name", NULL, NULL}};
+        const char *given = annotation_args(S, dc, spec, 1) && spec[0].value ? fold_string(S, dc, spec[0].value) : NULL;
+        if (given && given[0]) column = snake_case(S, sv_from_cstr(given));
+        if (strategy) error(S, dc->span, "@DiscriminatorColumn is only for InheritanceType.SINGLE_TABLE: the other tables show the class");
+    }
+    ClassVec all = {0};
+    vec_push(&all, c); /* superclasses first */
+    for (size_t k = 0; k < all.len; k++) {
+        for (size_t i = 0; i < S->entity_kin.len; i++) {
+            if (S->entity_kin.items[i]->entity_parent == all.items[k]) vec_push(&all, S->entity_kin.items[i]);
+        }
+    }
+    if (all.len == 1 && !c->is_abstract && !a) { /* not a hierarchy */
+        c->family = arena_memdup(S->arena, all.items, sizeof *all.items);
+        c->family_count = 1;
+        vec_free(&all);
+        return;
+    }
+    const FieldSym *id = id_field(c);
+    if (strategy == 2 && id && id->generated_ann) {
+        error_in(S, id->owner->file, id->generated_ann->span,
+                 "InheritanceType.TABLE_PER_CLASS needs ids that the program assigns, such as UUIDs: each table would "
+                 "number its rows for itself");
+    }
+    for (size_t i = 0; i < all.len; i++) {
+        ClassSym *e = all.items[i];
+        e->inheritance = INHERIT_SINGLE_TABLE + (InheritanceKind)strategy;
+        e->discriminator = column;
+        if (strategy == 0) {
+            if (e != c && e->table_ann) {
+                error_in(S, e->file, e->table_ann->span, "'%s' is stored in the table of '%s'; with @Table it needs "
+                         "@Inheritance(strategy = InheritanceType.JOINED) on '%s'", e->qualified, c->qualified, c->qualified);
+            }
+            e->table = c->table;
+        }
+        for (size_t k = 0; k < i; k++) {
+            if (strcmp(all.items[k]->kind, e->kind) != 0) continue;
+            error_in(S, e->file, e->decl->name_span, "entities '%s' and '%s' have the same discriminator value '%s'; give one "
+                     "a @DiscriminatorValue", all.items[k]->qualified, e->qualified, e->kind);
+        }
+        ClassVec below = {0};
+        for (size_t k = 0; k < all.len; k++) {
+            for (ClassSym *p = all.items[k]; p; p = p->entity_parent) {
+                if (p != e) continue;
+                vec_push(&below, all.items[k]);
+                break;
+            }
+        }
+        e->family = arena_memdup(S->arena, below.items, below.len * sizeof *below.items);
+        e->family_count = below.len;
+        vec_free(&below);
+    }
+    vec_free(&all);
+}
+
+typedef Vec(EntityColumn) ColumnVec;
+
+/* Is this property one that the entity c has itself? Then its collision with
+ * another was reported there. */
+static bool is_subclass_column(const ClassSym *c, const char *property) {
+    size_t n = strcspn(property, ".");
+    for (; c; c = c->entity_parent) {
+        for (size_t i = 0; i < c->field_count; i++) {
+            if (c->fields[i]->name.len == n && memcmp(c->fields[i]->name.ptr, property, n) == 0) return true;
+        }
+    }
+    return false;
+}
+
+/* What the @AttributeOverride annotations on one of the fields around a
+ * column say about it. `rest` is its property, from that field on. */
+static void apply_override(Sema *S, const Annotation *a, const char *rest, EntityColumn *col, bool *used) {
+    if (sv_eq_cstr(annotation_simple(a), "AttributeOverrides")) {
+        const AnnotationArg *arg = a->arg_count == 1 ? &a->args[0] : NULL;
+        for (size_t i = 0; arg && i < (arg->is_list ? arg->list_count : 1); i++) {
+            const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+            if (one->nested && resolve_annotation(S, one->nested) == LIB_OVERRIDES) apply_override(S, one->nested, rest, col, used);
+        }
+        return;
+    }
+    const AnnotationArg *name = find_arg(a, "name"), *column = find_arg(a, "column");
+    if (!name || !column || name->nested || name->is_list || !column->nested) return; /* check_overrides */
+    const char *n = fold_string(S, a, name->value);
+    if (!n || strcmp(n, rest) != 0 || resolve_annotation(S, column->nested) != LIB_COLUMN) return;
+    *used = true;
+    fold_column_args(S, column->nested, &col->name, &col->length, &col->nullable, &col->unique);
+}
+
+/* Each @AttributeOverride has to name a property. */
+static void check_overrides(Sema *S, const Annotation *a, const FieldSym *f, const ColumnVec *out, size_t from, size_t depth) {
+    if (sv_eq_cstr(annotation_simple(a), "AttributeOverrides")) {
+        const AnnotationArg *arg = a->arg_count == 1 ? &a->args[0] : NULL;
+        bool ok = arg != NULL;
+        for (size_t i = 0; ok && i < (arg->is_list ? arg->list_count : 1); i++) {
+            const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+            ok = one->nested && sv_eq_cstr(annotation_simple(one->nested), "AttributeOverride");
+            if (ok) check_overrides(S, one->nested, f, out, from, depth);
+        }
+        if (!ok) error(S, a->span, "@AttributeOverrides needs a list of @AttributeOverride annotations");
+        return;
+    }
+    const AnnotationArg *name = find_arg(a, "name"), *column = find_arg(a, "column");
+    if (a->arg_count != 2 || !name || !column || name->nested || name->is_list || !column->nested) {
+        error(S, a->span, "@AttributeOverride needs the property and its column: @AttributeOverride(name = \"city\", column = "
+                          "@Column(name = \"...\"))");
+        return;
+    }
+    const char *n = fold_string(S, a, name->value);
+    for (size_t i = from; n && i < out->len; i++) {
+        const char *p = out->items[i].property;
+        for (size_t k = 0; k < depth; k++) p = strchr(p, '.') + 1;
+        if (strcmp(p, n) == 0) return;
+    }
+    if (n) error(S, name->span, "embedded class '%s' has no property '%s'", type_name(f->type), n);
+}
+
+/* The columns of c's own fields, which are inside the @Embedded fields of path. */
+static void own_columns(Sema *S, const ClassSym *c, FieldSym **path, size_t depth, ColumnVec *out) {
+    if (depth > 7) return;
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        path[depth] = f;
+        if (f->embedded) {
+            size_t from = out->len;
+            own_columns(S, f->type.cls, path, depth + 1, out);
+            FileScope *file = S->file;
+            S->file = f->owner->file;
+            for (size_t k = 0; k < f->override_count; k++) {
+                check_overrides(S, f->override_anns[k], f, out, from, depth + 1);
+            }
+            for (size_t j = from; j < out->len; j++) {
+                const char *rest = out->items[j].property;
+                for (size_t k = 0; k <= depth; k++) rest = strchr(rest, '.') + 1;
+                bool used = false;
+                for (size_t k = 0; k < f->override_count; k++) apply_override(S, f->override_anns[k], rest, &out->items[j], &used);
+            }
+            S->file = file;
+            continue;
+        }
+        if (!f->column) continue;
+        StrBuf p = {0};
+        for (size_t k = 0; k <= depth; k++) sb_printf(&p, "%s" SV_FMT, k ? "." : "", SV_ARG(path[k]->name));
+        EntityColumn col = {arena_memdup(S->arena, path, (depth + 1) * sizeof *path), depth + 1, arena_strdup(S->arena, p.data),
+                            f->column, f->column_type, f->column_length, f->column_nullable, f->column_unique, NULL};
+        sb_free(&p);
+        vec_push(out, col);
+    }
+}
+
+/* An entity's columns and relations: first those it inherits. */
+static void gather_columns(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->method = NULL;
+    S->field = NULL;
+    S->is_static = true;
+    S->locals.len = 0;
+    ClassVec chain = {0};
+    for (ClassSym *p = c; p; p = p->superclass ? p->superclass->cls : NULL) {
+        if (is_persistent(p)) vec_push(&chain, p);
+    }
+    ColumnVec cols = {0};
+    FieldVec relations = {0};
+    size_t done = 0;
+    for (size_t i = chain.len; i-- > 0;) {
+        const ClassSym *p = chain.items[i];
+        FieldSym *path[9];
+        own_columns(S, p, path, 0, &cols);
+        for (size_t k = 0; k < p->field_count; k++) {
+            if (p->fields[k]->relation != REL_NONE) vec_push(&relations, p->fields[k]);
+        }
+        if (!p->entity_ann) continue;
+        for (; done < cols.len; done++) cols.items[done].table = p->table;
+    }
+    for (size_t i = 0; i < cols.len; i++) {
+        const EntityColumn *col = &cols.items[i];
+        if (c->discriminator && strcmp(col->name, c->discriminator) == 0) {
+            error(S, c->decl->name_span, "column '%s' of entity '%s' is the one that tells the class of a row; name that with "
+                                         "@DiscriminatorColumn(name = \"...\")", col->name, c->qualified);
+        }
+        for (size_t k = 0; k < i; k++) {
+            const EntityColumn *o = &cols.items[k];
+            if (strcmp(o->name, col->name) != 0) continue;
+            if (o->depth == 1 && col->depth == 1 && o->path[0]->owner == col->path[0]->owner) break; /* reported */
+            /* Reported for the class that inherits both only if no superclass has them. */
+            if (c->entity_parent && col->path[0]->owner != c &&
+                is_subclass_column(c->entity_parent, col->property)) break;
+            error(S, c->decl->name_span, "column '%s' of entity '%s' is mapped by both '%s' and '%s'; name one with %s", col->name,
+                  c->qualified, o->property, col->property, col->depth > 1 ? "@AttributeOverride" : "@Column");
+            break;
+        }
+    }
+    c->columns = arena_memdup(S->arena, cols.items, cols.len * sizeof *cols.items);
+    c->column_count = cols.len;
+    c->relations = arena_memdup(S->arena, relations.items, relations.len * sizeof *relations.items);
+    c->relation_count = relations.len;
+    vec_free(&cols);
+    vec_free(&relations);
+    vec_free(&chain);
+}
+
+/* Classes side by side may have a column of the same name, which queries on
+ * the whole family read as one: so its type has to be the same. */
+static void check_family_columns(Sema *S, ClassSym *c) {
+    if (!c->table || c->entity_root != c) return;
+    for (size_t i = 0; i < c->family_count; i++) {
+        const ClassSym *a = c->family[i];
+        for (size_t k = 0; k < i; k++) {
+            const ClassSym *b = c->family[k];
+            for (size_t x = 0; x < a->column_count; x++) {
+                for (size_t y = 0; y < b->column_count; y++) {
+                    const EntityColumn *p = &a->columns[x], *q = &b->columns[y];
+                    if (strcmp(p->name, q->name) != 0 || strcmp(p->type, q->type) == 0) continue;
+                    error_in(S, a->file, a->decl->name_span, "column '%s' has different types in the entities '%s' and '%s' of one "
+                             "hierarchy; name one with @Column", p->name, b->qualified, a->qualified);
+                }
+            }
+        }
+    }
 }
 
 /* ---- Repositories (coil.data) ---- */
@@ -8806,30 +9657,44 @@ static bool has_type_error(const RepositoryQuery *q) {
 
 typedef Vec(EntityProp) PropVec;
 
+/* The property "address.city" as a method name has it: "addressCity",
+ * "address_city", after what leads to it. */
+static void add_props(Sema *S, const EntityColumn *col, size_t at, const char *name, const char *path, int depth,
+                      PropVec *out);
+
 /* The properties that a method name can have: e's own, then those of the
  * entities it refers to, as "customerName" and "customer_name". */
 static void collect_props(Sema *S, const ClassSym *e, const char *name, const char *path, int depth, PropVec *out) {
-    for (int pass = 0; pass < 2; pass++) {
-        for (size_t i = 0; i < e->field_count; i++) {
-            const FieldSym *f = e->fields[i];
-            if (!f->column || (pass && (f->relation != REL_TO_ONE || depth > 5))) continue;
-            StrBuf p = {0};
-            sb_printf(&p, "%s%s" SV_FMT, path, path[0] ? "." : "", SV_ARG(f->name));
-            const char *full = arena_strdup(S->arena, p.data);
-            sb_free(&p);
-            for (int under = 0; under < (name[0] ? 2 : 1); under++) {
-                StrBuf n = {0};
-                sb_printf(&n, "%s%s" SV_FMT, name, under ? "_" : "", SV_ARG(f->name));
-                if (name[0]) n.data[strlen(name) + (size_t)under] = (char)toupper((unsigned char)n.data[strlen(name) + (size_t)under]);
-                const char *joined = arena_strdup(S->arena, n.data);
-                sb_free(&n);
-                if (pass) {
-                    collect_props(S, f->target, joined, full, depth + 1, out);
-                } else {
-                    EntityProp prop = {sv_from_cstr(joined), full, f->type, f->relation != REL_NONE};
-                    vec_push(out, prop);
-                }
-            }
+    for (size_t i = 0; i < e->column_count; i++) add_props(S, &e->columns[i], 0, name, path, 0, out);
+    for (size_t i = 0; i < e->column_count && depth <= 5; i++) {
+        const EntityColumn *col = &e->columns[i];
+        if (col->path[col->depth - 1]->relation == REL_TO_ONE) add_props(S, col, 0, name, path, depth + 1, out);
+    }
+}
+
+static void add_props(Sema *S, const EntityColumn *col, size_t at, const char *name, const char *path, int depth,
+                      PropVec *out) {
+    FieldSym *f = col->path[at], *leaf = col->path[col->depth - 1];
+    for (int under = 0; under < (name[0] ? 2 : 1); under++) {
+        StrBuf n = {0};
+        sb_printf(&n, "%s%s" SV_FMT, name, under ? "_" : "", SV_ARG(f->name));
+        if (name[0]) n.data[strlen(name) + (size_t)under] = (char)toupper((unsigned char)n.data[strlen(name) + (size_t)under]);
+        const char *joined = arena_strdup(S->arena, n.data);
+        sb_free(&n);
+        if (at + 1 < col->depth) {
+            add_props(S, col, at + 1, joined, path, depth, out);
+            continue;
+        }
+        StrBuf p = {0};
+        sb_printf(&p, "%s%s%s", path, path[0] ? "." : "", col->property);
+        const char *full = arena_strdup(S->arena, p.data);
+        sb_free(&p);
+        if (depth) {
+            collect_props(S, leaf->target, joined, full, depth, out);
+        } else {
+            EntityProp prop = {sv_from_cstr(joined), full, leaf->type, leaf->relation != REL_NONE,
+                               strcmp(col->type, "Json") == 0};
+            vec_push(out, prop);
         }
     }
 }
@@ -8853,9 +9718,8 @@ static bool derive_method(Sema *S, const ClassSym *repo, RepositoryQuery *q) {
         if (strncmp(err, "there is no property", 20) == 0) {
             sb_printf(&props, " in entity '%s' (it has ", e->qualified);
             const char *sep = "";
-            for (size_t i = 0; i < e->field_count; i++) {
-                if (!e->fields[i]->column) continue;
-                sb_printf(&props, "%s" SV_FMT, sep, SV_ARG(e->fields[i]->name));
+            for (size_t i = 0; i < e->column_count; i++) {
+                sb_printf(&props, "%s%s", sep, e->columns[i].property);
                 sep = ", ";
             }
             sb_append(&props, ")");
@@ -8870,7 +9734,12 @@ static bool derive_method(Sema *S, const ClassSym *repo, RepositoryQuery *q) {
     for (size_t i = 0; i < d->cond_count; i++) {
         QueryCond *c = &d->conds[i];
         const EntityProp *f = &all[c->property];
-        bool text = f->type.kind == TY_STRING;
+        bool text = f->type.kind == TY_STRING && !f->is_json;
+        if (f->is_json && c->operand != OPERAND_NONE) {
+            error_in(S, file, at, "'%s' in '" SV_FMT "' cannot compare '" SV_FMT "', which is stored as JSON; use @Query",
+                     c->op, SV_ARG(m->name), SV_ARG(f->name));
+            return false;
+        }
         bool can_ignore = text && (c->operand == OPERAND_VALUE || c->operand == OPERAND_TEXT || c->operand == OPERAND_LIST);
         if (c->ignore_case && !can_ignore) {
             error_in(S, file, at, "IgnoreCase cannot be used here in '" SV_FMT "': it compares String properties, and "
@@ -9037,9 +9906,8 @@ static void fold_repository(Sema *S, ClassSym *c) {
         return;
     }
     if (!e.cls->table) return; /* reported */
-    for (size_t i = 0; i < e.cls->field_count; i++) {
-        const FieldSym *f = e.cls->fields[i];
-        if (!f->id_ann || f->type.kind == TY_ERROR || type_eq(f->type, c->id_type)) continue;
+    const FieldSym *f = id_field(e.cls);
+    if (f && f->type.kind != TY_ERROR && !type_eq(f->type, c->id_type)) {
         error_in(S, c->file, at, "repository '%s' has ids of type '%s', but the @Id of entity '%s' is '%s'", c->qualified,
                  type_name(c->id_type), e.cls->qualified, type_name(f->type));
         return;
@@ -9296,24 +10164,130 @@ static void fold_method_security_flags(Sema *S) {
     }
 }
 
-/* "#name" in an expression: a parameter of the method. */
-static void check_expression_params(Sema *S, const MethodSym *m, const Annotation *a, const char *expr) {
-    for (const char *p = strchr(expr, '#'); p; p = strchr(p + 1, '#')) {
-        const char *s = p + 1;
-        size_t n = 0;
-        while ((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= 'A' && s[n] <= 'Z') || (s[n] >= '0' && s[n] <= '9') ||
-               s[n] == '_') {
-            n++;
-        }
-        bool found = false;
-        for (size_t k = 0; k < m->param_count && !found; k++) {
-            found = m->decl && m->decl->params[k].name.len == n && memcmp(m->decl->params[k].name.ptr, s, n) == 0;
-        }
-        if (!found) {
-            error(S, a->span, "@%s refers to '#%.*s', which is not a parameter of method '" SV_FMT "'",
-                  qualname_str(S, &a->name), (int)n, s, SV_ARG(m->name));
+static size_t name_len(const char *s) {
+    size_t n = 0;
+    while ((s[n] >= 'a' && s[n] <= 'z') || (s[n] >= 'A' && s[n] <= 'Z') || (n && s[n] >= '0' && s[n] <= '9') ||
+           s[n] == '_') {
+        n++;
+    }
+    return n;
+}
+
+/* One name of a path: "owner" is getOwner(), isOwner(), owner() or the field
+ * owner, and "owner()" that method. The type it has, or TY_ERROR. */
+static Type path_step(Type t, StrView name, bool call, PathStep *out) {
+    if (t.kind != TY_OBJECT) return ty(TY_ERROR);
+    char getter[2][80];
+    size_t tries = 0;
+    StrView names[3];
+    if (!call && name.len < 70) {
+        static const char *const prefix[] = {"get", "is"};
+        for (size_t i = 0; i < 2; i++) {
+            snprintf(getter[i], sizeof getter[i], "%s" SV_FMT, prefix[i], SV_ARG(name));
+            char *c = &getter[i][strlen(prefix[i])];
+            if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+            names[tries++] = sv_from_cstr(getter[i]);
         }
     }
+    names[tries++] = name;
+    size_t n;
+    MethodSym **ms = class_methods(t.cls, &n);
+    for (size_t k = 0; k < tries; k++) {
+        for (size_t i = 0; i < n; i++) {
+            MethodSym *m = ms[i];
+            if (m->param_count || m->variadic || m->tparam_count || m->ret.kind == TY_VOID || is_static_method(m) ||
+                m->kind == MK_CTOR || !sv_eq(m->name, names[k])) {
+                continue;
+            }
+            out->method = m;
+            return seen_from(m->ret, m, t);
+        }
+    }
+    FieldSym *f = call || t.cls->library != LIB_NONE ? NULL : find_field(t.cls, name);
+    if (!f || (f->modifiers & MOD_STATIC)) return ty(TY_ERROR);
+    out->field = f;
+    return field_type(f, t);
+}
+
+/* "#name.property" and "returnObject.property" in an expression: finds what
+ * they are. */
+static ExprPath *check_expression_paths(Sema *S, const MethodSym *m, const Annotation *a, const char *expr, bool post,
+                                        size_t *count) {
+    Vec(ExprPath) out = {0};
+    const char *an = qualname_str(S, &a->name);
+    for (const char *p = expr; *p;) {
+        if (*p == '\'' || *p == '"') {
+            const char *end = strchr(p + 1, *p);
+            if (!end) break; /* reported when it is evaluated */
+            p = end + 1;
+            continue;
+        }
+        bool param = *p == '#';
+        if (!param && !name_len(p)) {
+            p++;
+            continue;
+        }
+        const char *start = p + param, *s = start;
+        size_t n = name_len(s);
+        if (!param && !(n == 12 && strncmp(s, "returnObject", 12) == 0)) {
+            p += n;
+            while (*p == '.' && name_len(p + 1)) p += 1 + name_len(p + 1); /* authentication.name */
+            continue;
+        }
+        ExprPath path = {0};
+        path.param = -1;
+        Type t = m->ret;
+        if (param) {
+            for (size_t k = 0; k < m->param_count && path.param < 0; k++) {
+                if (!m->decl || m->decl->params[k].name.len != n || memcmp(m->decl->params[k].name.ptr, s, n) != 0) continue;
+                path.param = (int)k;
+                t = m->params[k];
+            }
+            if (path.param < 0) {
+                error(S, a->span, "@%s refers to '#%.*s', which is not a parameter of method '" SV_FMT "'", an, (int)n, s,
+                      SV_ARG(m->name));
+                p = s + (n ? n : 1);
+                continue;
+            }
+        } else if (!post) {
+            error(S, a->span, "@%s cannot use 'returnObject': the method has not run yet; use @PostAuthorize", an);
+            p = s + n;
+            continue;
+        } else if (t.kind == TY_VOID) {
+            error(S, a->span, "@%s uses 'returnObject', but method '" SV_FMT "' returns nothing", an, SV_ARG(m->name));
+            p = s + n;
+            continue;
+        }
+        s += n;
+        bool ok = true;
+        while (ok && s[0] == '.' && name_len(s + 1)) {
+            StrView name = {s + 1, name_len(s + 1)};
+            const char *after = name.ptr + name.len;
+            bool call = after[0] == '(' && after[1] == ')';
+            Type next = ty(TY_ERROR);
+            if (path.step_count == 8) error(S, a->span, "@%s: '%.*s' is too long", an, (int)(after - start), start);
+            else if (t.kind != TY_ERROR) next = path_step(t, name, call, &path.steps[path.step_count]);
+            if (next.kind == TY_ERROR) {
+                if (t.kind != TY_ERROR && path.step_count < 8) {
+                    error(S, a->span, "@%s: '%s' has no property '" SV_FMT "'", an, type_name(t), SV_ARG(name));
+                }
+                ok = false;
+            }
+            path.step_count++;
+            t = next;
+            s = after + (call ? 2 : 0);
+        }
+        p = s;
+        if (!ok || t.kind == TY_ERROR) continue;
+        path.text = arena_strndup(S->arena, start, (size_t)(s - start));
+        bool seen = false;
+        for (size_t i = 0; i < out.len && !seen; i++) seen = strcmp(out.items[i].text, path.text) == 0;
+        if (!seen) vec_push(&out, path);
+    }
+    *count = out.len;
+    ExprPath *r = out.len ? arena_memdup(S->arena, out.items, out.len * sizeof *out.items) : NULL;
+    vec_free(&out);
+    return r;
 }
 
 /* @CrossOrigin(origins = ..., methods = ..., ...): its arguments, checked
@@ -9754,11 +10728,12 @@ static void fold_validation(Sema *S, ClassSym *c) {
 }
 
 /* @PreAuthorize("expression"), @Secured({"ROLE_A", ...}), @RolesAllowed({"A", ...}). */
-static void fold_method_security(Sema *S, MethodSym *m) {
-    const Annotation *a = m->security_ann;
+static void fold_method_security(Sema *S, MethodSym *m, const Annotation **slot) {
+    const Annotation *a = *slot;
     if (!a) return;
+    bool post = slot == &m->post_security_ann;
     StrView simple = annotation_simple(a);
-    bool pre = sv_eq_cstr(simple, "PreAuthorize"), jsr = sv_eq_cstr(simple, "RolesAllowed");
+    bool pre = post || sv_eq_cstr(simple, "PreAuthorize"), jsr = sv_eq_cstr(simple, "RolesAllowed");
     bool on = pre ? S->pre_post_enabled : jsr ? S->jsr250_enabled : S->secured_enabled;
     if (!S->method_security_ann || !on) {
         bool warned = false;
@@ -9770,23 +10745,29 @@ static void fold_method_security(Sema *S, MethodSym *m) {
             warning_in(S, S->file, a->span, "@%s is not checked: it needs %s on a class", qualname_str(S, &a->name),
                        how);
         }
-        m->security_ann = NULL;
+        *slot = NULL;
         return;
     }
     ArgSpec spec[] = {{"value", NULL, NULL}};
     if (!annotation_args(S, a, spec, 1)) {
-        m->security_ann = NULL;
+        *slot = NULL;
         return;
     }
     if (pre) {
         const char *e = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
-        if (!spec[0].value) error(S, a->span, "@PreAuthorize needs an expression, such as \"hasRole('ADMIN')\"");
+        if (!spec[0].value) error(S, a->span, "@%s needs an expression, such as \"hasRole('ADMIN')\"",
+                  qualname_str(S, &a->name));
         if (!e) {
-            m->security_ann = NULL;
+            *slot = NULL;
             return;
         }
-        m->pre_authorize = e;
-        check_expression_params(S, m, a, e);
+        if (post) {
+            m->post_authorize = e;
+            m->post_paths = check_expression_paths(S, m, a, e, true, &m->post_path_count);
+        } else {
+            m->pre_authorize = e;
+            m->pre_paths = check_expression_paths(S, m, a, e, false, &m->pre_path_count);
+        }
         return;
     }
     const AnnotationArg *arg = a->arg_count ? &a->args[0] : NULL;
@@ -9853,7 +10834,9 @@ static void fold_annotations(Sema *S, ClassSym *c) {
         fold_status(S, &c->methods[i]->status);
         fold_query(S, c, c->methods[i]);
         fold_scheduled(S, c->methods[i]);
-        if (c->methods[i]->owner == c) fold_method_security(S, c->methods[i]);
+        if (c->methods[i]->owner != c) continue;
+        fold_method_security(S, c->methods[i], &c->methods[i]->security_ann);
+        fold_method_security(S, c->methods[i], &c->methods[i]->post_security_ann);
     }
     if (c->transactional_ann) {
         ArgSpec spec[] = {{"readOnly", NULL, NULL}};
@@ -10032,10 +11015,20 @@ static void add_entity(Sema *S, ClassVec *out, ClassSym *c, const ClassVec *from
     for (size_t i = 0; i < from->len; i++) ours = ours || from->items[i] == c;
     if (!ours || c->entity_visit) return;
     c->entity_visit = true;
-    for (size_t i = 0; i < c->field_count; i++) {
-        const FieldSym *f = c->fields[i];
+    if (c->entity_parent) add_entity(S, out, c->entity_parent, from);
+    /* SINGLE_TABLE: the root's table has the columns of all. */
+    FieldVec refers = {0};
+    size_t classes = c->inheritance == INHERIT_SINGLE_TABLE && !c->entity_parent ? c->family_count : 1;
+    for (size_t k = 0; k < classes; k++) {
+        const ClassSym *of = classes > 1 ? c->family[k] : c;
+        for (size_t i = 0; i < of->relation_count; i++) vec_push(&refers, of->relations[i]);
+    }
+    for (size_t i = 0; i < refers.len; i++) {
+        const FieldSym *f = refers.items[i];
         if (f->relation != REL_TO_ONE) continue;
-        if (f->target->entity_visit && f->target->is_poly) { /* others: order_containment() */
+        bool never = false;
+        for (const ClassSym *t = f->target; t; t = t->entity_parent) never = never || (t->entity_visit && t->is_poly);
+        if (never) { /* others: order_containment() */
             error_in(S, c->file, f->decl->name_span,
                      "field '" SV_FMT "' makes '%s' refer to itself, so loading one would never end "
                      "(store the other's id in a field instead)",
@@ -10043,6 +11036,7 @@ static void add_entity(Sema *S, ClassVec *out, ClassSym *c, const ClassVec *from
         }
         add_entity(S, out, f->target, from);
     }
+    vec_free(&refers);
     c->entity_visit = false;
     vec_push(out, c);
 }
@@ -10085,6 +11079,7 @@ static void scan_entities(Sema *S, ClassSym *app) {
         ClassSym *c = found.items[i];
         for (size_t j = 0; j < i; j++) {
             if (strcmp(found.items[j]->table, c->table) != 0) continue;
+            if (c->inheritance == INHERIT_SINGLE_TABLE && found.items[j]->entity_root == c->entity_root) continue;
             error_in(S, c->file, c->decl->name_span,
                      "entity '%s' uses table '%s', which entity '%s' already does; name one with @Table(name = \"...\")",
                      c->qualified, c->table, found.items[j]->qualified);
@@ -10113,6 +11108,10 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
     if (w->value_ann || t.kind != TY_OBJECT) return;
     if (!w->qualifier && t.cls == find_class(S, "coil.security.HttpSecurity")) {
         w->builtin = "::coil::security::HttpSecurity()"; /* a new one for each @Bean method */
+        return;
+    }
+    if (!w->qualifier && t.cls->needs_data && strcmp(t.cls->display, "JdbcTemplate") == 0) {
+        w->builtin = "::coil::boot::jdbc_template(coil_inject.state())";
         return;
     }
     if (!w->qualifier && t.cls == find_class(S, "coil.security.AuthenticationConfiguration")) {
@@ -10306,7 +11305,7 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
     /* coil.security guards the application's requests when it configures it. */
     static const char *const security_types[] = {
         "coil.security.SecurityFilterChain", "coil.security.UserDetailsService", "coil.security.AuthenticationProvider",
-        "coil.security.AuthenticationManager",
+        "coil.security.AuthenticationManager", "coil.security.oauth2.ClientRegistrationRepository",
     };
     for (size_t i = 0; i < classes->len; i++) app->web_security = app->web_security || classes->items[i]->enable_web_security_ann;
     for (size_t i = 0; i < defs.len && !app->web_security; i++) {
@@ -10523,6 +11522,9 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_push(&S.libs, make_library_class(&S, "AccessLevel", "coil.AccessLevel", LIB_ACCESS_LEVEL));
     vec_push(&S.libs, make_library_class(&S, "GenerationType", "coil.data.GenerationType", LIB_GENERATION_TYPE));
     vec_push(&S.libs, make_library_class(&S, "CascadeType", "coil.data.CascadeType", LIB_GENERATION_TYPE));
+    vec_push(&S.libs, make_library_class(&S, "InheritanceType", "coil.data.InheritanceType", LIB_GENERATION_TYPE));
+    vec_push(&S.libs, make_library_class(&S, "SqlTypes", "coil.data.SqlTypes", LIB_GENERATION_TYPE));
+    vec_push(&S.libs, make_library_class(&S, "Direction", "coil.data.Direction", LIB_GENERATION_TYPE));
     vec_push(&S.libs, make_library_class(&S, "FetchType", "coil.data.FetchType", LIB_GENERATION_TYPE));
     S.override_cls = make_library_class(&S, "Override", "coil.lang.Override", LIB_OVERRIDE);
     vec_push(&S.libs, S.override_cls);
@@ -10545,10 +11547,11 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, data_defs, sizeof data_defs / sizeof data_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_defs, sizeof security_defs / sizeof security_defs[0], LIB_UTIL);
     make_lib_classes(&S, key_defs, sizeof key_defs / sizeof key_defs[0], LIB_UTIL);
+    make_lib_classes(&S, oauth2_defs, sizeof oauth2_defs / sizeof oauth2_defs[0], LIB_UTIL);
     make_lib_classes(&S, jwt_defs, sizeof jwt_defs / sizeof jwt_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_auth_defs, sizeof security_auth_defs / sizeof security_auth_defs[0], LIB_UTIL);
+    make_lib_classes(&S, oauth2_client_defs, sizeof oauth2_client_defs / sizeof oauth2_client_defs[0], LIB_UTIL);
     make_lib_classes(&S, jwt_auth_defs, sizeof jwt_auth_defs / sizeof jwt_auth_defs[0], LIB_UTIL);
-    make_lib_classes(&S, security_config_defs, sizeof security_config_defs / sizeof security_config_defs[0], LIB_UTIL);
     for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0]; i++) {
         const char *q = annotation_defs[i].qualified;
         vec_push(&S.libs, make_library_class(&S, strrchr(q, '.') + 1, q, annotation_defs[i].kind));
@@ -10570,6 +11573,11 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     vec_push(&S.files, pf);
     declare_file(&S, pf);
     S.throwable_cls = find_class(&S, "coil.lang.Throwable");
+    /* Their signatures have exception classes, so they come after the prelude. */
+    S.authentication_exc_cls = find_class(&S, "coil.lang.AuthenticationException");
+    S.access_denied_exc_cls = find_class(&S, "coil.lang.AccessDeniedException");
+    make_lib_classes(&S, handler_defs, sizeof handler_defs / sizeof handler_defs[0], LIB_UTIL);
+    make_lib_classes(&S, security_config_defs, sizeof security_config_defs / sizeof security_config_defs[0], LIB_UTIL);
     S.exception_cls = find_class(&S, "coil.lang.Exception");
     if (S.autocloseable_cls && S.exception_cls) {
         /* AutoCloseable: void close() throws Exception */
@@ -10633,9 +11641,16 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
     fold_method_security_flags(&S);
     for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) link_entity(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) check_family(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
-        if (S.classes.items[i]->table) fold_relations(&S, S.classes.items[i]);
+        ClassSym *c = S.classes.items[i];
+        if (c->table || (c->entity_anns[EA_MAPPED_SUPERCLASS] && !c->entity_ann)) fold_relations(&S, c);
     }
+    for (size_t i = 0; i < S.classes.len; i++) {
+        if (S.classes.items[i]->table) gather_columns(&S, S.classes.items[i]);
+    }
+    for (size_t i = 0; i < S.classes.len; i++) check_family_columns(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
         if (S.classes.items[i]->is_repository) fold_repository(&S, S.classes.items[i]);
     }
@@ -10695,6 +11710,8 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     out->entry_ctor = S.entry ? find_no_arg_ctor(S.entry) : NULL;
     for (size_t i = 0; i < S.classes.len; i++) {
         out->uses_boot = out->uses_boot || S.classes.items[i]->is_application;
+        out->uses_jdbc = S.uses_jdbc;
+        out->uses_json = S.uses_json;
         out->uses_web = out->uses_web || S.classes.items[i]->is_controller || S.classes.items[i]->is_advice;
     }
     out->uses_validation = S.uses_validation;

@@ -767,6 +767,7 @@ Throwable
         ├── GeneralSecurityException
         │   └── DecapsulateException, InvalidAlgorithmParameterException, InvalidKeyException,
         │       InvalidKeySpecException, NoSuchAlgorithmException, SignatureException
+        ├── ParseException
         ├── JwtException
         │   ├── JwtEncodingException
         │   └── BadJwtException

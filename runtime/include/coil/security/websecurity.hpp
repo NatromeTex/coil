@@ -2,6 +2,8 @@
 // that applies them to requests. Part of <coil/security/web.hpp>.
 #pragma once
 
+#include <coil/security/handlers.hpp>
+#include <coil/security/oauth2.hpp>
 #include <coil/security/web.hpp>
 
 namespace coil {
@@ -90,9 +92,12 @@ COIL_SECURITY_FILTER_CLASS(SecurityContextHolderFilter)
 COIL_SECURITY_FILTER_CLASS(CorsFilter)
 COIL_SECURITY_FILTER_CLASS(CsrfFilter)
 COIL_SECURITY_FILTER_CLASS(LogoutFilter)
+COIL_SECURITY_FILTER_CLASS(OAuth2AuthorizationRequestRedirectFilter)
+COIL_SECURITY_FILTER_CLASS(OAuth2LoginAuthenticationFilter)
 COIL_SECURITY_FILTER_CLASS(UsernamePasswordAuthenticationFilter)
 COIL_SECURITY_FILTER_CLASS(BearerTokenAuthenticationFilter)
 COIL_SECURITY_FILTER_CLASS(BasicAuthenticationFilter)
+COIL_SECURITY_FILTER_CLASS(RememberMeAuthenticationFilter)
 COIL_SECURITY_FILTER_CLASS(AnonymousAuthenticationFilter)
 COIL_SECURITY_FILTER_CLASS(ExceptionTranslationFilter)
 COIL_SECURITY_FILTER_CLASS(AuthorizationFilter)
@@ -103,10 +108,12 @@ namespace detail {
 inline int filter_position(const String &simple) {
     static const char *const order[] = {
         "SecurityContextHolderFilter", "CorsFilter", "CsrfFilter", "LogoutFilter",
+        "OAuth2AuthorizationRequestRedirectFilter", "OAuth2LoginAuthenticationFilter",
         "UsernamePasswordAuthenticationFilter", "BearerTokenAuthenticationFilter", "BasicAuthenticationFilter",
+        "RememberMeAuthenticationFilter",
         "AnonymousAuthenticationFilter", "ExceptionTranslationFilter", "AuthorizationFilter",
     };
-    for (int i = 0; i < 10; i++) {
+    for (int i = 0; i < static_cast<int>(std::size(order)); i++) {
         if (simple == order[i]) return i;
     }
     return -1;
@@ -293,7 +300,7 @@ struct Matcher {
     String pattern; // "" for any path (a method-only matcher)
 };
 
-enum class Access { Permit, Deny, Authenticated, FullyAuthenticated, Anonymous, Authority };
+enum class Access { Permit, Deny, Authenticated, FullyAuthenticated, RememberMe, Anonymous, Authority };
 
 struct Rule {
     std::vector<Matcher> matchers; // empty: anyRequest()
@@ -306,6 +313,14 @@ struct FilterSpec {
     Nullable<http::Filter> filter;
     int anchor; // filter_position
     int where;  // -1 before, 0 at, 1 after
+};
+
+// Where a way to log in goes on to.
+struct AfterLogin {
+    String success_url = "/", failure_url = "/login?error";
+    bool custom_failure = false, always_success = false;
+    Nullable<AuthenticationSuccessHandler> success_handler;
+    Nullable<AuthenticationFailureHandler> failure_handler;
 };
 
 struct Config {
@@ -322,8 +337,8 @@ struct Config {
     // formLogin
     bool form = false;
     bool custom_login_page = false;
-    String login_page = "/login", login_processing = "/login", success_url = "/", failure_url = "/login?error";
-    bool custom_failure = false, always_success = false;
+    String login_page = "/login", login_processing = "/login";
+    AfterLogin after_form;
     String username_param = "username", password_param = "password";
     // logout
     bool logout = true;
@@ -347,10 +362,32 @@ struct Config {
     bool jwt = false;
     Nullable<jwt::JwtDecoder> jwt_decoder;
     Nullable<jwt::JwtAuthenticationConverter> jwt_converter;
+    // oauth2Login
+    struct OAuth2Login {
+        bool on = false;
+        AfterLogin after;
+        Nullable<oauth2::ClientRegistrationRepository> clients;
+        Nullable<oauth2::detail::PlainUsers> users;
+        Nullable<oauth2::detail::OidcUsers> oidc_users;
+    } oauth2_login;
     // anonymous
     bool anonymous = true;
     // exceptionHandling
     String access_denied_page;
+    Nullable<AuthenticationEntryPoint> entry_point;
+    Nullable<AccessDeniedHandler> denied_handler;
+    // the entry points and handlers of one way to log in
+    Nullable<AuthenticationEntryPoint> basic_entry_point, bearer_entry_point;
+    Nullable<AccessDeniedHandler> bearer_denied_handler;
+    std::vector<Nullable<LogoutHandler>> logout_handlers;
+    Nullable<LogoutSuccessHandler> logout_success_handler;
+    // rememberMe
+    struct RememberMe {
+        bool on = false, always = false, secure = false;
+        String key, param = "remember-me", cookie = "remember-me", domain;
+        Int seconds = 14 * 24 * 60 * 60;
+        Nullable<UserDetailsService> users;
+    } remember;
     // authentication
     Nullable<UserDetailsService> users;
     Nullable<AuthenticationProvider> provider;
@@ -391,6 +428,7 @@ public:
     Nullable<AuthorizationManagerRequestMatcherRegistry> denyAll();
     Nullable<AuthorizationManagerRequestMatcherRegistry> authenticated();
     Nullable<AuthorizationManagerRequestMatcherRegistry> fullyAuthenticated();
+    Nullable<AuthorizationManagerRequestMatcherRegistry> rememberMe();
     Nullable<AuthorizationManagerRequestMatcherRegistry> anonymous();
     Nullable<AuthorizationManagerRequestMatcherRegistry> hasRole(const Nullable<String> &role);
     Nullable<AuthorizationManagerRequestMatcherRegistry> hasAnyRole(const Nullable<util::List<String>> &roles);
@@ -471,6 +509,9 @@ inline Nullable<AuthorizationManagerRequestMatcherRegistry> AuthorizedUrl::authe
 }
 inline Nullable<AuthorizationManagerRequestMatcherRegistry> AuthorizedUrl::fullyAuthenticated() {
     return add(detail::Access::FullyAuthenticated, {}, "fullyAuthenticated");
+}
+inline Nullable<AuthorizationManagerRequestMatcherRegistry> AuthorizedUrl::rememberMe() {
+    return add(detail::Access::RememberMe, {}, "rememberMe");
 }
 inline Nullable<AuthorizationManagerRequestMatcherRegistry> AuthorizedUrl::anonymous() {
     return add(detail::Access::Anonymous, {}, "anonymous");
@@ -577,8 +618,21 @@ public:
         c_->realm = rt::need(realm, "realmName cannot be null");
         return self();
     }
+    Nullable<HttpBasicConfigurer> authenticationEntryPoint(const Nullable<AuthenticationEntryPoint> &e) {
+        c_->basic_entry_point = rt::need(e, "authenticationEntryPoint cannot be null");
+        return self();
+    }
     void off() { c_->basic = false; }
 };
+
+namespace detail {
+inline void login_page_changed(Config &c) {
+    for (AfterLogin *a : {&c.after_form, &c.oauth2_login.after}) {
+        if (!a->custom_failure) a->failure_url = c.login_page + "?error";
+    }
+    if (c.logout_success == "/login?logout") c.logout_success = c.login_page + "?logout";
+}
+} // namespace detail
 
 class FormLoginConfigurer : public detail::Configurer<FormLoginConfigurer> {
 public:
@@ -586,8 +640,7 @@ public:
     Nullable<FormLoginConfigurer> loginPage(const Nullable<String> &page) {
         c_->login_page = rt::need(page, "loginPage cannot be null");
         c_->custom_login_page = true;
-        if (!c_->custom_failure) c_->failure_url = c_->login_page + "?error";
-        if (c_->logout_success == "/login?logout") c_->logout_success = c_->login_page + "?logout";
+        detail::login_page_changed(*c_);
         return self();
     }
     Nullable<FormLoginConfigurer> loginProcessingUrl(const Nullable<String> &url) {
@@ -596,13 +649,21 @@ public:
     }
     Nullable<FormLoginConfigurer> defaultSuccessUrl(const Nullable<String> &url) { return defaultSuccessUrl(url, false); }
     Nullable<FormLoginConfigurer> defaultSuccessUrl(const Nullable<String> &url, const Nullable<Boolean> &always) {
-        c_->success_url = rt::need(url, "defaultSuccessUrl cannot be null");
-        c_->always_success = rt::need(always, "alwaysUse is null");
+        c_->after_form.success_url = rt::need(url, "defaultSuccessUrl cannot be null");
+        c_->after_form.always_success = rt::need(always, "alwaysUse is null");
         return self();
     }
     Nullable<FormLoginConfigurer> failureUrl(const Nullable<String> &url) {
-        c_->failure_url = rt::need(url, "failureUrl cannot be null");
-        c_->custom_failure = true;
+        c_->after_form.failure_url = rt::need(url, "failureUrl cannot be null");
+        c_->after_form.custom_failure = true;
+        return self();
+    }
+    Nullable<FormLoginConfigurer> successHandler(const Nullable<AuthenticationSuccessHandler> &h) {
+        c_->after_form.success_handler = rt::need(h, "successHandler cannot be null");
+        return self();
+    }
+    Nullable<FormLoginConfigurer> failureHandler(const Nullable<AuthenticationFailureHandler> &h) {
+        c_->after_form.failure_handler = rt::need(h, "failureHandler cannot be null");
         return self();
     }
     Nullable<FormLoginConfigurer> usernameParameter(const Nullable<String> &p) {
@@ -619,7 +680,7 @@ public:
             detail::Rule r;
             r.access = detail::Access::Permit;
             r.text = "permitAll";
-            for (const String &u : {c_->login_page, c_->login_processing, c_->failure_url}) {
+            for (const String &u : {c_->login_page, c_->login_processing, c_->after_form.failure_url}) {
                 r.matchers.push_back({"", u.substr(0, u.find('?'))});
             }
             c_->first_rules.push_back(r);
@@ -638,6 +699,14 @@ public:
     }
     Nullable<LogoutConfigurer> logoutSuccessUrl(const Nullable<String> &url) {
         c_->logout_success = rt::need(url, "logoutSuccessUrl cannot be null");
+        return self();
+    }
+    Nullable<LogoutConfigurer> logoutSuccessHandler(const Nullable<LogoutSuccessHandler> &h) {
+        c_->logout_success_handler = rt::need(h, "logoutSuccessHandler cannot be null");
+        return self();
+    }
+    Nullable<LogoutConfigurer> addLogoutHandler(const Nullable<LogoutHandler> &h) {
+        c_->logout_handlers.push_back(rt::need(h, "logoutHandler cannot be null"));
         return self();
     }
     Nullable<LogoutConfigurer> invalidateHttpSession(const Nullable<Boolean> &b) {
@@ -729,7 +798,57 @@ public:
         c_->access_denied_page = rt::need(page, "accessDeniedUrl cannot be null");
         return self();
     }
-    void off() { c_->access_denied_page.clear(); }
+    Nullable<ExceptionHandlingConfigurer> accessDeniedHandler(const Nullable<AccessDeniedHandler> &h) {
+        c_->denied_handler = rt::need(h, "accessDeniedHandler cannot be null");
+        return self();
+    }
+    Nullable<ExceptionHandlingConfigurer> authenticationEntryPoint(const Nullable<AuthenticationEntryPoint> &e) {
+        c_->entry_point = rt::need(e, "authenticationEntryPoint cannot be null");
+        return self();
+    }
+    void off() {
+        c_->access_denied_page.clear();
+        c_->denied_handler = null;
+        c_->entry_point = null;
+    }
+};
+
+class RememberMeConfigurer : public detail::Configurer<RememberMeConfigurer> {
+public:
+    COIL_CONFIGURER(RememberMeConfigurer)
+    Nullable<RememberMeConfigurer> key(const Nullable<String> &k) {
+        c_->remember.key = rt::need(k, "key cannot be null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> tokenValiditySeconds(const Nullable<Int> &n) {
+        c_->remember.seconds = rt::need(n, "tokenValiditySeconds cannot be null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> rememberMeParameter(const Nullable<String> &p) {
+        c_->remember.param = rt::need(p, "rememberMeParameter cannot be null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> rememberMeCookieName(const Nullable<String> &n) {
+        c_->remember.cookie = rt::need(n, "rememberMeCookieName cannot be null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> rememberMeCookieDomain(const Nullable<String> &d) {
+        c_->remember.domain = rt::need(d, "rememberMeCookieDomain cannot be null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> useSecureCookie(const Nullable<Boolean> &b) {
+        c_->remember.secure = rt::need(b, "useSecureCookie is null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> alwaysRemember(const Nullable<Boolean> &b) {
+        c_->remember.always = rt::need(b, "alwaysRemember is null");
+        return self();
+    }
+    Nullable<RememberMeConfigurer> userDetailsService(const Nullable<UserDetailsService> &u) {
+        c_->remember.users = rt::need(u, "userDetailsService cannot be null");
+        return self();
+    }
+    void off() { c_->remember.on = false; }
 };
 
 class AnonymousConfigurer : public detail::Configurer<AnonymousConfigurer> {
@@ -764,7 +883,82 @@ public:
         const_cast<Customizer<JwtConfigurer> &>(rt::need(c, "jwtCustomizer is null")).customize(JwtConfigurer(c_));
         return self();
     }
+    Nullable<OAuth2ResourceServerConfigurer> authenticationEntryPoint(const Nullable<AuthenticationEntryPoint> &e) {
+        c_->bearer_entry_point = rt::need(e, "entryPoint cannot be null");
+        return self();
+    }
+    Nullable<OAuth2ResourceServerConfigurer> accessDeniedHandler(const Nullable<AccessDeniedHandler> &h) {
+        c_->bearer_denied_handler = rt::need(h, "accessDeniedHandler cannot be null");
+        return self();
+    }
     void off() { c_->jwt = false; }
+};
+
+class UserInfoEndpointConfig : public detail::Configurer<UserInfoEndpointConfig> {
+public:
+    static constexpr const char *coil_qualified = "coil.security.OAuth2LoginConfigurer.UserInfoEndpointConfig";
+    static constexpr const char *coil_simple = "UserInfoEndpointConfig";
+    UserInfoEndpointConfig() = default;
+    explicit UserInfoEndpointConfig(detail::ConfigPtr c) : Configurer(std::move(c)) {}
+    Nullable<UserInfoEndpointConfig> userService(const Nullable<oauth2::detail::PlainUsers> &u) {
+        c_->oauth2_login.users = rt::need(u, "userService cannot be null");
+        return self();
+    }
+    Nullable<UserInfoEndpointConfig> oidcUserService(const Nullable<oauth2::detail::OidcUsers> &u) {
+        c_->oauth2_login.oidc_users = rt::need(u, "oidcUserService cannot be null");
+        return self();
+    }
+    void off() {}
+};
+
+class OAuth2LoginConfigurer : public detail::Configurer<OAuth2LoginConfigurer> {
+public:
+    COIL_CONFIGURER(OAuth2LoginConfigurer)
+    Nullable<OAuth2LoginConfigurer> clientRegistrationRepository(const Nullable<oauth2::ClientRegistrationRepository> &r) {
+        c_->oauth2_login.clients = rt::need(r, "clientRegistrationRepository cannot be null");
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> userInfoEndpoint(const Nullable<Customizer<UserInfoEndpointConfig>> &c) {
+        const_cast<Customizer<UserInfoEndpointConfig> &>(rt::need(c, "customizer is null")).customize(UserInfoEndpointConfig(c_));
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> loginPage(const Nullable<String> &page) {
+        c_->login_page = rt::need(page, "loginPage cannot be null");
+        c_->custom_login_page = true;
+        detail::login_page_changed(*c_);
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> defaultSuccessUrl(const Nullable<String> &url) { return defaultSuccessUrl(url, false); }
+    Nullable<OAuth2LoginConfigurer> defaultSuccessUrl(const Nullable<String> &url, const Nullable<Boolean> &always) {
+        after().success_url = rt::need(url, "defaultSuccessUrl cannot be null");
+        after().always_success = rt::need(always, "alwaysUse is null");
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> failureUrl(const Nullable<String> &url) {
+        after().failure_url = rt::need(url, "failureUrl cannot be null");
+        after().custom_failure = true;
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> successHandler(const Nullable<AuthenticationSuccessHandler> &h) {
+        after().success_handler = rt::need(h, "successHandler cannot be null");
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> failureHandler(const Nullable<AuthenticationFailureHandler> &h) {
+        after().failure_handler = rt::need(h, "failureHandler cannot be null");
+        return self();
+    }
+    Nullable<OAuth2LoginConfigurer> permitAll() {
+        detail::Rule r;
+        r.access = detail::Access::Permit;
+        r.text = "permitAll";
+        for (const String &u : {c_->login_page, after().failure_url}) r.matchers.push_back({"", u.substr(0, u.find('?'))});
+        c_->first_rules.push_back(r);
+        return self();
+    }
+    void off() { c_->oauth2_login.on = false; }
+
+private:
+    detail::AfterLogin &after() { return c_->oauth2_login.after; }
 };
 
 #undef COIL_CONFIGURER
@@ -824,6 +1018,16 @@ public:
     }
     Nullable<HttpSecurity> exceptionHandling(const Nullable<Customizer<ExceptionHandlingConfigurer>> &c) {
         return run(c, ExceptionHandlingConfigurer(c_));
+    }
+    Nullable<HttpSecurity> oauth2Login(const Nullable<Customizer<OAuth2LoginConfigurer>> &c) {
+        detail::not_built(c_);
+        c_->oauth2_login.on = true;
+        return run(c, OAuth2LoginConfigurer(c_));
+    }
+    Nullable<HttpSecurity> rememberMe(const Nullable<Customizer<RememberMeConfigurer>> &c) {
+        detail::not_built(c_);
+        c_->remember.on = true;
+        return run(c, RememberMeConfigurer(c_));
     }
     Nullable<HttpSecurity> anonymous(const Nullable<Customizer<AnonymousConfigurer>> &c) {
         return run(c, AnonymousConfigurer(c_));

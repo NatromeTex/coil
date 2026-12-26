@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <functional>
 #include <memory>
@@ -1346,10 +1347,19 @@ public:
              const char *produces)
         : req_(std::move(req)), vars_(vars), produces_(produces) {}
 
+    // The application's settings, set for its handler methods.
+    std::function<Nullable<String>(const String &)> settings;
+    Nullable<String> property(const char *key) const { return settings ? settings(key) : Nullable<String>(); }
+
     Nullable<http::Request> request() { return http::Request(req_); }
     // The response as a handler method's coil.http.Response parameter.
     Nullable<http::Response> response_handle() { return http::Response(&response, req_->path); }
     const std::shared_ptr<http::detail::RequestData> &data() const { return req_; }
+
+    static bool whole(const String &text, Int &out) {
+        auto r = std::from_chars(text.data(), text.data() + text.size(), out);
+        return r.ec == std::errc() && r.ptr == text.data() + text.size();
+    }
 
     template <class T>
     Nullable<T> path_var(const char *name, const char *type) {
@@ -1389,6 +1399,52 @@ public:
             return null;
         }
         return convert<T>(name, type, *v);
+    }
+
+    // ?page=1&size=20&sort=name,desc (Spring Data's PageableHandlerMethodArgumentResolver).
+    Nullable<data::Sort> sort_param(Nullable<data::Sort> fallback) {
+        data::Sort all;
+        for (const String &one : req_->param_values("sort")) {
+            std::vector<String> parts(1);
+            for (char c : one) {
+                if (c == ',') parts.emplace_back();
+                else if (c != ' ') parts.back() += c;
+            }
+            bool descending = false;
+            if (parts.size() > 1) {
+                String last;
+                for (char c : parts.back()) last += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                if (last == "asc" || last == "desc") {
+                    descending = last == "desc";
+                    parts.pop_back();
+                }
+            }
+            for (const String &p : parts) {
+                if (p.empty()) continue;
+                Nullable<data::Sort> by = data::Sort::by(util::List<String>::coil_of(p));
+                if (descending) by = by.get("sort").descending();
+                all = all.and_(by).unchecked();
+            }
+        }
+        return all.orders().empty() ? fallback : Nullable<data::Sort>(all);
+    }
+    // Values that aren't numbers, or are out of range, are left out, as in Spring.
+    Nullable<data::Pageable> pageable_param(Int page, Int size, const Nullable<data::Sort> &sort) {
+        auto setting = [this](const char *key, Int def) {
+            Nullable<String> v = property(key);
+            Int n = def;
+            return !v.is_null() && whole(v.unchecked(), n) && n > 0 ? n : def;
+        };
+        if (size < 1) size = setting("coil.data.web.pageable.default-page-size", 20);
+        Int max = setting("coil.data.web.pageable.max-page-size", 2000), n = 0;
+        Nullable<String> one = property("coil.data.web.pageable.one-indexed-parameters");
+        std::vector<String> pages = req_->param_values("page"), sizes = req_->param_values("size");
+        if (!pages.empty() && whole(pages[0], n)) page = !one.is_null() && one.unchecked() == "true" ? n - 1 : n;
+        if (!sizes.empty() && whole(sizes[0], n) && n > 0) size = n;
+        if (page < 0) page = 0;
+        if (size > max) size = max;
+        if (page > std::numeric_limits<Int>::max() / size) page = 0;
+        return data::PageRequest::of(page, size, sort_param(sort));
     }
 
     Nullable<String> body(bool required) {

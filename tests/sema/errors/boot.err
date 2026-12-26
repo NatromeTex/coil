@@ -49,15 +49,12 @@ tests/sema/errors/boot/src/g/Main.cl:47:12: error: parameter 'x' of type 'Int' n
 tests/sema/errors/boot/src/g/Main.cl:30:29: error: 'g.Plain' is not an @Application class; annotate it with @Application to run it
    30 |         CoilApplication.run(Plain.class);
       |                             ^~~~~~~~~~~
-tests/sema/errors/boot/src/g/Main.cl:31:29: error: '.class' is not supported for builtin type 'Int'
+tests/sema/errors/boot/src/g/Main.cl:31:29: error: 'Int' is not an @Application class
    31 |         CoilApplication.run(Int.class);
       |                             ^~~~~~~~~
-tests/sema/errors/boot/src/g/Main.cl:32:29: error: '.class' is only supported for project classes, not 'List'
+tests/sema/errors/boot/src/g/Main.cl:32:29: error: '.class' is only supported for builtin types, dates, UUID and project classes, not 'List'
    32 |         CoilApplication.run(List.class);
       |                             ^~~~~~~~~~
-tests/sema/errors/boot/src/g/Main.cl:33:15: error: the type argument of 'Class' must be a project class, not 'Int'
-   33 |         Class<Int> ci = null;
-      |               ^~~
 tests/sema/errors/boot/src/g/Main.cl:34:26: error: cannot find class 'Missing'
    34 |         Class<Plain> p = Missing.class;
       |                          ^~~~~~~
@@ -73,4 +70,4 @@ tests/sema/errors/boot/src/g/Main.cl:18:12: error: @Value argument must be a con
 tests/sema/errors/boot/src/g/Main.cl:19:12: error: @Value argument must be a constant String (a literal or a static final String)
    19 |     @Value(5) String n;
       |            ^
-coil: 25 errors
+coil: 24 errors

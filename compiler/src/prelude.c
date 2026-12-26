@@ -49,6 +49,7 @@ static const char *const classes[][2] = {
     {"InterruptedException", "Exception"},
     {"TimeoutException", "Exception"},
     {"SQLException", "Exception"},
+    {"ParseException", "Exception"},
     {"ClassNotFoundException", "Exception"},
     /* unchecked */
     {"ArithmeticException", "RuntimeException"},
@@ -86,6 +87,7 @@ static const char *const classes[][2] = {
     {"InvalidDataAccessApiUsageException", "DataAccessException"},
     {"InvalidDataAccessResourceUsageException", "DataAccessException"},
     {"IncorrectResultSizeDataAccessException", "DataAccessException"},
+    {"EmptyResultDataAccessException", "IncorrectResultSizeDataAccessException"},
     {"CannotAcquireLockException", "DataAccessException"},
     {"ObjectOptimisticLockingFailureException", "DataAccessException"},
     {"JpaObjectRetrievalFailureException", "DataAccessException"},

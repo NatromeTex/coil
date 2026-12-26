@@ -34,19 +34,16 @@ tests/sema/errors/entities/src/a/Main.cl:40:7: error: entity 'a.Generic' cannot 
 tests/sema/errors/entities/src/a/Main.cl:46:7: error: entity 'a.Both' cannot be a component
    46 | class Both {
       |       ^~~~
-tests/sema/errors/entities/src/a/Main.cl:53:7: error: entity 'a.Derived' cannot be a subclass (inheritance is not supported yet)
-   53 | class Derived extends Base {
-      |       ^~~~~~~
 tests/sema/errors/entities/src/a/Main.cl:58:7: error: entity 'a.NeedsArgs' needs a no-argument constructor
    58 | class NeedsArgs {
       |       ^~~~~~~~~
 tests/sema/errors/entities/src/a/Main.cl:65:5: error: @Id takes no arguments
    65 |     @Id(1) Int id;
       |     ^~~~~~
-tests/sema/errors/entities/src/a/Main.cl:66:5: error: field 'tags' of entity 'a.Types' has type 'List<String>', which can't be stored in a column yet; use String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient
+tests/sema/errors/entities/src/a/Main.cl:66:5: error: field 'tags' of entity 'a.Types' has type 'List<String>', which has no column type; store it as JSON with @JdbcTypeCode(SqlTypes.JSON), make its class @Embeddable, or leave it out with @Transient
    66 |     List<String> tags;
       |     ^~~~~~~~~~~~
-tests/sema/errors/entities/src/a/Main.cl:67:5: error: field 'base' of entity 'a.Types' has type 'a.Base', which can't be stored in a column yet; use String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant or UUID, or leave it out with @Transient
+tests/sema/errors/entities/src/a/Main.cl:67:5: error: field 'base' of entity 'a.Types' has type 'a.Base', which has no column type; store it as JSON with @JdbcTypeCode(SqlTypes.JSON), make its class @Embeddable, or leave it out with @Transient
    67 |     Base base;
       |     ^~~~
 tests/sema/errors/entities/src/a/Main.cl:73:9: error: a generated @Id must be an Int, not 'String'
@@ -85,4 +82,4 @@ tests/sema/errors/entities/src/a/Main.cl:101:7: error: entity 'a.Shared' uses ta
 tests/sema/errors/entities/src/b/Outside.cl:9:14: warning: entity 'b.Outside' gets no table: it isn't in the package of an @Application class, or below it
     9 | public class Outside {
       |              ^~~~~~~
-coil: 28 errors
+coil: 27 errors

@@ -14,6 +14,7 @@
 
 #include <set>
 #include <type_traits>
+#include <typeinfo>
 #include <unordered_map>
 
 namespace coil {
@@ -40,7 +41,7 @@ TableDef join_table_def(const char *field, const JoinTable &j, bool unique) {
 // The tables to create: the entities' come first, as join tables refer to them.
 template <class... Ts>
 std::vector<TableDef> tables_of() {
-    std::vector<TableDef> tables = {Mapping<Ts>::table()...};
+    std::vector<TableDef> tables = stored_tables({Mapping<Ts>::table()...});
     (Mapping<Ts>::join_tables(tables), ...);
     return tables;
 }
@@ -141,10 +142,16 @@ struct LoadRelations {
     template <class V>
     void to_one(Nullable<V> T::*field, std::size_t column, const char *, unsigned) {
         if (deeper()) {
+            std::unordered_map<std::string, Nullable<V>> known; // of a class that only the database tells
+            if constexpr (Mapping<V>::hierarchy) {
+                known = Table<V>(db).references(distinct(Mapping<V>::table().id(), rows, column));
+            }
             for (std::size_t i = 0; i < items.size(); i++) {
                 Nullable<V> &to = items[i].get("entity").*field;
                 to = null;
-                if (!rows[i][column].is_null()) to = reference<V>(rows[i][column]);
+                if (rows[i][column].is_null()) continue;
+                if constexpr (Mapping<V>::hierarchy) to = known[rows[i][column].as_text()];
+                else to = reference<V>(rows[i][column]);
             }
             return;
         }
@@ -164,8 +171,8 @@ struct LoadRelations {
         }
     }
 
-    template <template <class> class C, class V>
-    void one_to_many(Nullable<C<V>> T::*field, Nullable<T> V::*, std::size_t column, unsigned, bool) {
+    template <template <class> class C, class V, class B>
+    void one_to_many(Nullable<C<V>> T::*field, B V::*, std::size_t column, unsigned, bool) {
         if (!wanted<V>(field)) return;
         Table<V> other(db);
         std::unordered_map<std::string, C<V>> found;
@@ -299,8 +306,8 @@ struct SaveCollections {
     template <class... A>
     void to_one(A &&...) {}
 
-    template <template <class> class C, class V>
-    void one_to_many(Nullable<C<V>> T::*field, Nullable<T> V::*back, std::size_t column, unsigned cascades,
+    template <template <class> class C, class V, class B>
+    void one_to_many(Nullable<C<V>> T::*field, B V::*back, std::size_t column, unsigned cascades,
                      bool orphans) {
         Nullable<C<V>> &items = entity.get("entity").*field;
         bool save = (cascades & cascade) != 0;
@@ -392,8 +399,8 @@ struct RemoveRelations {
         later<V>(distinct(Mapping<V>::table().id(), r.rows, 0));
     }
 
-    template <class F, class V>
-    void one_to_many(F, Nullable<T> V::*, std::size_t column, unsigned cascades, bool orphans) {
+    template <class F, class V, class B>
+    void one_to_many(F, B V::*, std::size_t column, unsigned cascades, bool orphans) {
         if (!(cascades & CascadeRemove) && !orphans) return;
         Table<V> other(db);
         other.remove_ids(other.ids_where(column, ids));
@@ -431,7 +438,7 @@ class Table {
 public:
     explicit Table(Database &db) : db_(&db) {
         const TableDef &t = table();
-        name_ = db.quote(t.name);
+        name_ = source_of(db.dialect(), t);
         for (std::size_t i = 0; i < t.columns.size(); i++) {
             columns_ += (i ? ", " : "") + db.quote(t.columns[i].name);
             if (t.columns[i].id) id_ = i;
@@ -442,9 +449,32 @@ public:
     const ColumnDef &id_column() const { return table().columns[id_]; }
     static const T &need_entity(const Nullable<T> &e) { return need(e, "Entity must not be null"); }
 
+    // Saves the entity as what it is: maybe a subclass of T.
+    Nullable<T> save(Nullable<T> entity) {
+        if constexpr (Mapping<T>::hierarchy) {
+            const T &e = need_entity(entity);
+            bool known = false;
+            each_class(typename Mapping<T>::classes(), [&](auto tag) {
+                using C = typename decltype(tag)::type;
+                if (known || typeid(e) != typeid(C)) return;
+                known = true;
+                if constexpr (std::is_same_v<C, T>) entity = save_exact(std::move(entity));
+                else entity = Table<C>(*db_).save_exact(Nullable<C>(static_cast<const C &>(e)));
+            });
+            if (!known) {
+                throw fail("InvalidDataAccessApiUsageException",
+                           std::string("Unknown entity: ") + e.coil_class_name() + " (a subclass of '" + table().entity +
+                               "' that is not an @Entity)");
+            }
+            return entity;
+        } else {
+            return save_exact(std::move(entity));
+        }
+    }
+
     // An entity without an id is new. One with an id replaces its row; if
     // there is none, it is inserted, unless the database chooses the ids.
-    Nullable<T> save(Nullable<T> entity) {
+    Nullable<T> save_exact(Nullable<T> entity) {
         if (Mapping<T>::is_reference(need_entity(entity))) {
             throw fail("InvalidDataAccessApiUsageException",
                        std::string("Entity '") + table().entity + "' with id " +
@@ -452,7 +482,7 @@ public:
                            " is a reference, which holds only its id: find it by its id to change it");
         }
         validation::check_entity(entity);
-        if constexpr (!Mapping<T>::relations) {
+        if constexpr (!Mapping<T>::relations && !Mapping<T>::hierarchy) {
             save_row(entity);
         } else {
             Transaction tx(*db_);
@@ -470,10 +500,30 @@ public:
 
     // Deletes these rows, and what their relations say goes with them.
     Int remove_ids(const Ids &all) {
+        if constexpr (Mapping<T>::hierarchy) {
+            Int count = 0;
+            if (all.empty()) return count;
+            Transaction tx(*db_);
+            std::vector<Row> rows = kinds_of(all);
+            each_class(typename Mapping<T>::classes(), [&](auto tag) {
+                using C = typename decltype(tag)::type;
+                count += Table<C>(*db_).remove_exact(of_kind(rows, Mapping<C>::table()));
+            });
+            tx.commit();
+            return count;
+        } else {
+            return remove_exact(all);
+        }
+    }
+    Int remove_exact(const Ids &all) {
         Int count = 0;
         if (all.empty()) return count;
+        std::vector<Part> parts = parts_of(table());
         auto remove = [&](const Ids &ids) {
-            count += db_->run("delete from " + name_ + where_ids(ids), ids).update_count;
+            for (std::size_t i = parts.size(); i-- > 0;) {
+                Int n = db_->run("delete from " + db_->quote(parts[i].table->name) + where_ids(ids), ids).update_count;
+                if (!i) count += n;
+            }
         };
         if constexpr (!Mapping<T>::relations) {
             in_batches(all, remove);
@@ -490,7 +540,7 @@ public:
         return count;
     }
     Int remove_where(const std::string &where, const std::vector<SqlValue> &params) {
-        if constexpr (!Mapping<T>::relations) {
+        if constexpr (!Mapping<T>::relations && !Mapping<T>::hierarchy) {
             return db_->run("delete from " + name_ + where, params).update_count;
         } else {
             Transaction tx(*db_);
@@ -509,6 +559,34 @@ public:
         return distinct(id_column(), r.rows, 0);
     }
 
+    // The ids of these rows, and their classes.
+    std::vector<Row> kinds_of(const Ids &all) {
+        std::vector<Row> rows;
+        in_batches(all, [&](const Ids &ids) {
+            Result r = db_->run("select " + db_->quote(id_column().name) + ", " + db_->quote(table().discriminator) +
+                                    " from " + name_ + where_ids(ids),
+                                ids);
+            rows.insert(rows.end(), r.rows.begin(), r.rows.end());
+        });
+        return rows;
+    }
+    static Ids of_kind(const std::vector<Row> &rows, const TableDef &t) {
+        Ids ids;
+        for (const Row &r : rows) {
+            if (r[1].as_text() == t.kind) ids.push_back(id_param(t.id(), r[0]));
+        }
+        return ids;
+    }
+    std::unordered_map<std::string, Nullable<T>> references(const Ids &all) {
+        std::unordered_map<std::string, Nullable<T>> found;
+        std::vector<Row> rows = kinds_of(all);
+        each_class(typename Mapping<T>::classes(), [&](auto tag) {
+            using C = typename decltype(tag)::type;
+            for (const SqlValue &id : of_kind(rows, Mapping<C>::table())) found[id.as_text()] = reference<C>(id);
+        });
+        return found;
+    }
+
     std::string where_id() const { return " where " + db_->quote(id_column().name) + " = ?"; }
     std::string where_ids(const Ids &ids) const {
         return " where " + db_->quote(id_column().name) + " in (" + marks(ids.size()) + ")";
@@ -520,32 +598,77 @@ public:
     // `values` gets the rows as the columns of table().
     std::vector<Nullable<T>> select(const std::string &rest, const std::vector<SqlValue> &params,
                                     const Path &path = {}, std::vector<Row> *values = nullptr) {
-        std::string sql = "select " + columns_ + " from " + name_ + rest;
+        std::string sql = "select " + (Mapping<T>::hierarchy ? "*" : columns_) + " from " + name_ + rest;
         return rows_of(*db_, db_->run(sql, params), sql, path, values);
     }
 
     static std::vector<Nullable<T>> rows_of(Database &db, const Result &r, const std::string &sql,
                                             const Path &path = {}, std::vector<Row> *values = nullptr) {
+        std::vector<Nullable<T>> out;
+        std::vector<Row> rows;
+        if constexpr (Mapping<T>::hierarchy) {
+            if (r.find_column(table().discriminator) < 0) return by_ids(db, r, sql); // a @Query
+            if (!r.rows.empty()) rows = values_of(r, table(), sql);
+            out.resize(r.rows.size());
+            std::size_t kind = static_cast<std::size_t>(r.find_column(table().discriminator)), done = 0;
+            each_class(typename Mapping<T>::classes(), [&](auto tag) {
+                using C = typename decltype(tag)::type;
+                Result own;
+                own.columns = r.columns;
+                std::vector<std::size_t> at;
+                for (std::size_t i = 0; i < r.rows.size(); i++) {
+                    if (r.rows[i][kind].is_null() || r.rows[i][kind].as_text() != Mapping<C>::table().kind) continue;
+                    own.rows.push_back(r.rows[i]);
+                    at.push_back(i);
+                }
+                if (at.empty()) return;
+                std::vector<Nullable<C>> made = Table<C>::make(db, values_of(own, Mapping<C>::table(), sql), sql, path);
+                for (std::size_t i = 0; i < at.size(); i++) out[at[i]] = std::move(made[i]);
+                done += at.size();
+            });
+            if (done < out.size()) {
+                throw fail("InvalidDataAccessResourceUsageException",
+                           std::string("A row for entity '") + table().entity + "' has a value in column '" +
+                               table().discriminator + "' that is not that of one of its classes [" + sql + "]");
+            }
+        } else {
+            rows = values_of(r, table(), sql);
+            out = make(db, rows, sql, path);
+        }
+        if (values) *values = std::move(rows);
+        return out;
+    }
+
+    // The values of t's columns in the rows.
+    static std::vector<Row> values_of(const Result &r, const TableDef &t, const std::string &sql) {
         std::vector<std::size_t> at; // where the entity's columns are
-        for (const ColumnDef &c : table().columns) {
+        for (const ColumnDef &c : t.columns) {
             int i = r.find_column(c.name);
             if (i < 0) {
                 throw fail("InvalidDataAccessResourceUsageException", std::string("The query returns no column '") +
-                                                                          c.name + "' for entity '" + table().entity +
+                                                                          c.name + "' for entity '" + t.entity +
                                                                           "' [" + sql + "]");
             }
             at.push_back(static_cast<std::size_t>(i));
         }
-        std::vector<Nullable<T>> out;
         std::vector<Row> rows;
+        for (const Row &row : r.rows) {
+            Row one;
+            for (std::size_t i : at) one.push_back(row[i]);
+            rows.push_back(std::move(one));
+        }
+        return rows;
+    }
+
+    // Objects of class T itself, from values of its columns.
+    static std::vector<Nullable<T>> make(Database &db, const std::vector<Row> &rows, const std::string &sql,
+                                         const Path &path) {
+        std::vector<Nullable<T>> out;
         try {
-            for (const Row &row : r.rows) {
-                Row one;
-                for (std::size_t i : at) one.push_back(row[i]);
+            for (const Row &row : rows) {
                 Nullable<T> e = Mapping<T>::create();
-                Mapping<T>::read(e.get("entity"), one);
+                Mapping<T>::read(e.get("entity"), row);
                 out.push_back(std::move(e));
-                rows.push_back(std::move(one));
             }
         } catch (const SQLException &e) { // a value that isn't of the field's type
             throw translate(e, sql);
@@ -558,7 +681,27 @@ public:
                 Mapping<T>::visit(load);
             }
         }
-        if (values) *values = std::move(rows);
+        return out;
+    }
+
+    // The entities of a query that tells their ids, but not their classes.
+    static std::vector<Nullable<T>> by_ids(Database &db, const Result &r, const std::string &sql) {
+        Table<T> own(db);
+        int column = r.find_column(own.id_column().name);
+        if (column < 0) {
+            throw fail("InvalidDataAccessResourceUsageException", std::string("The query returns no column '") +
+                                                                      own.id_column().name + "' for entity '" +
+                                                                      table().entity + "' [" + sql + "]");
+        }
+        std::size_t at = static_cast<std::size_t>(column);
+        std::unordered_map<std::string, Nullable<T>> found;
+        in_batches(distinct(own.id_column(), r.rows, at), [&](const Ids &ids) {
+            std::vector<Row> values;
+            auto list = own.select(own.where_ids(ids), ids, {}, &values);
+            for (std::size_t i = 0; i < list.size(); i++) found[values[i][own.id_].as_text()] = std::move(list[i]);
+        });
+        std::vector<Nullable<T>> out;
+        for (const Row &row : r.rows) out.push_back(found[row[at].as_text()]);
         return out;
     }
 
@@ -590,16 +733,23 @@ private:
     }
 
     // Returns the new row's id.
-    SqlValue insert(const Row &values) {
+    SqlValue insert(Row values) {
+        for (const Part &p : parts_of(table())) values[id_] = insert_part(p, values);
+        return values[id_];
+    }
+    SqlValue insert_part(const Part &p, const Row &values) {
         std::string names;
         std::vector<SqlValue> params;
         bool generate = values[id_].is_null(), mysql = db_->dialect() == Dialect::Mysql;
-        for (std::size_t i = 0; i < values.size(); i++) {
-            if (generate && i == id_) continue;
-            names += (names.empty() ? "" : ", ") + db_->quote(table().columns[i].name);
-            params.push_back(values[i]);
+        auto add = [&](const char *name, SqlValue v) {
+            names += (names.empty() ? "" : ", ") + db_->quote(name);
+            params.push_back(std::move(v));
+        };
+        if (table().strategy == Strategy::SingleTable) add(table().discriminator, SqlValue::of_text(table().kind));
+        for (std::size_t i : p.columns) {
+            if (!generate || i != id_) add(table().columns[i].name, values[i]);
         }
-        std::string sql = "insert into " + name_;
+        std::string sql = "insert into " + db_->quote(p.table->name);
         if (params.empty() && !mysql) sql += " default values";
         else sql += " (" + names + ") values (" + marks(params.size()) + ")";
         if (!generate) {
@@ -607,21 +757,29 @@ private:
             return values[id_];
         }
         if (mysql) return SqlValue::of_int(db_->run(sql, params).generated_key.value_or(0));
-        return db_->run(sql + " returning " + db_->quote(id_column().name), params).rows.at(0).at(0);
+        return id_param(id_column(), db_->run(sql + " returning " + db_->quote(id_column().name), params).rows.at(0).at(0));
     }
 
     // Was there such a row?
     bool update(const Row &values) {
-        std::string set;
-        std::vector<SqlValue> params;
-        for (std::size_t i = 0; i < values.size(); i++) {
-            if (i == id_) continue;
-            set += (set.empty() ? "" : ", ") + db_->quote(table().columns[i].name) + " = ?";
-            params.push_back(values[i]);
+        if (Mapping<T>::hierarchy && !has_row(where_id(), {values[id_]})) return false; // or one of another class
+        for (const Part &p : parts_of(table())) {
+            std::string set;
+            std::vector<SqlValue> params;
+            for (std::size_t i : p.columns) {
+                if (i == id_) continue;
+                set += (set.empty() ? "" : ", ") + db_->quote(table().columns[i].name) + " = ?";
+                params.push_back(values[i]);
+            }
+            if (set.empty()) {
+                if (!Mapping<T>::hierarchy && !has_row(where_id(), {values[id_]})) return false;
+                continue;
+            }
+            params.push_back(values[id_]);
+            Int n = db_->run("update " + db_->quote(p.table->name) + " set " + set + where_id(), params).update_count;
+            if (!n) return false;
         }
-        if (set.empty()) return has_row(where_id(), {values[id_]});
-        params.push_back(values[id_]);
-        return db_->run("update " + name_ + " set " + set + where_id(), params).update_count > 0;
+        return true;
     }
 };
 

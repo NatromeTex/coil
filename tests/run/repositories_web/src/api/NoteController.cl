@@ -2,7 +2,10 @@ module api;
 
 import coil.boot.Autowired;
 import coil.data.Page;
+import coil.data.Direction;
 import coil.data.PageRequest;
+import coil.data.Pageable;
+import coil.data.PageableDefault;
 import coil.data.Sort;
 import coil.data.Transactional;
 import coil.http.HttpStatus;
@@ -32,6 +35,17 @@ public class NoteController {
     @Get
     public Page<Note> list(@RequestParam(defaultValue = "0") Int page, @RequestParam(defaultValue = "2") Int size) {
         return notes.findByDone(false, PageRequest.of(page, size, Sort.by("text")));
+    }
+
+    @Get("/pages")
+    public Page<Note> pages(Pageable page) {
+        return notes.findAll(page);
+    }
+
+    @Get("/described")
+    public String described(@PageableDefault(size = 5, sort = {"done", "text"}, direction = Direction.DESC) Pageable page,
+                            Sort sort) {
+        return page + " / " + sort;
     }
 
     @Get("/{id}")

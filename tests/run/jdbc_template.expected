@@ -1,0 +1,26 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO j.Demo : added 1
+ INFO j.Demo : Item[id=1, name=pen, price=1.5]
+ INFO j.Demo : Item[id=3, name=null, price=null]
+ INFO j.Demo : [Item[id=1, name=pen, price=1.5], Item[id=2, name=book, price=12.0]]
+ INFO j.Demo : updated 2
+ INFO j.Demo : count 3
+ INFO j.Demo : name book
+ INFO j.Demo : day 2026-12-26
+ INFO j.Demo : names [pen, book, null]
+ INFO j.Demo : days [0:1:2026-12-26:1, 1:2:2026-12-26:2, 2:3:null:3]
+ INFO j.Demo : row 2 book
+ INFO j.Demo : row 3 null
+ INFO j.Demo : map pen
+ INFO j.Demo : batch [1, 1]
+ INFO j.Demo : Incorrect result size: expected 1, actual 0
+ INFO j.Demo : Incorrect result size: expected 1, actual 5
+ INFO j.Demo : twice: 0 left
+ INFO j.Demo : could not execute statement [The column 'nme' was not found in this ResultSet] [select id from item]
+ INFO j.Demo : could not execute statement [Cannot convert value 'pen' to an integer] [select name from item where id = 1]
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
+--- stderr
+--- exit 0

@@ -119,6 +119,33 @@ class SearchController {
 A `List` collects a repeated parameter: `?tag=a&tag=b`. Values convert to the parameter's
 type, and a missing or unconvertible one answers `400` before your method runs.
 
+### `Pageable` and `Sort`
+
+A handler can take a `Pageable` or `Sort` for a [repository](database.md#sorting-and-pages). It is
+read from the query string, as in `/books?page=2&size=10&sort=title,desc&sort=id`:
+
+```java
+@Get("/books")
+public Page<Book> list(@PageableDefault(size = 10, sort = "title") Pageable page) {
+    return books.findAll(page);
+}
+```
+
+- `page` counts from 0 and `size` is 20 by default. A value that isn't a number is ignored.
+- `sort` has fields, then `asc` or `desc`. It can be repeated.
+- `@PageableDefault(page, size, sort, direction)` gives the values for a request without them.
+  `@SortDefault(sort, direction)` does so for a `Sort`.
+- **Clients can sort by any field.** A name that the entity doesn't have throws
+  `PropertyReferenceException`.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `coil.data.web.pageable.default-page-size` | `20` | The size if the request has none |
+| `coil.data.web.pageable.max-page-size` | `2000` | The largest that a request can ask for |
+| `coil.data.web.pageable.one-indexed-parameters` | `false` | `page` counts from 1 |
+
+They are in `coil.data`.
+
 ### `Request`
 
 `coil.http.Request` has `getMethod()`, `getRequestURI()`, `getQueryString()`,

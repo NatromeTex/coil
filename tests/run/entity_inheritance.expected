@@ -1,0 +1,43 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'keeper' for entity 'z.Keeper'
+ INFO coil.data.Database : Created table 'animal' for entity 'z.Animal'
+ INFO coil.data.Database : Created table 'payment' for entity 'z.Payment'
+ INFO coil.data.Database : Created table 'cards' for entity 'z.CardPayment'
+ INFO coil.data.Database : Created table 'cash_payment' for entity 'z.CashPayment'
+ INFO coil.data.Database : Created table 'circle' for entity 'z.Circle'
+ INFO coil.data.Database : Created table 'gift_card' for entity 'z.GiftCard'
+ INFO coil.data.Database : Created table 'receipt' for entity 'z.Receipt'
+ INFO coil.data.Database : Created table 'line' for entity 'z.Line'
+ INFO coil.data.Database : Created table 'square' for entity 'z.Square'
+ INFO z.Main : all Rex:woof Bit:wif Tom:meow Alone:meow
+ INFO z.Main : named o Tom:meow Alone:meow
+ INFO z.Main : Kim's Rex:woof Bit:wif Tom:meow
+ INFO z.Main : query Bit:wif
+ INFO z.Main : backwards Alone:meow Tom:meow Bit:wif Rex:woof
+ INFO z.Main : dogs 2 of 4, young 1
+ INFO z.Main : Bit has a ball, age 0
+ INFO z.Main : a cat among dogs: false
+ INFO z.Main : page Tom:meow Alone:meow
+ INFO z.Main : loaded with keeper Rex:woof Bit:wif Tom:meow
+ INFO z.Main : 6 Kim
+ INFO z.Main : removed 1
+ INFO z.Main : left Alone:meow
+ INFO z.Main : cats stay: 1
+ INFO z.Main : payments 30.0=gift of Bo, 77; 20.0=card 42; 5.0=cash; 1.0=somehow;
+ INFO z.Main : cards 2, 77: gift of Bo, 77, Ann's: Ann
+ INFO z.Main : gift of Bo, 77, lines 2
+ INFO z.Main : a gift card, only its id: true true
+ INFO z.Main : gift of Cy, 77 31.0
+ INFO z.Main : left 3, cards 1
+ INFO z.Main : left 0, cards 0
+ INFO z.Main : area 21.0, shapes 2, circles 1
+ INFO z.Main : 3.0 2026-01-02T03:04 null
+ INFO z.Main : 2026-03-04 3.0
+ INFO z.Main : shapes 1
+ INFO z.Main : Unknown entity: z.Wolf (a subclass of 'z.Animal' that is not an @Entity)
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
+--- stderr
+--- exit 0

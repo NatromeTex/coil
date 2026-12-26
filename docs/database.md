@@ -4,9 +4,9 @@ Coil connects an application to SQLite, PostgreSQL or MySQL, creates the tables 
 and implements repositories for them, as Spring Boot does with Hibernate and Spring Data.
 
 - [Connecting](#connecting)
-- [Entities](#entities)
+- [Entities](#entities), [entities that extend others](#entities-that-extend-others) and [relations](#relations)
 - [How tables are created](#how-tables-are-created)
-- [Repositories](#repositories)
+- [Repositories](#repositories) and [`JdbcTemplate`](#jdbctemplate)
 - [Transactions](#transactions)
 - [Errors](#errors)
 - [Not available yet](#not-available-yet)
@@ -123,8 +123,9 @@ public class Customer {
 Static fields have no column either. They are all in `coil.data`.
 
 An application's entities are those in **its own package and the packages below it**, like its
-[components](applications.md#components). An entity must be a concrete class with a no-argument
-constructor, and can't be generic, a component or a subclass.
+[components](applications.md#components). An entity must be a class with a no-argument
+constructor, and can't be generic, a record or a component. It can [extend another
+entity](#entities-that-extend-others).
 
 ### Names
 
@@ -146,9 +147,170 @@ Names become lower case with underscores, also those you give in annotations: `O
 | `DateTime` | `timestamp(6)` | `datetime(6)` | `timestamp` |
 | `Instant` | `timestamp(6) with time zone` | `datetime(6)` | `timestamp` |
 | `UUID` | `uuid` | `char(36)` | `char(36)` |
+| Any, [as JSON](#json-columns) | `jsonb` | `json` | `text` |
 
-Fields can also refer to [other entities](#relations). Other types, such as lists of `String`s,
-can't be stored yet. Mark those fields `@Transient`.
+Fields can also hold [embedded objects](#embedded-objects) and refer to [other
+entities](#relations). Mark a field of any other type `@Transient`, or store it as JSON.
+
+### Embedded objects
+
+An object of an `@Embeddable` class has no table. Its fields are columns of the entity that holds
+it:
+
+```java
+// src/shop/Address.cl
+module shop;
+
+import coil.Getter;
+import coil.Setter;
+import coil.data.Embeddable;
+
+@Embeddable
+@Getter
+@Setter
+public class Address {
+    private String city;
+    private String street;
+}
+```
+
+```java
+// src/shop/Shop.cl
+@Entity
+@Getter
+@Setter
+public class Shop {
+    @Id
+    @GeneratedValue
+    private Int id;
+
+    @Embedded
+    private Address address;
+
+    @Embedded
+    @AttributeOverride(name = "city", column = @Column(name = "billing_city"))
+    @AttributeOverride(name = "street", column = @Column(name = "billing_street"))
+    private Address billing;
+}
+```
+
+The table has the columns `city`, `street`, `billing_city` and `billing_street`.
+
+- `@Embedded` is optional.
+- Two columns can't have the same name, which is a compile error. `@AttributeOverride` replaces the
+  `@Column` of one field. `@AttributeOverrides({...})` takes several.
+- An embeddable can hold another. Name its fields with a dot: `name = "at.lat"`.
+- **If all its columns are `null`, the object is `null`** when it is loaded.
+- Queries go into it as into a relation: `findByAddressCity(city)`, `Sort.by("address.city")`.
+- It can't have an `@Id` or relations.
+
+### JSON columns
+
+`@JdbcTypeCode(SqlTypes.JSON)`, Hibernate's annotation, stores a field as JSON:
+
+```java
+import coil.data.JdbcTypeCode;
+import coil.data.SqlTypes;
+
+@JdbcTypeCode(SqlTypes.JSON)
+private List<String> tags;
+
+@JdbcTypeCode(SqlTypes.JSON)
+private Map<String, Int> stock;
+```
+
+The field can be a `List`, `Set`, `Map`, builtin type or class of yours, written and read as in the
+[web server's JSON](web.md#json), with the same annotations. A name of a query method can only ask
+whether it is there: `findByTagsIsNull()`. For more, use the database's JSON functions in a
+[`@Query`](#your-own-sql).
+
+## Entities that extend others
+
+An entity can extend another. A query for the superclass finds objects of all its subclasses, each
+with its own class:
+
+```java
+// src/zoo/Animal.cl
+@Entity
+@Getter
+@Setter
+public abstract class Animal {
+    @Id
+    @GeneratedValue
+    private Int id;
+    private String name;
+
+    public abstract String sound();
+}
+```
+
+```java
+// src/zoo/Dog.cl
+@Entity
+@Getter
+@Setter
+public class Dog extends Animal {
+    private Boolean trained;
+
+    @Override
+    public String sound() { return "woof"; }
+}
+```
+
+```java
+@Repository
+public interface AnimalRepository extends JpaRepository<Animal, Int> {}
+
+animals.save(new Dog());
+for (Animal a : animals.findAll()) {
+    if (a instanceof Dog d) log.info("{} {}", a.sound(), d.isTrained());
+}
+```
+
+A repository for `Dog` finds only dogs, and those that extend `Dog`. Relations can refer to any
+class of the hierarchy. `@Inheritance(strategy = ...)` on the topmost entity chooses the tables:
+
+| `InheritanceType` | Tables |
+| --- | --- |
+| `SINGLE_TABLE`, the default | One for all classes, with the columns of all. A column `dtype` has the class |
+| `JOINED` | One for each class, with the columns it adds and the id |
+| `TABLE_PER_CLASS` | One for each class that isn't abstract, with all its columns |
+
+- With `SINGLE_TABLE`, the columns of subclasses can always be `null` in the database, also with
+  `nullable = false`.
+- `@DiscriminatorColumn(name = "...")` on the topmost entity names the `dtype` column, and
+  `@DiscriminatorValue("...")` on a class changes its value, which is the entity's name.
+- With `TABLE_PER_CLASS`, the program has to assign the ids, for example `UUID`s. The database
+  can't check relations that refer to such a class if others extend it.
+- Two classes of a hierarchy can have a column of the same name, if it has the same type.
+- A `@Query` for a superclass can select only the ids: Coil then loads the entities. Without the
+  `dtype` column it does so anyway.
+- `save` refuses an object of a subclass that isn't an `@Entity`.
+
+### Shared fields
+
+`@MappedSuperclass` is for fields that several entities have in common. It has no table, and its
+fields become columns of each entity that extends it:
+
+```java
+@MappedSuperclass
+@Getter
+@Setter
+public abstract class BaseEntity {
+    @Id
+    @GeneratedValue
+    private Int id;
+    private DateTime created;
+}
+
+@Entity
+public class Invoice extends BaseEntity {
+    private Double total;
+}
+```
+
+It can have `@ManyToOne` and `@OneToOne` fields, but not `@OneToMany` or `@ManyToMany`. Fields of a
+superclass with neither annotation aren't stored.
 
 ## Relations
 
@@ -472,7 +634,8 @@ any order it likes.
 
 A `Page` has `getContent`, `getTotalElements`, `getTotalPages`, `getNumber`, `getSize`,
 `getNumberOfElements`, `hasContent`, `hasNext`, `hasPrevious`, `isFirst`, `isLast`,
-`nextPageable`, `previousPageable`, `forEach` and `map`. A handler can return one:
+`nextPageable`, `previousPageable`, `forEach` and `map`. A handler can return one, and [take a
+`Pageable`](web.md#pageable-and-sort):
 
 ```json
 {"content":[],"totalElements":0,"totalPages":0,"size":20,"number":0,"numberOfElements":0,"first":true,"last":true,"empty":true}
@@ -517,6 +680,64 @@ public interface ReportRepository extends CrudRepository<Customer, Int> {
   or an `Optional` or `List` of those. A query for entities must return all their columns.
 - A query that changes rows needs `@Modifying`, and returns `void` or the number of rows.
 - Coil checks the parameters when you compile, but not the SQL.
+
+## `JdbcTemplate`
+
+For SQL that belongs to no entity, ask for a `JdbcTemplate`, in a constructor or with `@Autowired`:
+
+```java
+// src/shop/Stats.cl
+module shop;
+
+import coil.boot.Repository;
+import coil.data.JdbcTemplate;
+import coil.data.RowMapper;
+import coil.util.List;
+
+@Repository
+public class Stats {
+    private final JdbcTemplate jdbc;
+    private final RowMapper<String> line = (row, n) -> n + ". " + row.getString("city") + ": " + row.getInt("shops");
+
+    public Stats(JdbcTemplate jdbc) {
+        this.jdbc = jdbc;
+    }
+
+    public List<String> cities(Int least) {
+        return jdbc.query("select city, count(*) as shops from shop group by city having count(*) >= ?", line, least);
+    }
+
+    public Int shops() {
+        return jdbc.queryForObject("select count(*) from shop", Int.class);
+    }
+
+    public Int rename(String from, String to) {
+        return jdbc.update("update shop set city = ? where city = ?", to, from);
+    }
+}
+```
+
+| Method | Returns |
+| --- | --- |
+| `execute(sql)` | Nothing |
+| `update(sql, args...)` | How many rows it changed |
+| `batchUpdate(sql, List<List<T>>)` | The same, for each list of arguments |
+| `query(sql, rowMapper, args...)` | A `List` with what the mapper makes of each row |
+| `queryForObject(sql, rowMapper, args...)` | The same for the only row |
+| `queryForObject(sql, Int.class, args...)` | The only column of the only row |
+| `queryForList(sql, String.class, args...)` | A `List` of the only column |
+| `queryForList(sql, args...)` | A `List<Map<String, Object>>`: each row by column name |
+| `queryForMap(sql, args...)` | The only row as such a `Map` |
+
+- Arguments replace each `?`, on every database. They are never pasted into the SQL.
+- A `RowMapper` gets a `ResultSet` and the row's number, from 0. `getString`, `getInt`, `getDouble`,
+  `getFloat`, `getBoolean`, `getDate`, `getDateTime`, `getInstant`, `getUUID` and `getObject` take a
+  column's name or its number, from 1. **They return `null` for `NULL`**, where JDBC's `getInt`
+  returns 0.
+- `queryForObject` and `queryForMap` throw `EmptyResultDataAccessException` if there is no row, and
+  `IncorrectResultSizeDataAccessException` if there are several.
+- In a [transaction](#transactions) it uses the same connection as the repositories. Its errors are
+  [the same](#errors) too.
 
 ## Transactions
 
@@ -565,6 +786,7 @@ Database errors are `DataAccessException`s, which are `RuntimeException`s and ne
 | --- | --- |
 | `DataIntegrityViolationException` | A duplicate in a `unique` column, a missing value, a text that is too long |
 | `IncorrectResultSizeDataAccessException` | One result was expected, and there are several |
+| `EmptyResultDataAccessException` | A `JdbcTemplate` found no row where one was expected |
 | `ObjectOptimisticLockingFailureException` | `save` found that the row is gone |
 | `CannotAcquireLockException` | Another program holds a lock, or a deadlock |
 | `DataAccessResourceFailureException` | The database can't be reached |
@@ -591,8 +813,7 @@ To see the SQL that repositories run, set the level of `coil.data` to `DEBUG`:
 
 ## Not available yet
 
-- Inheritance between entities, `@Embedded`, `@OrderBy`, and loading relations later (`FetchType.LAZY`)
+- `@OrderBy`, composite keys, collections of embeddables, and loading relations later (`FetchType.LAZY`)
 - Query methods that search in a collection, such as `findByTagsLabel`. Use `@Query`
-- JPQL, `JdbcTemplate`, `Specification` and `@Version`
-- `Pageable` as a parameter of a web handler. Use `@RequestParam` and `PageRequest.of`
-- Columns for lists and other objects, and several databases in one application
+- JPQL, `Specification`, `@Version`, `BeanPropertyRowMapper` and `NamedParameterJdbcTemplate`
+- Several databases in one application

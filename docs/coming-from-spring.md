@@ -183,10 +183,8 @@ local without an initializer starts as `null`, not `0`.
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
 - Advice for some controllers only, validation groups, your own constraints, an injectable `Validator`
 - HTTPS, context paths
-- Remember-me, OAuth2 login and clients, custom `AuthenticationEntryPoint` and
-  `AccessDeniedHandler`, success and failure handlers, `@PostAuthorize`
-- `JwtValidators` and JWK sets
-- Inheritance between entities, `@Embedded`, and lazy loading
-- JPQL, `JdbcTemplate`, `@Version`, and `Pageable` parameters of handlers
+- `@PreFilter` and `@PostFilter`, OAuth2 clients other than the login
+- Lazy loading, composite keys
+- JPQL, `@Version`, `NamedParameterJdbcTemplate`
 - `@Async`, AOP, testing support
 - `zone` and `timeUnit` of `@Scheduled`

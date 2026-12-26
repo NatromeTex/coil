@@ -513,38 +513,17 @@ JwtDecoder_coil_fn<L> JwtDecoder_coil_lambda(const char *owner, L f) {
     return JwtDecoder_coil_fn<L>(owner, std::move(f));
 }
 
+} // namespace jwt
+} // namespace security
+} // namespace coil
+
+#include <coil/security/jwk.hpp>
+
+namespace coil {
+namespace security {
+namespace jwt {
+
 namespace detail {
-
-// JSON for a header or the claims: Instants as seconds since 1970.
-inline String json(const Claims &c) {
-    web::JsonWriter w;
-    w.begin_object();
-    for (const auto &e : c.coil_entries()) {
-        w.key(e.coil_key().unchecked());
-        if (!e.coil_value().is_null()) {
-            if (const util::Instant *i = e.coil_value().unchecked().view().as<util::Instant>()) {
-                w.raw(rt::str(i->secs()));
-                continue;
-            }
-        }
-        web::write(w, e.coil_value());
-    }
-    w.end_object();
-    return w.out;
-}
-
-inline bool unbase64url(const String &s, crypto::Bytes &out) {
-    String t = s;
-    for (char &c : t) {
-        bool digit = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-        if (c == '-') c = '+';
-        else if (c == '_') c = '/';
-        else if (!digit) return false;
-    }
-    if (t.size() % 4 == 1) return false;
-    out = crypto::unbase64(t);
-    return true;
-}
 
 // A JSON object of a token, as an ordered map.
 inline Claims parse_object(const String &part, const char *what) {
@@ -557,13 +536,7 @@ inline Claims parse_object(const String &part, const char *what) {
         throw bad(String(what) + " is not a valid JSON object");
     }
     if (v.kind != web::JsonValue::OBJECT) throw bad(String(what) + " is not a valid JSON object");
-    Claims c;
-    for (const auto &m : v.members) {
-        Nullable<Any> value;
-        web::read_any(m.second, value);
-        c.put(m.first, value);
-    }
-    return c;
+    return claims_of(v);
 }
 
 // The registered claims as Spring's MappedJwtClaimSetConverter makes them:
@@ -594,19 +567,6 @@ inline void check_key(const String &secret, const MacAlgorithm &alg, Panic (*fai
     }
 }
 
-// The algorithm to use with a key: `alg`, or RS256 for RSA. Other keys have
-// just one.
-inline SignatureAlgorithm algorithm_for(const security::detail::KeyAlgorithm &key, const Nullable<SignatureAlgorithm> &alg) {
-    if (key.kind == KeyKind::MlKem) throw invalid(String(key.name) + " keys cannot sign");
-    if (!alg.is_null()) {
-        if (fits(alg.unchecked().scheme(), key)) return alg.unchecked();
-        throw invalid(String("A key for ") + key.name + " cannot be used with " + alg.unchecked().name());
-    }
-    const JwsScheme *found = jws_schemes;
-    while (!fits(*found, key)) ++found;
-    return SignatureAlgorithm(*found);
-}
-
 } // namespace detail
 
 class SecretKeyJwtEncoderBuilder;
@@ -620,6 +580,7 @@ public:
     NimbusJwtEncoder(String secret, MacAlgorithm alg) : secret_(std::move(secret)), alg_(alg) {}
 
     NimbusJwtEncoder(PrivateKey key, SignatureAlgorithm alg) : key_(std::move(key)), key_alg_(alg) {}
+    explicit NimbusJwtEncoder(const Nullable<JWKSource> &source) : source_(rt::need(source, "jwkSource cannot be null")) {}
 
     static Nullable<SecretKeyJwtEncoderBuilder> withSecretKey(const Nullable<String> &secret);
     static Nullable<KeyPairJwtEncoderBuilder> withKeyPair(const Nullable<PublicKey> &pub, const Nullable<PrivateKey> &priv);
@@ -629,6 +590,10 @@ public:
         JwtEncoderParameters &p = parameters.get("parameters");
         Claims headers;
         if (!p.getJwsHeader().is_null()) headers = p.getJwsHeader().unchecked().headers();
+        if (!source_.is_null()) {
+            detail::JwkData key = select(headers); // before headers is moved: arguments have no order
+            return encode_with(key, std::move(headers), p.getClaims().unchecked().claims());
+        }
         if (!detail::find(headers, "alg")) {
             Claims h;
             h.put(String("alg"), Nullable<Any>(Any(algorithm())));
@@ -651,6 +616,40 @@ public:
     }
 
 private:
+    // The one key of the source that fits the header's alg and kid.
+    detail::JwkData select(const Claims &headers) {
+        Nullable<String> alg = detail::as_string(headers, "alg"), kid = detail::as_string(headers, "kid");
+        std::vector<detail::JwkData> found;
+        for (auto &k : source_.get("jwkSource").keys(kid.is_null() ? String() : kid.unchecked())) {
+            if (k.priv.is_null() || k.use == "enc" || (!kid.is_null() && k.kid != kid.unchecked())) continue;
+            if (!alg.is_null()) {
+                Nullable<SignatureAlgorithm> want = SignatureAlgorithm::from(alg);
+                if (want.is_null() || !detail::fits(want.unchecked().scheme(), *k.pub.data().algorithm)) continue;
+                if (!k.alg.empty() && k.alg != alg.unchecked()) continue;
+            }
+            found.push_back(std::move(k));
+        }
+        if (found.empty()) throw detail::encoding("Failed to select a JWK signing key");
+        if (found.size() > 1) {
+            throw detail::encoding("Failed to select a key since there are multiple for the signing algorithm [" +
+                                   (alg.is_null() ? found[0].algorithm() : alg.unchecked()) +
+                                   "]; choose one with the header's keyId");
+        }
+        return found[0];
+    }
+    static Nullable<Jwt> encode_with(const detail::JwkData &k, Claims headers, const Claims &claims) {
+        Nullable<String> named = detail::as_string(headers, "alg");
+        String alg = named.is_null() ? k.algorithm() : named.unchecked();
+        Claims h;
+        h.put(String("alg"), Nullable<Any>(Any(alg)));
+        if (!k.kid.empty()) h.put(String("kid"), Nullable<Any>(Any(k.kid)));
+        for (const auto &e : headers.coil_entries()) h.put(e.coil_key(), e.coil_value());
+        Nullable<Jwt> jwt = NimbusJwtEncoder(k.priv.unchecked(), SignatureAlgorithm::from(alg).get("algorithm"))
+                                .encode(JwtEncoderParameters::from(JwsHeader(h), JwtClaimsSet(claims)));
+        return jwt;
+    }
+
+    Nullable<JWKSource> source_;
     String algorithm() const { return key_.is_null() ? alg_.name() : key_alg_.name(); }
     crypto::Bytes signed_with_key(const String &input) const {
         try {
@@ -736,9 +735,10 @@ inline Nullable<KeyPairJwtEncoderBuilder> NimbusJwtEncoder::withKeyPair(const Nu
 
 class SecretKeyJwtDecoderBuilder;
 class PublicKeyJwtDecoderBuilder;
+class JwkSourceJwtDecoderBuilder;
 
-// Checks the signature, then exp and nbf with 60 seconds of clock skew, as
-// Spring's default validator does.
+// Checks the signature, then what its validator checks: exp and nbf, unless
+// setJwtValidator() gives it another.
 class NimbusJwtDecoder : public security::detail::LibObject<JwtDecoder, NimbusJwtDecoder> {
 public:
     static constexpr const char *coil_name = "coil.security.jwt.NimbusJwtDecoder";
@@ -749,6 +749,17 @@ public:
 
     static Nullable<SecretKeyJwtDecoderBuilder> withSecretKey(const Nullable<String> &secret);
     static Nullable<PublicKeyJwtDecoderBuilder> withPublicKey(const Nullable<PublicKey> &key);
+    static Nullable<JwkSourceJwtDecoderBuilder> withJwkSource(const Nullable<JWKSource> &source);
+    // Both ask over the network (oauth2.hpp).
+    static Nullable<JwkSourceJwtDecoderBuilder> withJwkSetUri(const Nullable<String> &uri);
+    static Nullable<JwkSourceJwtDecoderBuilder> withIssuerLocation(const Nullable<String> &issuer);
+
+    NimbusJwtDecoder(Nullable<JWKSource> source, std::vector<String> algorithms)
+        : source_(std::move(source)), algorithms_(std::move(algorithms)) {}
+
+    void setJwtValidator(const Nullable<oauth2::OAuth2TokenValidator<Jwt>> &v) {
+        validator_ = rt::need(v, "jwtValidator cannot be null");
+    }
 
     Nullable<Jwt> decode(Nullable<String> token) override {
         const String &t = rt::need(token, "token cannot be null");
@@ -760,11 +771,15 @@ public:
         if (name.is_null()) throw detail::bad("Invalid JWS header: Missing \"alg\" in header JSON object");
         if (name.unchecked() == "none") throw detail::bad("Unsupported algorithm of none");
         // The token doesn't choose: only the decoder's algorithm will do.
-        if (name.unchecked() != (key_.is_null() ? alg_.name() : key_alg_.name())) {
+        std::vector<detail::JwkData> keys;
+        if (!source_.is_null()) keys = matching(name.unchecked(), detail::as_string(headers, "kid"));
+        if (source_.is_null() ? name.unchecked() != (key_.is_null() ? alg_.name() : key_alg_.name()) : keys.empty()) {
             throw detail::bad("Signed JWT rejected: Another algorithm expected, or no matching key(s) found");
         }
         crypto::Bytes signature;
-        if (!detail::unbase64url(t.substr(b + 1), signature) || !signed_by_key(t.substr(0, b), signature)) {
+        if (!detail::unbase64url(t.substr(b + 1), signature) ||
+            !(source_.is_null() ? signed_by_key(t.substr(0, b), signature)
+                                : signed_by_one(keys, name.unchecked(), t.substr(0, b), signature))) {
             throw detail::bad("Signed JWT rejected: Invalid signature");
         }
         Claims claims = detail::convert(detail::parse_object(t.substr(a + 1, b - a - 1), "Payload"));
@@ -780,19 +795,47 @@ private:
         }
         return security::detail::same_text(alg_.sign(secret_, input), signature);
     }
-    static void validate(const Jwt &jwt) {
-        Int now = util::Instant::now().unchecked().secs(), skew = 60;
-        Nullable<util::Instant> exp = jwt.getExpiresAt(), nbf = jwt.getNotBefore();
-        if (!exp.is_null() && now - skew > exp.unchecked().secs()) {
-            throw Panic("JwtValidationException: An error occurred while attempting to decode the Jwt: Jwt expired at " +
-                        exp.unchecked().coil_str());
+    // The source's keys for a token: with its kid, if it names one, and for
+    // its algorithm, which must be one of those allowed or the key's usual one.
+    std::vector<detail::JwkData> matching(const String &alg, const Nullable<String> &kid) {
+        std::vector<detail::JwkData> out;
+        Nullable<SignatureAlgorithm> known = SignatureAlgorithm::from(alg);
+        bool allowed = algorithms_.empty();
+        for (const String &a : algorithms_) allowed = allowed || a == alg;
+        if (known.is_null() || !allowed) return out;
+        for (auto &k : source_.get("jwkSource").keys(kid.is_null() ? String() : kid.unchecked())) {
+            if (k.use == "enc" || (!kid.is_null() && k.kid != kid.unchecked())) continue;
+            if (!detail::fits(known.unchecked().scheme(), *k.pub.data().algorithm)) continue;
+            if ((algorithms_.empty() || !k.alg.empty()) && k.algorithm() != alg) continue;
+            out.push_back(std::move(k));
         }
-        if (!nbf.is_null() && now + skew < nbf.unchecked().secs()) {
-            throw Panic("JwtValidationException: An error occurred while attempting to decode the Jwt: Jwt used before " +
-                        nbf.unchecked().coil_str());
+        return out;
+    }
+    static bool signed_by_one(const std::vector<detail::JwkData> &keys, const String &alg, const String &input,
+                              const crypto::Bytes &signature) {
+        const detail::JwsScheme s = SignatureAlgorithm::from(alg).unchecked().scheme();
+        for (const auto &k : keys) {
+            if (security::detail::verify(k.pub.data(), s.scheme, input, signature)) return true;
         }
+        return false;
+    }
+    void validate(const Jwt &jwt) {
+        Nullable<oauth2::OAuth2TokenValidatorResult> r =
+            validator_.is_null() ? JwtTimestampValidator().validate(jwt) : validator_.get("jwtValidator").validate(jwt);
+        const auto &errors = r.get("result").errors_;
+        if (errors.empty()) return;
+        String why = "Unable to validate Jwt";
+        for (const auto &e : errors) {
+            if (e.getDescription().is_null() || e.getDescription().unchecked().empty()) continue;
+            why = e.getDescription().unchecked();
+            break;
+        }
+        throw Panic("JwtValidationException: An error occurred while attempting to decode the Jwt: " + why);
     }
 
+    Nullable<oauth2::OAuth2TokenValidator<Jwt>> validator_;
+    Nullable<JWKSource> source_;
+    std::vector<String> algorithms_;
     Nullable<PublicKey> key_;
     SignatureAlgorithm key_alg_;
     String secret_;
@@ -858,6 +901,36 @@ private:
 
 inline Nullable<PublicKeyJwtDecoderBuilder> NimbusJwtDecoder::withPublicKey(const Nullable<PublicKey> &key) {
     return PublicKeyJwtDecoderBuilder(rt::need(key, "key cannot be null"));
+}
+
+// withJwkSource() and withJwkSetUri(). Without an algorithm, each key takes
+// its own: its "alg", or RS256 for RSA.
+class JwkSourceJwtDecoderBuilder : public Object {
+public:
+    static constexpr const char *coil_qualified = "coil.security.jwt.NimbusJwtDecoder.JwkSourceJwtDecoderBuilder";
+    JwkSourceJwtDecoderBuilder() = default;
+    explicit JwkSourceJwtDecoderBuilder(Nullable<JWKSource> source, Nullable<oauth2::OAuth2TokenValidator<Jwt>> v = null)
+        : source_(std::move(source)), validator_(std::move(v)) {}
+
+    Nullable<JwkSourceJwtDecoderBuilder> jwsAlgorithm(const Nullable<SignatureAlgorithm> &a) {
+        algorithms_.push_back(rt::need(a, "signatureAlgorithm cannot be null").name());
+        return *this;
+    }
+    Nullable<NimbusJwtDecoder> build() {
+        NimbusJwtDecoder d(source_, algorithms_);
+        if (!validator_.is_null()) d.setJwtValidator(validator_);
+        return d;
+    }
+    COIL_JWT_IDENTITY(JwkSourceJwtDecoderBuilder, "JwkSourceJwtDecoderBuilder")
+
+private:
+    Nullable<JWKSource> source_;
+    std::vector<String> algorithms_;
+    Nullable<oauth2::OAuth2TokenValidator<Jwt>> validator_;
+};
+
+inline Nullable<JwkSourceJwtDecoderBuilder> NimbusJwtDecoder::withJwkSource(const Nullable<JWKSource> &source) {
+    return JwkSourceJwtDecoderBuilder(rt::need(source, "jwkSource cannot be null"));
 }
 
 } // namespace jwt

@@ -12,7 +12,7 @@ behaviour. This page lists what exists. `coil.boot` is described in
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
 | `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
 | `coil.security` | `PasswordEncoder`, `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `SCryptPasswordEncoder`, `Argon2PasswordEncoder`, `DelegatingPasswordEncoder`, `NoOpPasswordEncoder`, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators`, `StringKeyGenerator`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
-| `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm`; for resource servers `JwtAuthenticationToken`, `JwtAuthenticationConverter`, `JwtGrantedAuthoritiesConverter` |
+| `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm`, `SignatureAlgorithm`; `JwtValidators`, `JWKSet`, `JwtDecoders` and [what goes with them](#more-checks); for resource servers `JwtAuthenticationToken`, `JwtAuthenticationConverter`, `JwtGrantedAuthoritiesConverter` |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -455,7 +455,52 @@ public class Tokens {
   `JwtException`s.
 - `JwsHeader.getAlgorithm()` is `null` for a `SignatureAlgorithm`. `getHeader("alg")` has the name
   of either.
-- `JwtValidators` and JWK sets aren't available yet.
+- `setJwtValidator(validator)` on a `NimbusJwtDecoder` replaces the checks of `exp` and `nbf`: see
+  below.
+
+#### More checks
+
+```java
+NimbusJwtDecoder decoder = NimbusJwtDecoder.withSecretKey(SECRET).build();
+decoder.setJwtValidator(JwtValidators.createDefaultWithValidators(
+    new JwtIssuerValidator("https://login.example.com"),
+    new JwtAudienceValidator("shop"),
+    new JwtClaimValidator<Int>("level", level -> level != null && level > 2)));
+```
+
+| Validator | Checks |
+| --- | --- |
+| `JwtValidators.createDefault()` | `exp` and `nbf`, as a decoder does by itself |
+| `JwtValidators.createDefaultWithIssuer(issuer)` | Those and `iss` |
+| `JwtValidators.createDefaultWithValidators(validators...)` | Those and what you give it |
+| `JwtTimestampValidator(leeway)` | `exp` and `nbf`, with this `Duration` instead of 60 seconds |
+| `JwtIssuerValidator`, `JwtAudienceValidator`, `JwtClaimValidator<T>(name, test)` | One claim |
+| `DelegatingOAuth2TokenValidator<Jwt>(validators...)` | All of these |
+
+A lambda `Jwt -> OAuth2TokenValidatorResult` can be one too. A token that fails throws a
+`JwtValidationException`. `DelegatingOAuth2TokenValidator` and the `OAuth2...` classes are in
+`coil.security.oauth2`, the others in `coil.security.jwt`.
+
+#### Sets of keys
+
+A JWK set publishes public keys as JSON, so that others can check your tokens, and so that you can
+change keys. Each has an id, which the token's `kid` header names:
+
+```java
+ECKey current = new ECKey.Builder(keys.getPublic()).privateKey(keys.getPrivate()).keyID("2026-12").build();
+JWKSet set = new JWKSet(current);
+JwtEncoder encoder = new NimbusJwtEncoder(new ImmutableJWKSet(set));
+String json = set.toString();          // only the public keys
+
+JwtDecoder decoder = NimbusJwtDecoder.withJwkSource(new ImmutableJWKSet(JWKSet.parse(json))).build();
+```
+
+- There are `RSAKey`, `ECKey` and, for ML-DSA, `AKPKey`.
+- An encoder picks the key that fits the `JwsHeader`. If several do, give the header a `keyId`.
+- A key's `toJSONString()` **includes the private key**. A `JWKSet`'s `toString()` doesn't.
+- `NimbusJwtDecoder.withJwkSetUri(url).build()` loads the set from a server, and again when a token
+  names a new key. `JwtDecoders.fromIssuerLocation(issuer)` finds it by OpenID Connect discovery, and
+  also checks the issuer. See [HTTPS](security.md#https-to-other-servers) for the servers it reaches.
 
 #### With a key pair
 

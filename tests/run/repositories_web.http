@@ -31,3 +31,13 @@ GET /notes/search?text=lost
 DELETE /notes/1
 ###
 GET /notes?size=5
+###
+GET /notes/pages?size=2&page=0&sort=text,desc
+###
+GET /notes/pages?page=x&size=0
+###
+GET /notes/described
+###
+GET /notes/described?sort=text,asc&sort=id,done,DESC&page=3&size=9999
+###
+GET /notes/described?page=-1&size=-2&sort=,

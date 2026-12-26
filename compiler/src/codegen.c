@@ -44,6 +44,10 @@ static const char *const reserved[] = {
     "INTMAX_MIN", "UINTMAX_MAX", "INTPTR_MAX", "INTPTR_MIN", "UINTPTR_MAX", "PTRDIFF_MAX",
     "PTRDIFF_MIN", "CHAR_BIT", "INT_MAX", "INT_MIN", "LONG_MAX", "LONG_MIN", "EDOM", "ERANGE",
     "EILSEQ",
+    /* <windows.h> */
+    "near", "far", "small", "hyper", "pascal", "cdecl", "interface", "IN", "OUT", "OPTIONAL", "TRUE", "FALSE",
+    "CONST", "VOID", "STRICT", "ERROR", "NO_ERROR", "INFINITE", "IGNORE", "CALLBACK", "WINAPI", "MAX_PATH", /* not DELETE: web.hpp undefines it */
+    "ABSOLUTE", "RELATIVE", "TRANSPARENT", "OPAQUE", "ALTERNATE", "WINDING", "DIFFERENCE",
 };
 
 static void emit_ident(Gen *g, StrView name) {
@@ -1762,10 +1766,11 @@ static const ClassSym *monitor_holder(const ClassSym *c) {
 /* Can the component's methods use the application's database, also through
  * the components it has? Those don't form a circle. */
 static bool reaches_database(const ClassSym *c) {
-    if (c->is_repository) return true;
+    if (c->is_repository || c->needs_data) return true;
     for (; uses_data && c; c = c->superclass ? c->superclass->cls : NULL) {
         if (c->transactional) return true;
         for (size_t i = 0; i < c->field_count; i++) {
+            if (c->fields[i]->type.kind == TY_OBJECT && c->fields[i]->type.cls->needs_data) return true;
             if (is_shared_field(c->fields[i]) && reaches_database(c->fields[i]->type.cls)) return true;
         }
     }
@@ -1790,6 +1795,11 @@ static bool has_checks(const ClassSym *c) {
 
 /* The status of the exceptions of coil.web, as Spring's
  * DefaultHandlerExceptionResolver has it; 0: none. */
+static bool is_security_error(const ClassSym *c) {
+    return c->prelude &&
+           (strcmp(c->display, "AuthenticationException") == 0 || strcmp(c->display, "AccessDeniedException") == 0);
+}
+
 static int web_status(const ClassSym *c) {
     static const struct {
         const char *name;
@@ -1972,7 +1982,7 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         if (is_root(c)) sb_append(g->out, "    const ::coil::Object &coil_obj() const override { return *this; }\n");
     }
     if (has_ready(c)) sb_append(g->out, "    bool coil_ready = false;\n");
-    if (c->table) sb_append(g->out, "    bool coil_reference = false; // only the id was loaded\n");
+    if (c->table && c->entity_root == c) sb_append(g->out, "    bool coil_reference = false; // only the id was loaded\n");
     if (keeps_outer(c)) {
         /* The object it was created with, which it follows when that one is copied. */
         sb_append(g->out, "    ");
@@ -2464,6 +2474,14 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
         if (f->autowired) {
+            if (f->wire.builtin) {
+                sb_append(g->out, "    this->");
+                emit_field_name(g, f);
+                sb_append(g->out, " = ::coil::Nullable<");
+                emit_type(g, f->type);
+                sb_printf(g->out, ">(%s);\n", f->wire.builtin);
+                continue;
+            }
             if (!f->wire.bean) continue; /* in no application: never created */
             sb_append(g->out, "    coil_inject.autowire<");
             emit_type(g, f->wire.type);
@@ -2505,33 +2523,50 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
 
 static size_t column_index(const ClassSym *c, const FieldSym *f) {
     size_t n = 0;
-    for (size_t i = 0; i < c->field_count && c->fields[i] != f; i++) n += c->fields[i]->column != NULL;
+    while (n < c->column_count && c->columns[n].path[c->columns[n].depth - 1] != f) n++;
     return n;
 }
 
+/* "f", or "::p::Super::f" for a field that c inherits. */
+static void emit_member(Gen *g, const ClassSym *c, const FieldSym *f) {
+    if (f->owner != c) {
+        emit_class_name(g, f->owner);
+        sb_append(g->out, "::");
+    }
+    emit_field_name(g, f);
+}
+
+/* &X::f, as a member of c, which may inherit it. */
+static void emit_member_pointer(Gen *g, const ClassSym *c, const FieldSym *f) {
+    if (f->owner != c) {
+        sb_append(g->out, "member_of<");
+        emit_class_name(g, c);
+        sb_append(g->out, ">(");
+    }
+    sb_append(g->out, "&");
+    emit_class_name(g, f->owner);
+    sb_append(g->out, "::");
+    emit_field_name(g, f);
+    if (f->owner != c) sb_append(g->out, ")");
+}
+
 /* Tells a visitor (runtime/include/coil/data/relations.hpp) the entity's
- * relations to others. */
+ * relations to others, and the tables of those that c declares. */
 static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
-    bool any = false;
-    for (size_t k = 0; k < c->field_count; k++) any = any || c->fields[k]->relation != REL_NONE;
-    sb_printf(g->out, "    static constexpr bool relations = %s;\n    template <class V>\n"
-                      "    static void visit([[maybe_unused]] V &v) {\n", any ? "true" : "false");
-    for (size_t k = 0; k < c->field_count; k++) {
-        const FieldSym *f = c->fields[k], *m = f->mapped_by;
-        if (f->relation == REL_NONE) continue;
+    sb_printf(g->out, "template <class V>\nvoid Mapping<%s>::visit([[maybe_unused]] V &v) {\n", n);
+    for (size_t k = 0; k < c->relation_count; k++) {
+        const FieldSym *f = c->relations[k], *m = f->mapped_by;
         static const char *const calls[] = {"", "to_one", "one_to_many", "many_to_many"};
-        sb_printf(g->out, "        v.%s(&%s::", calls[f->relation], n);
-        emit_field_name(g, f);
+        sb_printf(g->out, "    v.%s(", calls[f->relation]);
+        emit_member_pointer(g, c, f);
         if (f->relation == REL_TO_ONE) {
             sb_printf(g->out, ", %zu, \"%s." SV_FMT "\", %u);\n", column_index(c, f), c->qualified, SV_ARG(f->name),
                       f->cascade);
             continue;
         }
         if (f->relation == REL_ONE_TO_MANY) {
-            sb_append(g->out, ", &");
-            emit_class_name(g, f->target);
-            sb_append(g->out, "::");
-            emit_field_name(g, m);
+            sb_append(g->out, ", ");
+            emit_member_pointer(g, f->target, m);
             sb_printf(g->out, ", %zu, %u, %s);\n", column_index(f->target, m), f->cascade,
                       f->orphan_removal ? "true" : "false");
             continue;
@@ -2546,11 +2581,11 @@ static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
         sb_printf(g->out, "}, %s, \"%s." SV_FMT "\", %u);\n", m ? "false" : "true", c->qualified, SV_ARG(f->name),
                   f->cascade);
     }
-    sb_append(g->out, "    }\n    static void join_tables([[maybe_unused]] std::vector<TableDef> &out) {\n");
+    sb_printf(g->out, "}\ninline void Mapping<%s>::join_tables([[maybe_unused]] std::vector<TableDef> &out) {\n", n);
     for (size_t k = 0; k < c->field_count; k++) {
         const FieldSym *f = c->fields[k];
         if (!f->join_table) continue;
-        sb_printf(g->out, "        out.push_back(join_table_def<%s, ", n);
+        sb_printf(g->out, "    out.push_back(join_table_def<%s, ", n);
         emit_class_name(g, f->target);
         sb_printf(g->out, ">(\"%s." SV_FMT "\", {", c->qualified, SV_ARG(f->name));
         emit_c_string(g, f->join_table);
@@ -2560,86 +2595,154 @@ static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
         emit_c_string(g, f->join_target);
         sb_printf(g->out, "}, %s));\n", strcmp(f->type.cls->display, "Set") == 0 ? "true" : "false");
     }
-    sb_append(g->out, "    }\n");
+    sb_append(g->out, "}\n");
+}
+
+static void emit_table_ref(Gen *g, const ClassSym *c) {
+    sb_append(g->out, "&Mapping<");
+    emit_class_name(g, c);
+    sb_append(g->out, ">::table");
+}
+
+static void emit_table_def(Gen *g, const ClassSym *c, const char *n) {
+    sb_printf(g->out, "inline const TableDef &Mapping<%s>::table() {\n    static const TableDef t{\"%s\", ", n, c->qualified);
+    emit_c_string(g, c->table);
+    sb_append(g->out, ", {");
+    for (size_t k = 0; k < c->column_count; k++) {
+        const EntityColumn *col = &c->columns[k];
+        const FieldSym *f = col->path[col->depth - 1];
+        sb_append(g->out, "\n        {");
+        emit_c_string(g, col->name);
+        sb_printf(g->out, ", ColumnType::%s, %" PRId64 ", %s, %s, %s, %s, \"%s\", ", col->type, col->length,
+                  col->nullable ? "true" : "false", col->unique ? "true" : "false", f->id_ann ? "true" : "false",
+                  f->generated_ann ? "true" : "false", col->property);
+        if (f->relation == REL_TO_ONE) emit_table_ref(g, f->target);
+        else sb_append(g->out, "nullptr");
+        sb_append(g->out, ", ");
+        emit_c_string(g, c->inheritance == INHERIT_NONE ? "" : col->table);
+        sb_append(g->out, "},");
+    }
+    sb_append(g->out, "\n    }");
+    if (c->inheritance != INHERIT_NONE) {
+        static const char *const names[] = {"None", "SingleTable", "Joined", "TablePerClass"};
+        sb_printf(g->out, ", Strategy::%s, ", names[c->inheritance]);
+        emit_c_string(g, c->discriminator);
+        sb_append(g->out, ", ");
+        emit_c_string(g, c->kind);
+        sb_printf(g->out, ", %s, ", c->is_abstract ? "true" : "false");
+        if (c->entity_parent) emit_table_ref(g, c->entity_parent);
+        else sb_append(g->out, "nullptr");
+        sb_append(g->out, ", {");
+        for (size_t k = 0; k < c->family_count; k++) {
+            if (k) sb_append(g->out, ", ");
+            emit_table_ref(g, c->family[k]);
+        }
+        sb_append(g->out, "}");
+    }
+    sb_append(g->out, "};\n    return t;\n}\n");
+}
+
+/* Reads columns [from, to), which are inside the first `depth` fields of
+ * their paths: the object that the C++ variable coil_e<depth> is. */
+static void emit_read_columns(Gen *g, const ClassSym *c, size_t from, size_t to, size_t depth) {
+    const ClassSym *in = depth ? c->columns[from].path[depth - 1]->type.cls : c;
+    for (size_t i = from; i < to;) {
+        const EntityColumn *col = &c->columns[i];
+        const FieldSym *f = col->path[depth];
+        if (depth + 1 == col->depth) {
+            i++;
+            if (f->relation == REL_TO_ONE) continue; /* visit() tells how to load it */
+            sb_printf(g->out, "    %s(values[%zu], coil_e%zu.", f->json_type_ann ? "json_from_sql" : "from_sql", i - 1, depth);
+            emit_member(g, in, f);
+            sb_append(g->out, ");\n");
+            continue;
+        }
+        size_t end = i;
+        while (end < to && c->columns[end].depth > depth && c->columns[end].path[depth] == f) end++;
+        const ClassSym *e = f->type.cls;
+        sb_printf(g->out, "    if (embed(values, %zu, %zu, coil_e%zu.", i, end, depth);
+        emit_member(g, in, f);
+        sb_append(g->out, ", +[]() -> ::coil::Nullable<");
+        emit_class_name(g, e);
+        sb_append(g->out, "> { return ");
+        emit_class_name(g, e);
+        sb_printf(g->out, "::coil_new%u(); })) {\n    auto &coil_e%zu = coil_e%zu.", json_ctor(e)->overload, depth + 1, depth);
+        emit_member(g, in, f);
+        sb_append(g->out, ".get(\"embedded\");\n");
+        emit_read_columns(g, c, i, end, depth + 1);
+        sb_append(g->out, "    }\n");
+        i = end;
+    }
 }
 
 /* An entity's table, and how its objects become rows and back: a
- * ::coil::data::Mapping (runtime/include/coil/data/store.hpp). */
-static void emit_mapping(Gen *g, const ClassSym *c) {
+ * ::coil::data::Mapping (runtime/include/coil/data/mapping.hpp). First its
+ * declaration, then the bodies of its functions. */
+static void emit_mapping(Gen *g, const ClassSym *c, bool bodies) {
     StrBuf name = {0};
     Gen ng = *g;
     ng.out = &name;
     emit_class_name(&ng, c);
     const char *n = name.data;
-    sb_printf(g->out, "namespace coil::data {\ntemplate <>\nstruct Mapping<%s> {\n"
-                      "    static constexpr bool entity = true;\n    static const TableDef &table() {\n"
-                      "        static const TableDef t{\"%s\", ", n, c->qualified);
-    emit_c_string(g, c->table);
-    sb_append(g->out, ", {");
-    for (size_t k = 0; k < c->field_count; k++) {
-        const FieldSym *f = c->fields[k];
-        if (!f->column) continue;
-        sb_append(g->out, "\n            {");
-        emit_c_string(g, f->column);
-        sb_printf(g->out, ", ColumnType::%s, %" PRId64 ", %s, %s, %s, %s, \"" SV_FMT "\"", f->column_type,
-                  f->column_length, f->column_nullable ? "true" : "false", f->column_unique ? "true" : "false",
-                  f->id_ann ? "true" : "false", f->generated_ann ? "true" : "false", SV_ARG(f->name));
-        if (f->relation == REL_TO_ONE) {
-            sb_append(g->out, ", &Mapping<");
-            emit_class_name(g, f->target);
-            sb_append(g->out, ">::table");
-        }
-        sb_append(g->out, "},");
+    const FieldSym *id = NULL;
+    for (size_t k = 0; k < c->column_count; k++) {
+        if (c->columns[k].path[0]->id_ann) id = c->columns[k].path[0];
     }
-    sb_printf(g->out, "\n        }};\n        return t;\n    }\n"
-                      "    static Nullable<%s> create() { return %s::coil_new%u(); }\n", n, n, json_ctor(c)->overload);
-    sb_printf(g->out, "    static void write(const %s &e, Row &out) {\n        out = {", n);
-    const char *sep = "";
-    for (size_t k = 0; k < c->field_count; k++) {
-        if (!c->fields[k]->column) continue;
-        sb_printf(g->out, "%s%s(e.", sep, c->fields[k]->relation == REL_TO_ONE ? "id_of" : "to_sql");
-        emit_field_name(g, c->fields[k]);
+    if (!bodies) {
+        sb_printf(g->out, "template <>\nstruct Mapping<%s> {\n    static constexpr bool entity = true;\n"
+                          "    static constexpr bool hierarchy = %s;\n    using classes = Classes<",
+                  n, c->inheritance != INHERIT_NONE ? "true" : "false");
+        const char *sep = "";
+        for (size_t k = 0; k < c->family_count; k++) {
+            if (c->family[k]->is_abstract) continue;
+            sb_append(g->out, sep);
+            emit_class_name(g, c->family[k]);
+            sep = ", ";
+        }
+        sb_append(g->out, ">;\n    static const TableDef &table();\n");
+        if (!c->is_abstract) sb_printf(g->out, "    static Nullable<%s> create();\n", n);
+        sb_printf(g->out, "    static void write(const %s &e, Row &out);\n    static void read(%s &e, const Row &values);\n"
+                          "    static void set_id(%s &e, const SqlValue &id);\n    static SqlValue id(const %s &e);\n"
+                          "    static bool is_reference(const %s &e);\n    static void make_reference(%s &e);\n"
+                          "    static constexpr bool relations = %s;\n    template <class V>\n    static void visit(V &v);\n"
+                          "    static void join_tables(std::vector<TableDef> &out);\n};\n",
+                  n, n, n, n, n, n, c->relation_count ? "true" : "false");
+        sb_free(&name);
+        return;
+    }
+    emit_table_def(g, c, n);
+    if (!c->is_abstract) {
+        sb_printf(g->out, "inline Nullable<%s> Mapping<%s>::create() { return %s::coil_new%u(); }\n", n, n, n,
+                  json_ctor(c)->overload);
+    }
+    sb_printf(g->out, "inline void Mapping<%s>::write(const %s &coil_e0, Row &out) {\n    out = {", n, n);
+    for (size_t k = 0; k < c->column_count; k++) {
+        const EntityColumn *col = &c->columns[k];
+        const FieldSym *f = col->path[col->depth - 1];
+        const ClassSym *in = c;
+        sb_append(g->out, k ? ",\n           " : "");
+        for (size_t d = 0; d + 1 < col->depth; d++) {
+            sb_printf(g->out, "inside(coil_e%zu.", d);
+            emit_member(g, in, col->path[d]);
+            sb_printf(g->out, ", [](const auto &coil_e%zu) { return ", d + 1);
+            in = col->path[d]->type.cls;
+        }
+        sb_printf(g->out, "%s(coil_e%zu.", f->json_type_ann ? "json_to_sql" : f->relation == REL_TO_ONE ? "id_of" : "to_sql",
+                  col->depth - 1);
+        emit_member(g, in, f);
         sb_append(g->out, ")");
-        sep = ", ";
+        for (size_t d = 0; d + 1 < col->depth; d++) sb_append(g->out, "; })");
     }
-    sb_printf(g->out, "};\n    }\n    static void read(%s &e, const Row &values) {\n", n);
-    size_t col = 0;
-    for (size_t k = 0; k < c->field_count; k++) {
-        if (!c->fields[k]->column) continue;
-        if (c->fields[k]->relation == REL_TO_ONE) { /* visit() tells how to load it */
-            col++;
-            continue;
-        }
-        sb_printf(g->out, "        from_sql(values[%zu], e.", col++);
-        emit_field_name(g, c->fields[k]);
-        sb_append(g->out, ");\n");
-    }
-    sb_printf(g->out, "    }\n    static void set_id(%s &e, const SqlValue &id) { from_sql(id, e.", n);
-    for (size_t k = 0; k < c->field_count; k++) {
-        if (c->fields[k]->id_ann) emit_field_name(g, c->fields[k]);
-    }
-    sb_printf(g->out, "); }\n    static SqlValue id(const %s &e) { return to_sql(e.", n);
-    for (size_t k = 0; k < c->field_count; k++) {
-        if (c->fields[k]->id_ann) emit_field_name(g, c->fields[k]);
-    }
-    sb_append(g->out, "); }\n");
-    sb_printf(g->out, "    static bool is_reference(const %s &e) { return e.coil_reference; }\n"
-                      "    static void make_reference(%s &e) { e.coil_reference = true; }\n", n, n);
+    sb_printf(g->out, "};\n}\ninline void Mapping<%s>::read(%s &coil_e0, const Row &values) {\n", n, n);
+    emit_read_columns(g, c, 0, c->column_count, 0);
+    sb_printf(g->out, "}\ninline void Mapping<%s>::set_id(%s &e, const SqlValue &id) { from_sql(id, e.", n, n);
+    if (id) emit_member(g, c, id);
+    sb_printf(g->out, "); }\ninline SqlValue Mapping<%s>::id(const %s &e) { return to_sql(e.", n, n);
+    if (id) emit_member(g, c, id);
+    sb_printf(g->out, "); }\ninline bool Mapping<%s>::is_reference(const %s &e) { return e.coil_reference; }\n"
+                      "inline void Mapping<%s>::make_reference(%s &e) { e.coil_reference = true; }\n", n, n, n, n);
     emit_relations(g, c, n);
-    sb_append(g->out, "};\n}\n\n");
     sb_free(&name);
-}
-
-/* Emits c's mapping after those of the entities it refers to. */
-static void emit_mappings(Gen *g, const ClassSym *c, const ClassSym **done, size_t *count) {
-    for (size_t i = 0; i < *count; i++) {
-        if (done[i] == c) return;
-    }
-    done[(*count)++] = c;
-    for (size_t i = 0; i < c->field_count; i++) {
-        if (c->fields[i]->relation == REL_TO_ONE) emit_mappings(g, c->fields[i]->target, done, count);
-    }
-    emit_mapping(g, c);
 }
 
 /* One query of a repository: the Store runs what sema found. */
@@ -3005,6 +3108,21 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
             sb_append(g->out, ">()");
             break;
         case HP_CSRF: sb_append(g->out, "::coil::security::detail::csrf_param()"); break;
+        case HP_PAGEABLE:
+        case HP_SORT:
+            if (hp->kind == HP_PAGEABLE) sb_printf(g->out, "pageable_param(%" PRId64 ", %" PRId64 ", ", hp->page, hp->page_size);
+            else sb_append(g->out, "sort_param(");
+            sb_append(g->out, "::coil::data::Sort::");
+            sb_append(g->out, hp->sort_count ? "by(::coil::util::List<::coil::String>::coil_of(" : "unsorted(");
+            for (size_t i = 0; i < hp->sort_count; i++) {
+                sb_append(g->out, i ? ", ::coil::String(" : "::coil::String(");
+                emit_c_string(g, hp->sort[i]);
+                sb_append(g->out, ")");
+            }
+            sb_append(g->out, hp->sort_count ? "))" : ")");
+            if (hp->sort_descending) sb_append(g->out, ".get(\"sort\").descending()");
+            sb_append(g->out, ")");
+            break;
         case HP_AUTHENTICATION:
         case HP_PRINCIPAL:
             sb_printf(g->out, "::coil::security::detail::%s<",
@@ -3488,7 +3606,14 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
     }
     sb_append(g->out, "    return false;\n}\n"
                       "[[maybe_unused]] static const bool coil_instance_hook = "
-                      "::coil::security::detail::set_instance_of(&coil_instance_of);\n}\n\n");
+                      "::coil::security::detail::set_instance_of(&coil_instance_of);\n");
+    size_t errors = 0;
+    for (size_t i = 0; i < prog->class_count; i++) errors += is_security_error(prog->classes[i]);
+    if (errors == 2) {
+        sb_append(g->out, "[[maybe_unused]] static const bool coil_handler_hook = "
+                          "::coil::security::detail::set_handler_calls<AuthenticationException, AccessDeniedException>();\n");
+    }
+    sb_append(g->out, "}\n\n");
 }
 
 /* A @Transactional method's body: returning commits, and so does throwing a
@@ -3518,29 +3643,39 @@ static void emit_transactional(Gen *g, const MethodSym *m, const Program *prog) 
     sb_append(g->out, ");\n}");
 }
 
+/* What a security expression reads: {"order.owner", arg_text(order.get("order").getOwner())}, ... */
+static void emit_expression_values(Gen *g, const MethodSym *m, const ExprPath *paths, size_t count) {
+    for (size_t i = 0; i < count; i++) {
+        const ExprPath *p = &paths[i];
+        sb_append(g->out, i ? ", {" : "{");
+        emit_c_string(g, p->text);
+        sb_append(g->out, ", [&] { return ::coil::security::detail::arg_text(");
+        if (p->param < 0) sb_append(g->out, "coil_result");
+        else emit_param_name(g, m, (size_t)p->param);
+        for (size_t k = 0; k < p->step_count; k++) {
+            sb_append(g->out, ".get(");
+            emit_c_string(g, p->text);
+            sb_append(g->out, ").");
+            if (p->steps[k].method) {
+                emit_method_name(g, p->steps[k].method);
+                sb_append(g->out, "()");
+            } else {
+                emit_field_name(g, p->steps[k].field);
+                if (is_shared_field(p->steps[k].field)) sb_append(g->out, ".ref()");
+            }
+        }
+        sb_append(g->out, "); }}");
+    }
+}
+
 /* @PreAuthorize, @Secured, @RolesAllowed: the check before the body. Opens a block. */
 static void emit_method_security(Gen *g, const MethodSym *m) {
     sb_append(g->out, "{\n    ::coil::security::detail::");
     if (m->pre_authorize) {
-        sb_append(g->out, "pre_authorize(");
+        sb_append(g->out, "authorize(");
         emit_c_string(g, m->pre_authorize);
         sb_append(g->out, ", {");
-        const char *sep = "";
-        for (size_t k = 0; m->decl && k < m->param_count; k++) {
-            StrView n = m->decl->params[k].name;
-            bool used = false;
-            for (const char *p = strchr(m->pre_authorize, '#'); p && !used; p = strchr(p + 1, '#')) {
-                char after = p[1 + n.len];
-                used = strncmp(p + 1, n.ptr, n.len) == 0 &&
-                       !((after >= 'a' && after <= 'z') || (after >= 'A' && after <= 'Z') ||
-                         (after >= '0' && after <= '9') || after == '_');
-            }
-            if (!used) continue;
-            sb_printf(g->out, "%s{\"" SV_FMT "\", ::coil::rt::str(", sep, SV_ARG(n));
-            emit_param_name(g, m, k);
-            sb_append(g->out, ")}");
-            sep = ", ";
-        }
+        emit_expression_values(g, m, m->pre_paths, m->pre_path_count);
         sb_append(g->out, "});\n    ");
     } else {
         sb_append(g->out, "secured({");
@@ -3569,6 +3704,13 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     const char *monitor = m->kind == MK_BRIDGE ? NULL : locked_by(m);
     bool secured = m->kind != MK_BRIDGE && m->security_ann && (m->pre_authorize || m->secured_count);
     if (secured) emit_method_security(g, m);
+    /* @PostAuthorize: the rest makes the result, which is then checked. */
+    bool post = m->kind != MK_BRIDGE && m->post_security_ann && m->post_authorize;
+    if (post) {
+        sb_append(g->out, m->ret.kind == TY_VOID ? "{\n    [&]() -> " : "{\n    auto coil_result = [&]() -> ");
+        emit_storage_type(g, m->ret);
+        sb_append(g->out, " {\n    ");
+    }
     bool validated = m->kind != MK_BRIDGE && m->validated;
     if (validated) emit_method_validation(g, m);
     if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
@@ -3589,6 +3731,13 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     }
     if (monitor) sb_append(g->out, "\n}");
     if (validated) sb_append(g->out, "\n}");
+    if (post) {
+        sb_append(g->out, "\n    }();\n    ::coil::security::detail::authorize(");
+        emit_c_string(g, m->post_authorize);
+        sb_append(g->out, ", {");
+        emit_expression_values(g, m, m->post_paths, m->post_path_count);
+        sb_append(g->out, m->ret.kind == TY_VOID ? "});\n}" : "});\n    return coil_result;\n}");
+    }
     if (secured) sb_append(g->out, "\n}");
     sb_append(g->out, "\n}\n\n");
 }
@@ -3632,7 +3781,7 @@ static void emit_main(Gen *g, const Program *prog, bool logs) {
 }
 
 bool codegen_uses_data(const Program *prog, const CodegenApp *app) {
-    bool used = false;
+    bool used = prog->uses_jdbc;
     for (size_t i = 0; i < app->prop_count; i++) used = used || strcmp(app->props[i].key, "database.url") == 0;
     for (size_t i = 0; i < prog->class_count; i++) {
         const ClassSym *c = prog->classes[i];
@@ -3642,7 +3791,7 @@ bool codegen_uses_data(const Program *prog, const CodegenApp *app) {
 }
 
 void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
-    Gen g = {out, NULL, prog->uses_web, NULL, NULL};
+    Gen g = {out, NULL, prog->uses_web || prog->uses_json, NULL, NULL};
     foreach_count = 0;
     multi_super = prog->multi_super;
     uses_validation = prog->uses_validation;
@@ -3656,6 +3805,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     if (logs) sb_append(out, "#include <coil/boot/logs.hpp>\n");
     bool data = uses_data = codegen_uses_data(prog, app);
     if (data) sb_append(out, "#include <coil/boot/database.hpp>\n");
+    if (data && prog->uses_json) sb_append(out, "#include <coil/data/json.hpp>\n");
     sb_append(out, "\n");
 
     for (size_t i = 0; i < prog->class_count; i++) {
@@ -3674,7 +3824,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         sb_append(out, "namespace coil {\n");
         for (size_t i = 0; i < prog->class_count; i++) {
             const ClassSym *c = prog->classes[i];
-            if (!c->is_poly) continue;
+            if (!c->is_poly || is_security_error(c)) continue; /* those: the runtime's (handlers.hpp) */
             if (c->tparam_count) emit_class_template(&g, c);
             else sb_append(out, "template <>\n");
             sb_append(out, "struct is_poly<");
@@ -3694,18 +3844,14 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
 
     if (prog->throwable) emit_throwable_support(&g, prog);
 
-    const ClassSym **done = xcalloc(prog->class_count + 1, sizeof *done);
-    size_t done_count = 0;
-    for (size_t i = 0; data && i < prog->class_count; i++) { /* they refer to each other */
-        if (!prog->classes[i]->table) continue;
-        sb_append(out, "namespace coil::data { template <> struct Mapping<");
-        emit_class_name(&g, prog->classes[i]);
-        sb_append(out, ">; }\n");
+    for (int bodies = 0; data && bodies < 2; bodies++) { /* they refer to each other */
+        for (size_t i = 0; i < prog->class_count; i++) {
+            if (!prog->classes[i]->table) continue;
+            sb_append(out, "namespace coil::data {\n");
+            emit_mapping(&g, prog->classes[i], bodies);
+            sb_append(out, "}\n\n");
+        }
     }
-    for (size_t i = 0; data && i < prog->class_count; i++) {
-        if (prog->classes[i]->table) emit_mappings(&g, prog->classes[i], done, &done_count);
-    }
-    free(done);
     for (size_t i = 0; data && i < prog->class_count; i++) {
         if (prog->classes[i]->is_repository) emit_repository(&g, prog->classes[i]);
     }
@@ -3721,7 +3867,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k], prog);
         if (is_bean(c)) emit_boot_support(&g, c);
         if (c->is_application) emit_boot_context(&g, c, data, prog->uses_web);
-        if (prog->uses_web) {
+        if (g.web) {
             emit_json(&g, c);
             emit_json_read(&g, c);
         }

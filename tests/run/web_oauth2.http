@@ -1,0 +1,102 @@
+wait The provider is ready
+GET /me?x=1
+Accept: text/html
+###
+GET /login
+Cookie: <jar>
+###
+GET /oauth2/authorization/idp
+Cookie: <jar>
+###
+GET <location>
+###
+GET <location>
+Cookie: <jar>
+###
+GET <location>
+Cookie: <jar>
+###
+GET /me
+Cookie: <jar>
+###
+GET /admin
+Cookie: <jar>
+###
+GET /oauth2/authorization/social
+Cookie: <jar>
+###
+GET <location>
+###
+GET <location>
+Cookie: <jar>
+###
+GET <location>
+Cookie: <jar>
+###
+GET /admin
+Cookie: <jar>
+###
+GET /oauth2/authorization/nonce
+Cookie: <jar>
+###
+GET <location>
+###
+GET <location>
+Cookie: <jar>
+###
+GET /login?error
+Cookie: <jar>
+###
+GET /oauth2/authorization/audience
+Cookie: <jar>
+###
+GET <location>
+###
+GET <location>
+Cookie: <jar>
+###
+GET /login?error
+Cookie: <jar>
+###
+GET /oauth2/authorization/key
+Cookie: <jar>
+###
+GET <location>
+###
+GET <location>
+Cookie: <jar>
+###
+GET /login?error
+Cookie: <jar>
+###
+GET /login/oauth2/code/idp?code=1&state=forged
+Cookie: <jar>
+###
+GET /login?error
+Cookie: <jar>
+###
+GET /oauth2/authorization/idp
+Cookie: <jar>
+###
+GET /login/oauth2/code/social?error=access_denied&state=<state>
+Cookie: <jar>
+###
+GET /login/oauth2/code/idp?error=access_denied&error_description=no+thanks&state=<state>
+Cookie: <jar>
+###
+GET /login?error
+Cookie: <jar>
+###
+GET /oauth2/authorization/down
+Cookie: <jar>
+###
+GET /oauth2/authorization/unknown
+Cookie: <jar>
+###
+GET /idp/api-token
+###
+GET /api/me
+Authorization: Bearer <body>
+###
+GET /api/me
+Authorization: Bearer <body>x

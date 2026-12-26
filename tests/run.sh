@@ -151,7 +151,10 @@ export COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror"
 #                  "RAW" block sends its lines as they are, each ending CRLF.
 #                  "PARALLEL 20 GET /x" sends 20 at once, and counts the answers.
 #                  Cookies the server sets are kept: "<jar>" in a request
-#                  becomes them ("Cookie: <jar>"), and "<csrf>" the last CSRF
+#                  becomes them ("Cookie: <jar>"), "<jar:NAME>" one of them as
+#                  NAME=value, "<location>" the path of the last redirect,
+#                  "<state>" its state parameter, "<body>" the last line of the
+#                  last response, and "<csrf>" the last CSRF
 #                  token seen (a login page's hidden input, or an XSRF-TOKEN
 #                  cookie).
 byte_length() { local LC_ALL=C; REPLY=${#1}; }
@@ -170,6 +173,12 @@ keep_cookies() {
         [[ -n $value && $line != *"Max-Age=0"* ]] && echo "$name=$value" >>"$jar_file"
         [ "$name" = XSRF-TOKEN ] && [ -n "$value" ] && echo "$value" >"$csrf_file"
     done <"$1"
+    line=$(sed -nE '/^$/q; s/^Location: (https?:\/\/[^/]*)?//p' "$1" | tail -1)
+    if [ -n "$line" ]; then
+        echo "$line" >"$resp_file.location"
+        [[ $line =~ [?\&]state=([^\&]*) ]] && echo "${BASH_REMATCH[1]}" >"$resp_file.state"
+    fi
+    tail -1 "$1" >"$resp_file.body"
     token=$(sed -nE 's/.*name="_csrf" type="hidden" value="([^"]*)".*/\1/p' "$1" | tail -1)
     [ -n "$token" ] && echo "$token" >"$csrf_file"
 }
@@ -186,6 +195,19 @@ http_one() { # http_one <port...> -- <block lines...>
     fi
     port=${ports[$((idx - 1))]:-0}
     echo "### $first"
+    local v value
+    for v in location state body; do
+        value=""
+        [ -f "$resp_file.$v" ] && read -r value <"$resp_file.$v"
+        value=${value//&/$'\x01'} # Bash 5.2 replaces a & by what matched
+        first=${first//<$v>/$value}
+        first=${first//$'\x01'/\&}
+        for l in "$@"; do
+            shift
+            l=${l//<$v>/$value}
+            set -- "$@" "${l//$'\x01'/\&}"
+        done
+    done
     if [[ $first =~ ^PARALLEL\ ([0-9]+)\ (.*)$ ]]; then
         local i dir sent=()
         dir=$(mktemp -d)
@@ -211,6 +233,9 @@ http_one() { # http_one <port...> -- <block lines...>
     else
         for l in "$@"; do
             l=${l//<jar>/$jar}
+            if [[ $l =~ \<jar:([^\>]+)\> ]]; then
+                l=${l//"${BASH_REMATCH[0]}"/$(grep "^${BASH_REMATCH[1]}=" "$jar_file")}
+            fi
             l=${l//<csrf>/$csrf}
             if [ $inbody = 1 ]; then
                 body+="${body:+$'\n'}$l"
@@ -252,7 +277,7 @@ run_http() { # run_http <spec> <ports...>
         fi
     done < <(sed '1{/^wait /d;}' "$spec")
     [ ${#lines[@]} -gt 0 ] && http_one "$@" -- "${lines[@]}"
-    rm -f "$jar_file" "$csrf_file" "$resp_file"
+    rm -f "$jar_file" "$csrf_file" "$resp_file" "$resp_file".{location,state,body}
 }
 
 # Timestamps, PIDs, ports and startup times vary from run to run.
@@ -262,8 +287,12 @@ mask() {
         -e 's/in [0-9]+\.[0-9]{3} seconds \(process running for [0-9]+\.[0-9]{3}\)/in <t> seconds (process running for <t>)/' \
         -e 's/(port|Port) [0-9]+/\1 <port>/g' \
         -e 's/"timestamp":"[^"]*"/"timestamp":"<t>"/g' \
+        -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:<port>/g' \
+        -e 's/([?&](state|nonce|code_challenge))=[A-Za-z0-9_-]{43}/\1=<\2>/g' \
+        -e 's/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{342,}/<token>/g' \
         -e 's/JSESSIONID=[0-9A-F]{32}/JSESSIONID=<session>/g' \
         -e 's/XSRF-TOKEN=[0-9a-f-]{36}/XSRF-TOKEN=<token>/g' \
+        -e 's/^(Set-Cookie: remember-me=)[A-Za-z0-9+/]{60,}/\1<token>/' \
         -e 's/name="_csrf" type="hidden" value="[^"]*"/name="_csrf" type="hidden" value="<csrf>"/g' \
         -e 's/generated security password: [0-9a-f-]{36}/generated security password: <password>/' \
         "$@"
@@ -411,10 +440,14 @@ if shared data; then
     fi
     data_flags=(-std=c++17 -O1 -Wall -Wextra -Werror -pthread -Iruntime/include -Iruntime/vendor/sqlite3)
     for t in unit_test driver_test schema_test; do
-        if ! $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" ${data_libs[@]+"${data_libs[@]}"} 2>"$tmp"; then
-            bad "tests/data/$t.cpp does not compile"
-            head -30 "$tmp"
-        fi
+        { $data_cxx "${data_flags[@]}" "tests/data/$t.cpp" "$data_out/sqlite3.o" -o "$data_out/$t" ${data_libs[@]+"${data_libs[@]}"} \
+            2>"$data_out/$t.log" || echo failed >>"$data_out/$t.log"; } &
+    done
+    wait
+    for t in unit_test driver_test schema_test; do
+        [ "$(tail -n 1 "$data_out/$t.log")" = failed ] || continue
+        bad "tests/data/$t.cpp does not compile"
+        head -30 "$data_out/$t.log"
     done
     data_run() { # <label> <program> [args...]
         local label=$1
@@ -431,23 +464,63 @@ if shared data; then
     # the ids of failed inserts and the databases' own messages differ.
     data_program() { # <program> <url>
         local own='Connected to|could not execute statement|^  Detail: |Row was updated or deleted'
-        "$COIL" build "tests/run/$1" >/dev/null || return 1
-        DATABASE_URL=$2 "$COIL" run "tests/run/$1" >"$data_out/$1.out" 2>&1
+        cat "$data_out/$1.log"
+        (cd "tests/run/$1" && DATABASE_URL=$2 "$OLDPWD/$data_bin/$1.exe") >"$data_out/$1.out" 2>&1
         diff <(sed '/^--- stderr$/,$d' "tests/run/$1.expected" | grep -Ev "$own") \
             <(mask "$data_out/$1.out" | tr -d '\r' | grep -Ev "$own")
     }
+    # Built once for all servers, two at a time; copies, as other tests use
+    # the same build directories.
+    data_programs=(repositories relations entity_columns entity_inheritance)
+    data_bin=$data_out/bin
+    rm -rf "$data_bin"
+    mkdir -p "$data_bin"
+    if (exec 3<>/dev/tcp/127.0.0.1/5432) 2>/dev/null || (exec 3<>/dev/tcp/127.0.0.1/3306) 2>/dev/null; then
+        pids=()
+        for p in "${data_programs[@]}"; do
+            {
+                mkdir "$data_bin/$p.src" && cp -r "tests/run/$p/src" "tests/run/$p/application.toml" "$data_bin/$p.src" &&
+                    "$COIL" build "$data_bin/$p.src" >/dev/null &&
+                    cp "$(find "$data_bin/$p.src/build" -maxdepth 1 -type f | head -1)" "$data_bin/$p.exe"
+            } >"$data_out/$p.log" 2>&1 &
+            pids+=($!)
+            [ $((${#pids[@]} % 2)) = 0 ] && wait "${pids[@]}"
+        done
+    fi
     data_server() { # <label> <url> <port>
         if (exec 3<>"/dev/tcp/127.0.0.1/$3") 2>/dev/null; then
             data_run "$1" "$data_out/driver_test" "$2"
             data_run "$1-schema" "$data_out/schema_test" "$2"
-            data_run "$1-repositories" data_program repositories "$2"
-            data_run "$1-relations" data_program relations "$2"
+            for p in "${data_programs[@]}"; do data_run "$1-$p" data_program "$p" "$2"; done
         else
             echo "SKIP: data: $1 (no server on 127.0.0.1:$3)"
         fi
     }
     data_server postgresql "${COIL_TEST_PG_URL:-jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil}" 5432
     data_server mysql "${COIL_TEST_MYSQL_URL:-jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true}" 3306
+fi
+
+# The HTTPS client, against OpenSSL's server.
+if mine https; then
+    if openssl version 2>/dev/null | grep -qE '^OpenSSL (1\.1\.1|[3-9])'; then
+        net_cxx=${CXX:-g++} net_libs=()
+        [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1 && net_cxx="$COIL c++"
+        [ $windows = 1 ] && net_libs=(-lws2_32)
+        net_dir=$(mktemp -d build/net-XXXXXX)
+        if ! $net_cxx -std=c++17 -O1 -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime/include tests/net/https_test.cpp \
+            -o "$net_dir/https_test" ${net_libs[@]+"${net_libs[@]}"} 2>"$tmp"; then
+            bad "tests/net/https_test.cpp does not compile"
+            head -30 "$tmp"
+        elif bash tests/net/https.sh "$PWD/$net_dir/https_test" >"$tmp" 2>&1; then
+            ok
+        else
+            bad "https"
+            cat "$tmp"
+        fi
+        rm -rf "$net_dir"
+    else
+        echo "SKIP: https (needs OpenSSL 1.1.1 or later)"
+    fi
 fi
 
 # [logs]: rotation and retention, with made-up times.

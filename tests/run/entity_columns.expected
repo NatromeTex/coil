@@ -1,0 +1,20 @@
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Starting...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Start completed.
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite::memory:
+ INFO coil.data.Database : Created table 'shop' for entity 'c.Shop'
+ INFO coil.data.Database : Created table 'visit' for entity 'c.Visit'
+ INFO c.Main : bakery 2026-05-01T10:30 | Oslo, Main 1 @ 59.9/10.7 | null
+ INFO c.Main : [bread, it's "good" \ é] 15 12 open late [1, 2] 1.5/2.5
+ INFO c.Main : Bergen, null @ null | null, null @ 60.4/null | null null
+ INFO c.Main : null null
+ INFO c.Main : in Oslo: bakery
+ INFO c.Main : either: bakery books
+ INFO c.Main : no tags: books nothing
+ INFO c.Main : extra: bakery
+ INFO c.Main : sorted: books bakery
+ INFO c.Main : null 2 null
+ INFO c.Main : visits 1 Oslo, Side 2 @ null/5.0
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown initiated...
+ INFO coil.data.BurnBabyBurn : BurnBabyBurn-1 - Shutdown completed.
+--- stderr
+--- exit 0

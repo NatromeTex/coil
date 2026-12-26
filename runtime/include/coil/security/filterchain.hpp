@@ -74,6 +74,7 @@ struct Session {
     String csrf;      // HttpSessionCsrfTokenRepository's token
     String saved_url; // the request that needed a login
     String last_error;
+    std::vector<oauth2::detail::Pending> pending; // oauth2Login(): users away at a provider
     std::chrono::steady_clock::time_point last;
 };
 using SessionPtr = std::shared_ptr<Session>;
@@ -213,6 +214,7 @@ struct Global {
     bool resolved = false;
     Nullable<AuthenticationManager> manager;
     Nullable<PasswordEncoder> encoder;
+    Nullable<UserDetailsService> users; // rememberMe()'s
 
     void resolve();
 };
@@ -258,6 +260,7 @@ inline void Global::resolve() {
     if (resolved) return;
     resolved = true;
     encoder = encoder_of(*s);
+    if (Nullable<UserDetailsService> *u = bean_of<UserDetailsService>(*s)) users = *u;
     if (Nullable<AuthenticationProvider> *p = bean_of<AuthenticationProvider>(*s)) {
         util::List<AuthenticationProvider> l;
         l.add(*p);
@@ -278,7 +281,11 @@ inline void Global::resolve() {
             return;
         }
     }
-    if (bean_of<jwt::JwtDecoder>(*s)) return; // Spring Boot makes no user then
+    // Spring Boot makes no user then.
+    if (bean_of<jwt::JwtDecoder>(*s) || bean_of<oauth2::ClientRegistrationRepository>(*s)) return;
+    for (const auto &p : s->info->props) {
+        if (std::strncmp(p.key, "coil.security.oauth2.", 21) == 0) return;
+    }
     // Spring Boot's UserDetailsServiceAutoConfiguration.
     String name = s->property_or("coil.security.user.name", "user");
     Nullable<String> configured = s->property("coil.security.user.password");
@@ -305,10 +312,11 @@ inline void Global::resolve() {
     b.username(name);
     b.password(has_encoder || has_id ? password : "{noop}" + password);
     b.roles(roles);
-    util::List<UserDetails> users;
-    users.add(b.build());
+    util::List<UserDetails> one;
+    one.add(b.build());
+    users = InMemoryUserDetailsManager(one);
     DaoAuthenticationProvider dao(encoder);
-    dao.setUserDetailsService(Nullable<UserDetailsService>(InMemoryUserDetailsManager(users)));
+    dao.setUserDetailsService(users);
     util::List<AuthenticationProvider> l;
     l.add(Nullable<AuthenticationProvider>(dao));
     manager = ProviderManager(l);
@@ -323,6 +331,11 @@ struct Chain {
     Nullable<AuthenticationManager> manager;
     Nullable<jwt::JwtDecoder> decoder;
     jwt::JwtAuthenticationConverter converter;
+    Nullable<oauth2::ClientRegistrationRepository> clients; // oauth2Login()
+    Nullable<oauth2::detail::PlainUsers> users;
+    Nullable<oauth2::detail::OidcUsers> oidc_users;
+    Nullable<UserDetailsService> remembered; // rememberMe(): the users
+    String remember_key;
 };
 
 class Engine;
@@ -405,6 +418,27 @@ struct Call {
         resp = web::Response();
         if (is_authenticated(auth())) web::detail::error_response(resp, status, req->path);
         else resp.status = status;
+    }
+
+    // ---- The program's handlers ----
+    using Error = std::exception_ptr;
+    static Error error_of(const char *type, const String &message) { return std::make_exception_ptr(fail(type, message)); }
+    http::Request request() const { return http::Request(req); }
+    http::Response response() { return http::Response(&resp, req->path); }
+    template <class H>
+    static H &handler(const Nullable<H> &h) {
+        return const_cast<H &>(h.unchecked());
+    }
+    // An error page of the program: its handler for `page`, answering with
+    // `status` unless it sets another.
+    void forward(const String &page, Int status) {
+        auto r = std::make_shared<http::detail::RequestData>(*req);
+        std::size_t q = page.find('?');
+        r->method = "GET";
+        r->path = page.substr(0, q);
+        web::Response got = web::dispatch(e.s->routes, r, e.s->errors, e.s->cors.get(), &resp.headers);
+        if (got.status == 200) got.status = status;
+        resp = std::move(got);
     }
 
     // ---- CSRF ----
@@ -506,7 +540,12 @@ struct Call {
             if (!v.empty()) actual = v[0];
         }
         if (expected.empty() || !token_matches(actual, expected)) {
-            denied(false);
+            denied(false, expected.empty() || actual.empty()
+                              ? error_of("MissingCsrfTokenException",
+                                         "Could not verify the provided CSRF token because no token was found to compare.")
+                              : error_of("InvalidCsrfTokenException",
+                                         "Invalid CSRF Token '" + actual + "' was found on the request parameter '" +
+                                             param_name() + "' or header '" + header_name() + "'."));
             return;
         }
         proceed(next);
@@ -514,7 +553,10 @@ struct Call {
 
     void logout_step(std::size_t next) {
         if (!c.logout || req->path != c.logout_url || (c.csrf && req->method != "POST")) return proceed(next);
+        Nullable<Authentication> who = auth();
+        for (const auto &h : c.logout_handlers) handler(h).logout(request(), response(), who);
         if (c.csrf) clear_csrf();
+        if (c.remember.on) forget();
         if (session && c.invalidate) {
             e.sessions.invalidate(session);
             session.reset();
@@ -522,12 +564,113 @@ struct Call {
         }
         if (c.clear_auth) SecurityContextHolder::set(null);
         for (const String &name : c.delete_cookies) set_cookies.push_back(expired_cookie(name));
-        redirect(c.logout_success);
+        if (c.logout_success_handler.is_null()) redirect(c.logout_success);
+        else handler(c.logout_success_handler).onLogoutSuccess(request(), response(), who);
+    }
+
+    // ---- rememberMe(): Spring's TokenBasedRememberMeServices ----
+    // The cookie: base64(name:expiry:SHA256:signature), signed with the user's
+    // stored password too, so that changing it makes the cookie invalid.
+    String remember_signature(const String &name, const String &expiry, const String &password) const {
+        return crypto::hex(crypto::sha256(name + ":" + expiry + ":" + password + ":" + ch.remember_key));
+    }
+    String remember_attributes() const {
+        const auto &r = c.remember;
+        return (r.domain.empty() ? String() : "; Domain=" + r.domain) + "; Path=/" + (r.secure ? "; Secure" : "") + "; HttpOnly";
+    }
+    static std::int64_t now_ms() {
+        using namespace std::chrono;
+        return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    }
+    void forget() {
+        set_cookies.push_back(c.remember.cookie + "=; Max-Age=0; Expires=Thu, 01 Jan 1970 00:00:10 GMT" +
+                              remember_attributes());
+    }
+    void remember(Nullable<Authentication> a) {
+        if (!c.remember.on) return;
+        if (!c.remember.always) {
+            String asked = param(c.remember.param);
+            for (char &k : asked) k = static_cast<char>(std::tolower(static_cast<unsigned char>(k)));
+            if (asked != "true" && asked != "on" && asked != "yes" && asked != "1") return;
+        }
+        String name = rt::str(a.get("authentication").getName());
+        Nullable<UserDetails> user;
+        try {
+            user = ch.remembered.get("userDetailsService").loadUserByUsername(name);
+        } catch (const std::exception &ex) {
+            if (!is_authentication_error(ex)) throw;
+            return; // logged in in a way that this service doesn't know
+        }
+        Nullable<String> password = user.get("user").getPassword();
+        if (password.is_null()) return;
+        // A negative validity: until the browser closes, and two weeks at most.
+        std::int64_t seconds = c.remember.seconds < 0 ? 14 * 24 * 60 * 60 : c.remember.seconds;
+        String expiry = std::to_string(now_ms() + seconds * 1000);
+        String token = oauth2::detail::encode(name) + ":" + expiry + ":SHA256:" + remember_signature(name, expiry, password.unchecked());
+        String b64 = crypto::base64(token);
+        while (!b64.empty() && b64.back() == '=') b64.pop_back();
+        set_cookies.push_back(c.remember.cookie + "=" + b64 +
+                              (c.remember.seconds < 0 ? String() : "; Max-Age=" + std::to_string(c.remember.seconds)) +
+                              remember_attributes());
+    }
+    // The user that a cookie stands for, or null.
+    Nullable<Authentication> remembered(const String &value) {
+        String text;
+        try {
+            text = crypto::unbase64(value);
+        } catch (const std::exception &) {
+            return null;
+        }
+        std::vector<String> part(1);
+        for (char k : text) {
+            if (k == ':') part.emplace_back();
+            else part.back() += k;
+        }
+        if (part.size() != 4 || part[2] != "SHA256") return null;
+        if (part[1].empty() || part[1].size() > 18 || part[1].find_first_not_of("0123456789") != String::npos) return null;
+        if (std::stoll(part[1]) < now_ms()) return null;
+        String name = http::detail::url_decode(part[0], true);
+        Nullable<UserDetails> user;
+        try {
+            user = ch.remembered.get("userDetailsService").loadUserByUsername(name);
+        } catch (const std::exception &ex) {
+            if (!is_authentication_error(ex)) throw;
+            return null;
+        }
+        if (user.is_null()) return null;
+        UserDetails &u = user.get("user");
+        Nullable<String> password = u.getPassword();
+        if (password.is_null() || !same_text(part[3], remember_signature(rt::str(u.getUsername()), part[1], password.unchecked()))) {
+            return null;
+        }
+        for (Nullable<Boolean> ok : {u.isAccountNonLocked(), u.isEnabled(), u.isAccountNonExpired(), u.isCredentialsNonExpired()}) {
+            if (ok.is_null() || !ok.unchecked()) return null;
+        }
+        RememberMeAuthenticationToken token(ch.remember_key, any(u), u.getAuthorities());
+        token.setDetails(details());
+        return token;
+    }
+    void remember_step(std::size_t next) {
+        if (!c.remember.on || !auth().is_null()) return proceed(next);
+        String value = cookie(*req, c.remember.cookie);
+        if (value.empty()) return proceed(next);
+        Nullable<Authentication> a = remembered(value);
+        if (a.is_null()) {
+            forget();
+            return proceed(next);
+        }
+        SecurityContextHolder::set(a);
+        if (may_create_session() || (session && uses_sessions())) {
+            SessionPtr s = need_session();
+            std::lock_guard<std::mutex> lk(s->m);
+            s->auth = a;
+        }
+        proceed(next);
     }
 
     void form_step(std::size_t next) {
-        if (!c.form) return proceed(next);
-        if (req->method == "POST" && req->path == c.login_processing) return login();
+        if (!c.form && !c.oauth2_login.on) return proceed(next);
+        if (c.form && req->method == "POST" && req->path == c.login_processing) return login();
         if (!c.custom_login_page && req->method == "GET" && req->path == "/login") return login_page();
         if (!c.custom_login_page && c.logout && req->method == "GET" && req->path == c.logout_url) return logout_page();
         proceed(next);
@@ -551,16 +694,26 @@ struct Call {
             result = ch.manager.get("authenticationManager").authenticate(token);
         } catch (const std::exception &ex) {
             if (!is_authentication_error(ex)) throw;
-            SecurityContextHolder::set(null);
-            if (may_create_session() || session) {
-                SessionPtr s = need_session();
-                std::lock_guard<std::mutex> lk(s->m);
-                s->last_error = message_of(ex);
-            }
-            redirect(c.failure_url);
-            return;
+            return login_failed(c.after_form, ex);
         }
-        String target = c.success_url;
+        logged_in(c.after_form, result, true);
+    }
+
+    void login_failed(const AfterLogin &after, const std::exception &ex) {
+        SecurityContextHolder::set(null);
+        if (may_create_session() || session) {
+            SessionPtr s = need_session();
+            std::lock_guard<std::mutex> lk(s->m);
+            s->last_error = message_of(ex);
+        }
+        if (c.remember.on) forget();
+        if (after.failure_handler.is_null()) redirect(after.failure_url);
+        else handler_calls().failed(handler(after.failure_handler), request(), response(), std::current_exception());
+    }
+
+    // local: one of the application's own users, whom rememberMe() can remember.
+    void logged_in(const AfterLogin &after, Nullable<Authentication> result, bool local) {
+        String target = after.success_url;
         if (uses_sessions()) {
             if (session) {
                 e.sessions.change_id(session);
@@ -573,12 +726,75 @@ struct Call {
             std::lock_guard<std::mutex> lk(session->m);
             session->auth = result;
             session->last_error.clear();
-            if (!c.always_success && !session->saved_url.empty()) target = session->saved_url;
-            session->saved_url.clear();
+            if (!after.always_success && !session->saved_url.empty()) target = session->saved_url;
+            if (after.success_handler.is_null()) session->saved_url.clear();
         }
         rotate_csrf();
         SecurityContextHolder::set(result);
-        redirect(target);
+        if (local) remember(result);
+        if (after.success_handler.is_null()) redirect(target);
+        else handler(after.success_handler).onAuthenticationSuccess(request(), response(), result);
+    }
+
+    // ---- oauth2Login() ----
+    std::vector<oauth2::ClientRegistration> clients() const {
+        return c.oauth2_login.on ? ch.clients.unchecked().listed() : std::vector<oauth2::ClientRegistration>();
+    }
+    Nullable<oauth2::ClientRegistration> client(const char *prefix) {
+        const std::size_t n = std::strlen(prefix);
+        if (!c.oauth2_login.on || req->method != "GET" || req->path.compare(0, n, prefix) != 0) return null;
+        String id = req->path.substr(n);
+        if (id.empty() || id.find('/') != String::npos) return null;
+        return handler(ch.clients).findByRegistrationId(id);
+    }
+    // To the provider.
+    void oauth2_redirect_step(std::size_t next) {
+        Nullable<oauth2::ClientRegistration> r = client("/oauth2/authorization/");
+        if (r.is_null()) return proceed(next);
+        oauth2::detail::Pending p;
+        String url;
+        try {
+            url = oauth2::detail::authorization_url(r.unchecked().data(), host_url(), p);
+        } catch (const std::exception &ex) {
+            if (!is_authentication_error(ex)) throw;
+            return login_failed(c.oauth2_login.after, ex);
+        }
+        SessionPtr s = need_session();
+        {
+            std::lock_guard<std::mutex> lk(s->m);
+            if (s->pending.size() >= 8) s->pending.erase(s->pending.begin()); // begun and left
+            s->pending.push_back(p);
+        }
+        redirect(url);
+    }
+    // And back, with a code.
+    void oauth2_code_step(std::size_t next) {
+        Nullable<oauth2::ClientRegistration> r = client("/login/oauth2/code/");
+        if (r.is_null()) return proceed(next);
+        String state = param("state"), code = param("code"), failed = param("error");
+        if (state.empty() || (code.empty() && failed.empty())) return proceed(next);
+        try {
+            oauth2::detail::Pending p;
+            if (session) { // each state works once
+                std::lock_guard<std::mutex> lk(session->m);
+                auto &all = session->pending;
+                for (std::size_t i = 0; i < all.size(); i++) {
+                    if (!same_text(all[i].state, state) || all[i].registration != r.unchecked().data().id) continue;
+                    p = all[i];
+                    all.erase(all.begin() + static_cast<std::ptrdiff_t>(i));
+                    break;
+                }
+            }
+            if (p.state.empty()) throw oauth2::detail::error("authorization_request_not_found", "");
+            if (!failed.empty()) throw oauth2::detail::error(failed, param("error_description"));
+            oauth2::OAuth2AuthenticationToken token =
+                oauth2::detail::log_in(r.unchecked(), p, code, ch.users, ch.oidc_users);
+            token.setDetails(details());
+            logged_in(c.oauth2_login.after, token, false);
+        } catch (const std::exception &ex) {
+            if (!is_authentication_error(ex)) throw;
+            login_failed(c.oauth2_login.after, ex);
+        }
     }
 
     String hidden_csrf() {
@@ -613,21 +829,41 @@ struct Call {
             error = session->last_error;
         }
         String b = page_head("Please sign in");
-        b += "      <form class=\"login-form\" method=\"post\" action=\"" + html_escape(c.login_processing) + "\">\n"
-             "        <h2>Please sign in</h2>\n";
-        if (has_error) {
-            b += "        <div class=\"alert alert-danger\" role=\"alert\">" +
-                 html_escape(error.empty() ? String("Bad credentials") : error) + "</div>\n";
+        if (c.form) {
+            b += "      <form class=\"login-form\" method=\"post\" action=\"" + html_escape(c.login_processing) + "\">\n"
+                 "        <h2>Please sign in</h2>\n";
         }
-        if (logged_out) b += "        <div class=\"alert alert-success\" role=\"alert\">You have been signed out</div>\n";
-        b += "        <p>\n          <label for=\"username\">Username</label>\n"
-             "          <input type=\"text\" id=\"username\" name=\"" + html_escape(c.username_param) +
-             "\" placeholder=\"Username\" required autofocus>\n        </p>\n"
-             "        <p>\n          <label for=\"password\">Password</label>\n"
-             "          <input type=\"password\" id=\"password\" name=\"" + html_escape(c.password_param) +
-             "\" placeholder=\"Password\" required>\n        </p>\n" +
-             hidden_csrf() + "        <button type=\"submit\" class=\"primary\">Sign in</button>\n      </form>\n"
-             "    </div>\n  </body>\n</html>";
+        auto alerts = [&] {
+            if (has_error) {
+                b += "        <div class=\"alert alert-danger\" role=\"alert\">" +
+                     html_escape(error.empty() ? String("Bad credentials") : error) + "</div>\n";
+            }
+            if (logged_out) b += "        <div class=\"alert alert-success\" role=\"alert\">You have been signed out</div>\n";
+        };
+        if (c.form) alerts();
+        if (c.form) {
+            b += "        <p>\n          <label for=\"username\">Username</label>\n"
+                 "          <input type=\"text\" id=\"username\" name=\"" + html_escape(c.username_param) +
+                 "\" placeholder=\"Username\" required autofocus>\n        </p>\n"
+                 "        <p>\n          <label for=\"password\">Password</label>\n"
+                 "          <input type=\"password\" id=\"password\" name=\"" + html_escape(c.password_param) +
+                 "\" placeholder=\"Password\" required>\n        </p>\n" +
+                 (c.remember.on ? "        <p><input type='checkbox' name='" + html_escape(c.remember.param) +
+                                      "'/> Remember me on this computer.</p>\n"
+                                : String()) +
+                 hidden_csrf() + "        <button type=\"submit\" class=\"primary\">Sign in</button>\n      </form>\n";
+        }
+        if (c.oauth2_login.on) {
+            b += "      <h2>Login with OAuth 2.0</h2>\n";
+            if (!c.form) alerts();
+            b += "      <table class=\"table table-striped\">\n";
+            for (const auto &r : clients()) {
+                b += "        <tr><td><a href=\"/oauth2/authorization/" + oauth2::detail::encode(r.data().id) + "\">" +
+                     html_escape(r.data().name) + "</a></td></tr>\n";
+            }
+            b += "      </table>\n";
+        }
+        b += "    </div>\n  </body>\n</html>";
         html(b);
     }
 
@@ -652,6 +888,7 @@ struct Call {
         try {
             decoded = ch.decoder.get("jwtDecoder").decode(token);
         } catch (const std::exception &ex) {
+            if (type_of(ex) == "JwtException") throw; // the keys can't be had: not the caller's fault
             String m = message_of(ex);
             return bearer_failed(m.empty() ? String(ex.what()) : m);
         }
@@ -661,6 +898,11 @@ struct Call {
 
     void bearer_failed(const String &why) {
         SecurityContextHolder::set(null);
+        if (!c.bearer_entry_point.is_null()) {
+            handler_calls().commence(handler(c.bearer_entry_point), request(), response(),
+                                     error_of("InvalidBearerTokenException", why));
+            return;
+        }
         resp = web::Response();
         resp.status = 401;
         resp.headers.emplace_back("WWW-Authenticate", "Bearer error=\"invalid_token\", error_description=\"" + why +
@@ -674,10 +916,10 @@ struct Call {
         try {
             decoded = crypto::unbase64(boot::detail::trim(authz->substr(6)));
         } catch (const std::exception &) {
-            return basic_failed();
+            return basic_failed(error_of("BadCredentialsException", "Failed to decode basic authentication token"));
         }
         std::size_t colon = decoded.find(':');
-        if (colon == String::npos) return basic_failed();
+        if (colon == String::npos) return basic_failed(error_of("BadCredentialsException", "Invalid basic authentication token"));
         String user = decoded.substr(0, colon), pass = decoded.substr(colon + 1);
         Nullable<Authentication> current = auth();
         if (is_authenticated(current) && rt::str(current.get("authentication").getName()) == user &&
@@ -691,9 +933,10 @@ struct Call {
             result = ch.manager.get("authenticationManager").authenticate(token);
         } catch (const std::exception &ex) {
             if (!is_authentication_error(ex)) throw;
-            return basic_failed();
+            return basic_failed(std::current_exception());
         }
         SecurityContextHolder::set(result);
+        remember(result);
         if (may_create_session() || (session && uses_sessions())) {
             SessionPtr s = need_session();
             std::lock_guard<std::mutex> lk(s->m);
@@ -702,12 +945,17 @@ struct Call {
         proceed(next);
     }
 
-    void basic_failed() {
+    void basic_failed(const Error &why) {
         SecurityContextHolder::set(null);
-        basic_entry();
+        if (c.remember.on) forget();
+        basic_entry(why);
     }
 
-    void basic_entry() {
+    void basic_entry(const Error &why) {
+        if (!c.basic_entry_point.is_null()) {
+            handler_calls().commence(handler(c.basic_entry_point), request(), response(), why);
+            return;
+        }
         error(401);
         resp.headers.emplace_back("WWW-Authenticate", "Basic realm=\"" + c.realm + "\"");
     }
@@ -726,11 +974,15 @@ struct Call {
         } catch (const std::exception &ex) {
             if (is_authentication_error(ex)) {
                 SecurityContextHolder::set(null);
-                commence();
+                commence(std::current_exception());
             } else if (is_access_denied(ex)) {
                 Nullable<Authentication> a = auth();
-                if (a.is_null() || is_anonymous(a)) commence();
-                else denied(true);
+                if (a.is_null() || is_anonymous(a) || is_remembered(a)) {
+                    commence(error_of("InsufficientAuthenticationException",
+                                      "Full authentication is required to access this resource"));
+                } else {
+                    denied(true, std::current_exception());
+                }
             } else {
                 throw;
             }
@@ -742,8 +994,9 @@ struct Call {
         switch (r.access) {
         case Access::Permit: return true;
         case Access::Deny: return false;
-        case Access::Authenticated:
-        case Access::FullyAuthenticated: return is_authenticated(a);
+        case Access::Authenticated: return is_authenticated(a);
+        case Access::FullyAuthenticated: return is_authenticated(a) && !is_remembered(a);
+        case Access::RememberMe: return is_remembered(a);
         case Access::Anonymous: return is_anonymous(a);
         case Access::Authority: {
             if (a.is_null()) return false;
@@ -779,20 +1032,29 @@ struct Call {
     }
 
     // Spring's AuthenticationEntryPoints: what an anonymous user is told.
-    void commence() {
-        if (c.form && (wants_html() || (!c.basic && !c.jwt))) return login_entry();
+    void commence(const Error &why) {
+        if (!c.entry_point.is_null()) {
+            if (c.form || c.oauth2_login.on) save_request();
+            handler_calls().commence(handler(c.entry_point), request(), response(), why);
+            return;
+        }
+        if ((c.form || c.oauth2_login.on) && (wants_html() || (!c.basic && !c.jwt))) return login_entry();
         if (c.jwt && (bearer || !c.basic)) {
+            if (!c.bearer_entry_point.is_null()) {
+                handler_calls().commence(handler(c.bearer_entry_point), request(), response(), why);
+                return;
+            }
             resp = web::Response();
             resp.status = 401;
             resp.headers.emplace_back("WWW-Authenticate", "Bearer");
             return;
         }
-        if (c.basic) return basic_entry();
+        if (c.basic) return basic_entry(why);
         error(403);
     }
 
-    void login_entry() {
-        // HttpSessionRequestCache: the page to return to after the login.
+    // HttpSessionRequestCache: the page to return to after the login.
+    void save_request() {
         bool save = req->method == "GET" && !(req->header("X-Requested-With") &&
                                                *req->header("X-Requested-With") == "XMLHttpRequest");
         if (save && may_create_session()) {
@@ -800,11 +1062,26 @@ struct Call {
             std::lock_guard<std::mutex> lk(s->m);
             s->saved_url = host_url() + req->path + "?" + (req->has_query ? req->query + "&" : String()) + "continue";
         }
+    }
+
+    void login_entry() {
+        save_request();
+        std::vector<oauth2::ClientRegistration> only = clients();
+        if (!c.form && !c.custom_login_page && only.size() == 1) {
+            return redirect(host_url() + "/oauth2/authorization/" + oauth2::detail::encode(only[0].data().id));
+        }
         redirect(host_url() + c.login_page);
     }
 
     // Spring's AccessDeniedHandlers.
-    void denied(bool authenticated) {
+    void denied(bool authenticated, const Error &why) {
+        const Nullable<AccessDeniedHandler> &own =
+            c.denied_handler.is_null() && bearer ? c.bearer_denied_handler : c.denied_handler;
+        if (!own.is_null()) {
+            handler_calls().denied(handler(own), request(), response(), why);
+            return;
+        }
+        if (!c.access_denied_page.empty()) return forward(c.access_denied_page, 403);
         if (bearer && authenticated) {
             resp = web::Response();
             resp.status = 403;
@@ -853,13 +1130,16 @@ inline web::Response Call::run() {
                                  &Call::cors_step,
                                  &Call::csrf_step,
                                  &Call::logout_step,
+                                 &Call::oauth2_redirect_step,
+                                 &Call::oauth2_code_step,
                                  &Call::form_step,
                                  &Call::bearer_step,
                                  &Call::basic_step,
+                                 &Call::remember_step,
                                  &Call::anonymous_step,
                                  &Call::translation_step,
                                  &Call::authorization_step};
-    for (int i = 1; i < 10; i++) {
+    for (int i = 1; i < static_cast<int>(std::size(builtin)); i++) {
         Fn f = builtin[i];
         steps.push_back({i * 10, [this, f](std::size_t next) { (this->*f)(next); }});
     }
@@ -949,15 +1229,47 @@ inline web::Response Engine::handle(const RequestPtr &req) {
 
 // Spring Boot's default chain: every request authenticated, form login and
 // HTTP Basic.
-inline std::shared_ptr<const Config> default_config() {
+// With providers in application.toml: oauth2Login() in place of both.
+inline std::shared_ptr<const Config> default_config(bool providers) {
     auto c = std::make_shared<Config>();
     c->authorize = true;
     c->any_request = true;
     c->rules.push_back({{}, Access::Authenticated, {}, "authenticated"});
-    c->form = true;
-    c->basic = true;
+    c->form = c->basic = !providers;
+    c->oauth2_login.on = providers;
     c->built = true;
     return c;
+}
+
+// Spring Boot's coil.security.oauth2.resourceserver.jwt.issuer-uri,
+// jwk-set-uri and audiences.
+inline Nullable<jwt::JwtDecoder> decoder_from_properties(State &s) {
+    const String at = "coil.security.oauth2.resourceserver.jwt.";
+    String issuer = s.property_or(at + "issuer-uri", ""), uri = s.property_or(at + "jwk-set-uri", "");
+    String audiences = s.property_or(at + "audiences", "");
+    if (issuer.empty() && uri.empty()) return null;
+    using Validator = oauth2::OAuth2TokenValidator<jwt::Jwt>;
+    util::List<Validator> checks;
+    checks.add(issuer.empty() ? jwt::JwtValidators::createDefault() : jwt::JwtValidators::createDefaultWithIssuer(issuer));
+    if (!audiences.empty()) {
+        std::vector<String> wanted(1);
+        for (char c : audiences) {
+            if (c == ',') wanted.emplace_back();
+            else if (c != ' ') wanted.back() += c;
+        }
+        checks.add(oauth2::OAuth2TokenValidator_coil_lambda<jwt::Jwt>("coil.security.jwt.JwtValidators", [wanted](Nullable<jwt::Jwt> t) {
+            Nullable<oauth2::OAuth2TokenValidatorResult> r;
+            for (const String &a : wanted) {
+                r = jwt::JwtAudienceValidator(a).validate(t);
+                if (r.unchecked().errors_.empty()) break;
+            }
+            return r;
+        }));
+    }
+    Nullable<jwt::NimbusJwtDecoder> d =
+        (uri.empty() ? jwt::NimbusJwtDecoder::withIssuerLocation(issuer) : jwt::NimbusJwtDecoder::withJwkSetUri(uri)).get("builder").build();
+    d.get("decoder").setJwtValidator(oauth2::DelegatingOAuth2TokenValidator<jwt::Jwt>(checks));
+    return d.unchecked();
 }
 
 // Sets up an application's filters once its beans exist: called by the
@@ -966,6 +1278,8 @@ inline std::shared_ptr<const Config> default_config() {
 // an @EnableWebSecurity class).
 inline void install(boot::Context &ctx, bool security) {
     State *s = &ctx.state();
+    // Spring Boot also secures an application whose settings name OAuth2 providers.
+    for (const auto &p : s->info->props) security = security || std::strncmp(p.key, "coil.security.oauth2.", 21) == 0;
     ctx.after_refresh([s, security] {
         auto engine = std::make_shared<Engine>(s);
         engine->servlet_filters = beans_of<http::Filter>(*s);
@@ -990,7 +1304,10 @@ inline void install(boot::Context &ctx, bool security) {
                     if (!n.is_null()) configs.push_back(n.unchecked().config());
                 }
             }
-            if (configs.empty()) configs.push_back(default_config());
+            Nullable<oauth2::ClientRegistrationRepository> clients;
+            if (Nullable<oauth2::ClientRegistrationRepository> *r = bean_of<oauth2::ClientRegistrationRepository>(*s)) clients = *r;
+            else clients = oauth2::detail::from_properties(*s);
+            if (configs.empty()) configs.push_back(default_config(!clients.is_null()));
             for (auto &cfg : configs) {
                 Chain ch;
                 ch.c = cfg;
@@ -1019,12 +1336,37 @@ inline void install(boot::Context &ctx, bool security) {
                         ch.decoder = cfg->jwt_decoder;
                     } else if (Nullable<jwt::JwtDecoder> *d = bean_of<jwt::JwtDecoder>(*s)) {
                         ch.decoder = *d;
+                    } else if (Nullable<jwt::JwtDecoder> from = decoder_from_properties(*s); !from.is_null()) {
+                        ch.decoder = from;
                     } else {
                         throw fail("NoSuchBeanDefinitionException",
                                    "No qualifying bean of type 'coil.security.jwt.JwtDecoder' available: "
-                                   "oauth2ResourceServer().jwt() needs a JwtDecoder bean, or decoder(...)");
+                                   "oauth2ResourceServer().jwt() needs a JwtDecoder bean, decoder(...), or "
+                                   "coil.security.oauth2.resourceserver.jwt.issuer-uri");
                     }
                     if (!cfg->jwt_converter.is_null()) ch.converter = cfg->jwt_converter.unchecked();
+                }
+                if (cfg->oauth2_login.on) {
+                    ch.clients = cfg->oauth2_login.clients.is_null() ? clients : cfg->oauth2_login.clients;
+                    if (ch.clients.is_null()) {
+                        throw fail("NoSuchBeanDefinitionException",
+                                   "No qualifying bean of type 'coil.security.oauth2.ClientRegistrationRepository' available: "
+                                   "oauth2Login() needs one, or coil.security.oauth2.client.registration.* properties");
+                    }
+                    ch.users = cfg->oauth2_login.users;
+                    if (ch.users.is_null()) ch.users = oauth2::DefaultOAuth2UserService();
+                    ch.oidc_users = cfg->oauth2_login.oidc_users;
+                    if (ch.oidc_users.is_null()) ch.oidc_users = oauth2::OidcUserService();
+                }
+                if (cfg->remember.on) {
+                    ch.remember_key = cfg->remember.key.empty() ? random_uuid() : cfg->remember.key;
+                    ch.remembered = !cfg->remember.users.is_null() ? cfg->remember.users
+                                    : !cfg->users.is_null()        ? cfg->users
+                                                                   : g->users;
+                    if (ch.remembered.is_null()) {
+                        throw Panic("IllegalStateException: userDetailsService cannot be null. Invoke "
+                                    "RememberMeConfigurer.userDetailsService(...) or have a UserDetailsService bean");
+                    }
                 }
                 engine->chains.push_back(std::move(ch));
             }
@@ -1074,12 +1416,25 @@ inline Nullable<CsrfToken> csrf_param() {
 
 // ---- Method security ----------------------------------------------------------------------------
 
-using Args = std::initializer_list<std::pair<const char *, String>>;
+// The values that an expression names, each read only if it is needed:
+// "returnObject == null or returnObject.owner == ..." is fine without one.
+struct Arg {
+    const char *first;
+    std::function<Nullable<String>()> second;
+};
+using Args = std::initializer_list<Arg>;
+
+template <class T>
+Nullable<String> arg_text(const Nullable<T> &v) {
+    return v.is_null() ? Nullable<String>() : Nullable<String>(rt::str(v));
+}
+
 
 // A small part of Spring's expression language: hasRole('A'), hasAnyRole,
 // hasAuthority, hasAnyAuthority, isAuthenticated(), isAnonymous(),
 // isFullyAuthenticated(), permitAll, denyAll, and/or/not (&& || !), ==
-// and != between #parameters, authentication.name, principal.username and
+// and != between #parameters (and their properties), returnObject,
+// authentication.name, principal.username and
 // literals.
 class Expression {
 public:
@@ -1115,7 +1470,18 @@ private:
     [[noreturn]] void bad(const String &why) {
         throw Panic("IllegalArgumentException: Failed to evaluate expression '" + String(text_) + "': " + why);
     }
+    // While the right side of an "or" or "and" is read, but doesn't matter.
+    struct Skip {
+        Expression &e;
+        bool on;
+        Skip(Expression &e, bool on) : e(e), on(on) { e.skip_ += on; }
+        ~Skip() { e.skip_ -= on; }
+        Skip(const Skip &) = delete;
+        Skip &operator=(const Skip &) = delete;
+    };
     bool truth(const Value &v) {
+        if (skip_) return false;
+        if (v.kind == Value::Text && (v.s == "true" || v.s == "false")) return v.s == "true"; // a Boolean property
         if (v.kind != Value::Bool) bad("the result is not a Boolean");
         return v.b;
     }
@@ -1146,6 +1512,7 @@ private:
         Value v = conjunction();
         while (word("or") || word("||")) {
             bool a = truth(v);
+            Skip unneeded(*this, a);
             Value r = conjunction();
             v = boolean(a || truth(r));
         }
@@ -1155,6 +1522,7 @@ private:
         Value v = negation();
         while (word("and") || word("&&")) {
             bool a = truth(v);
+            Skip unneeded(*this, !a);
             Value r = negation();
             v = boolean(a && truth(r));
         }
@@ -1213,8 +1581,27 @@ private:
         return false;
     }
 
+    // "order.owner" or "returnObject.get().owner": the compiler has found what
+    // it is, and passes its value.
+    Value argument() {
+        const char *s = p_;
+        ident();
+        while (*p_ == '.') {
+            p_++;
+            ident();
+            if (p_[0] == '(' && p_[1] == ')') p_ += 2;
+        }
+        String n(s, p_);
+        for (const auto &a : args_) {
+            if (n != a.first) continue;
+            Nullable<String> v = skip_ ? Nullable<String>() : a.second();
+            return v.is_null() ? Value() : text(v.unchecked());
+        }
+        bad("no value for '" + n + "'");
+    }
+
     Value property(Nullable<Any> object, const String &name) {
-        if (object.is_null()) return Value();
+        if (skip_ || object.is_null()) return Value();
         ObjView v = object.unchecked().view();
         if (name == "username") {
             if (const auto *u = v.as<UserDetails>()) return text(rt::str(const_cast<UserDetails *>(u)->getUsername()));
@@ -1251,11 +1638,10 @@ private:
         }
         if (*p_ == '#') {
             p_++;
-            String n = ident();
-            for (const auto &a : args_) {
-                if (n == a.first) return a.second == "null" ? Value() : text(a.second);
-            }
-            bad("no parameter '" + n + "'");
+            return argument();
+        }
+        if (std::strncmp(p_, "returnObject", 12) == 0 && !std::isalnum(static_cast<unsigned char>(p_[12])) && p_[12] != '_') {
+            return argument();
         }
         if (word("true")) return boolean(true);
         if (word("false")) return boolean(false);
@@ -1281,9 +1667,10 @@ private:
         bool authenticated = is_authenticated(auth_);
         if (f == "hasRole" || f == "hasAnyRole") return boolean(has_any(as, "ROLE_"));
         if (f == "hasAuthority" || f == "hasAnyAuthority") return boolean(has_any(as, ""));
-        if (f == "isAuthenticated" || f == "isFullyAuthenticated") return boolean(authenticated);
+        if (f == "isAuthenticated") return boolean(authenticated);
+        if (f == "isFullyAuthenticated") return boolean(authenticated && !is_remembered(auth_));
         if (f == "isAnonymous") return boolean(is_anonymous(auth_));
-        if (f == "isRememberMe") return boolean(false);
+        if (f == "isRememberMe") return boolean(is_remembered(auth_));
         if (f == "permitAll") return boolean(true);
         if (f == "denyAll") return boolean(false);
         bad("unknown function '" + f + "'");
@@ -1291,6 +1678,7 @@ private:
 
     const char *text_;
     const char *p_;
+    int skip_ = 0;
     Args args_;
     Nullable<Authentication> auth_;
 };
@@ -1304,8 +1692,8 @@ inline Nullable<Authentication> method_authentication() {
     return a;
 }
 
-// @PreAuthorize("expression") on a method.
-inline void pre_authorize(const char *expression, Args args) {
+// @PreAuthorize("expression") on a method, and @PostAuthorize.
+inline void authorize(const char *expression, Args args) {
     Nullable<Authentication> a = method_authentication();
     if (!Expression(expression, args, a).evaluate()) throw fail("AuthorizationDeniedException", "Access Denied");
 }

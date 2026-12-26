@@ -164,7 +164,7 @@ the environment variable `COIL_AS_LINKER` tells that process what it is.
 
 ## JSON
 
-In programs with web handlers, codegen gives each class a `coil_json` that writes its properties and a
+In programs with web handlers or JSON columns, codegen gives each class a `coil_json` that writes its properties and a
 `coil_json_read` that sets them. `json.c` finds them, in superclasses too, and applies the annotations. Classes in a hierarchy
 also override `Poly::coil_json_any`, and `AnyOps` has a `json` entry, so that `write` in
 `web/web.hpp` follows the object's own class.
@@ -199,7 +199,19 @@ deletes entities with what they refer to, `store.hpp` runs the queries of reposi
   open transaction.
 - Messages and SQLStates follow the JDBC driver of each database.
 
-The plan is to add `JdbcTemplate` next, then JSON columns.
+- An entity's columns are flat (`gather_columns`): inherited ones first, and those of `@Embedded`
+  objects with the path to them. `Mapping::read` and `write` follow the paths.
+- `hierarchy.hpp` has the SQL for entities that extend others. Queries read a hierarchy from a
+  subselect that has the columns of all its classes and `dtype`, whatever the strategy, so `Store`
+  needn't know. `Table<T>` loads, saves and deletes each object by its own class (`each_class`).
+- `jdbc.hpp` is `JdbcTemplate`. Injecting one makes a program include the drivers.
+
+## TLS and OAuth2
+
+`net/tls.hpp` is a TLS 1.3 client, `net/x509.hpp` checks certificates (on Windows with the system's
+`crypt32`), and `net/http_client.hpp` sends requests. They use the ciphers and curves of `security/`,
+and no other library. `tests/net/https.sh` runs them against OpenSSL's server, also with bad
+certificates. `security/oauth2.hpp` has the login, discovery and remote JWK sets.
 
 ## Threads
 

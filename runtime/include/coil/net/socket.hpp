@@ -324,6 +324,29 @@ public:
         return s;
     }
 
+    // What has arrived, waiting for it if need be; "" at the end.
+    std::string read_some() {
+        char buf[16384];
+        for (;;) {
+            std::ptrdiff_t k = net::recv(s_, buf, sizeof buf);
+            if (k >= 0) return std::string(buf, static_cast<std::size_t>(k));
+            int e = last_error();
+            if (e != EINTR) throw IoError("read failed: " + error_string(e));
+        }
+    }
+    // Reads and writes that wait longer than this fail.
+    void timeout(int ms) {
+#ifdef _WIN32
+        DWORD t = static_cast<DWORD>(ms);
+#else
+        timeval t{};
+        t.tv_sec = ms / 1000;
+        t.tv_usec = (ms % 1000) * 1000;
+#endif
+        ::setsockopt(s_, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char *>(&t), sizeof t);
+        ::setsockopt(s_, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char *>(&t), sizeof t);
+    }
+
 private:
     socket_t s_ = invalid;
 };

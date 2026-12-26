@@ -1,0 +1,29 @@
+name = "web_oauth2_boot"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"
+
+[coil.security.oauth2.client.registration.google]
+client-id = "google-id"
+client-secret = "google-secret"
+
+[coil.security.oauth2.client.registration.github]
+client-id = "github-id"
+client-secret = "github-secret"
+scope = ["read:user", "user:email"]
+
+[coil.security.oauth2.client.registration.work]
+client-id = "work-id"
+client-name = "Work <SSO>"
+client-authentication-method = "none"
+provider = "corp"
+redirect-uri = "{baseUrl}/login/oauth2/code/{registrationId}"
+
+[coil.security.oauth2.client.provider.corp]
+authorization-uri = "https://sso.example.com/authorize?tenant=1"
+token-uri = "https://sso.example.com/token"
+user-info-uri = "https://sso.example.com/user"
+user-name-attribute = "login"

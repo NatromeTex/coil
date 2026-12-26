@@ -11,7 +11,7 @@ namespace coil {
 namespace data {
 
 // The Coil type of an entity's field.
-enum class ColumnType { String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant, UUID };
+enum class ColumnType { String, Int, Double, Float, Boolean, Char, Date, DateTime, Instant, UUID, Json };
 
 // What differs between the databases.
 enum class Dialect { Sqlite, Postgres, Mysql };
@@ -33,6 +33,7 @@ inline std::string quote_name(Dialect dialect, const std::string &name) {
 }
 
 struct TableDef;
+using TableOf = const TableDef &(*)();
 
 struct ColumnDef {
     const char *name;
@@ -40,14 +41,23 @@ struct ColumnDef {
     std::int64_t length; // of a String
     bool nullable, unique;
     bool id, generated; // generated: the database numbers the rows
-    const char *property = ""; // the entity's field
-    const TableDef &(*refers)() = nullptr; // a relation: the table whose ids it holds
+    const char *property = ""; // the entity's field, "address.city" in an embedded object
+    TableOf refers = nullptr;  // a relation: the table whose ids it holds
+    const char *table = "";    // the one that has it, if the entity is in several
 };
+
+// InheritanceType, for entities that extend others or are extended.
+enum class Strategy { None, SingleTable, Joined, TablePerClass };
 
 struct TableDef {
     const char *entity; // "shop.Order"
     const char *name;
     std::vector<ColumnDef> columns;
+    Strategy strategy = Strategy::None;
+    const char *discriminator = "", *kind = ""; // the column that tells a row's class, and its value for this one
+    bool is_abstract = false;
+    TableOf parent = nullptr;    // of the entity it extends
+    std::vector<TableOf> family = {}; // it and the entities that extend it, superclasses first
 
     const ColumnDef &id() const {
         for (const ColumnDef &c : columns) {
@@ -56,6 +66,30 @@ struct TableDef {
         return columns.front();
     }
 };
+
+// Hibernate's types for each database, for the most part.
+inline std::string column_type(Dialect dialect, const ColumnDef &c, bool generated) {
+    bool pg = dialect == Dialect::Postgres, my = dialect == Dialect::Mysql;
+    switch (c.type) {
+    case ColumnType::String:
+        if (pg && c.length > 10485760) return "text";
+        // A MySQL row holds 65,535 bytes, and a character takes up to 4.
+        if (my && c.length > 4194303) return "longtext";
+        if (my && c.length > 16383) return "mediumtext";
+        return "varchar(" + std::to_string(c.length) + ")";
+    case ColumnType::Int: return generated && dialect == Dialect::Sqlite ? "integer" : "bigint";
+    case ColumnType::Double: return pg ? "double precision" : "double";
+    case ColumnType::Float: return pg ? "real" : "float";
+    case ColumnType::Boolean: return "boolean";
+    case ColumnType::Char: return "char(1)";
+    case ColumnType::Date: return "date";
+    case ColumnType::DateTime: return pg ? "timestamp(6)" : my ? "datetime(6)" : "timestamp";
+    case ColumnType::Instant: return pg ? "timestamp(6) with time zone" : my ? "datetime(6)" : "timestamp";
+    case ColumnType::UUID: return pg ? "uuid" : "char(36)";
+    case ColumnType::Json: return pg ? "jsonb" : my ? "json" : "text";
+    }
+    return "";
+}
 
 class Schema {
 public:
@@ -81,10 +115,10 @@ public:
                                            "' for the @Id of entity '" + t.entity + "'",
                                        "42703");
                 }
-                bool inline_key = c.refers && kind_ != Dialect::Mysql; // which ignores it
+                bool inline_key = has_foreign_key(c) && kind_ != Dialect::Mysql; // which ignores it
                 run("alter table " + quote(t.name) + " add column " + quote(c.name) + " " + type_of(c) +
                     (c.nullable ? "" : " not null") + (inline_key ? references(c) : ""));
-                if (c.refers && !inline_key) {
+                if (has_foreign_key(c) && !inline_key) {
                     run("alter table " + quote(t.name) + " add foreign key (" + quote(c.name) + ")" + references(c));
                 }
                 if (c.unique) { // SQLite can't add a column that is unique
@@ -130,7 +164,7 @@ private:
             if (c.unique && !c.id) sql += " unique";
             sql += ", ";
             if (c.id) key += (key.empty() ? "" : ", ") + quote(c.name);
-            if (c.refers) foreign += "foreign key (" + quote(c.name) + ")" + references(c) + ", ";
+            if (has_foreign_key(c)) foreign += "foreign key (" + quote(c.name) + ")" + references(c) + ", ";
         }
         if (!key.empty()) sql += "primary key (" + key + "), "; // a List's join table has none
         sql += foreign;
@@ -138,32 +172,17 @@ private:
         return sql + ")" + (kind_ == Dialect::Mysql ? " engine=InnoDB" : "");
     }
 
+    std::string type_of(const ColumnDef &c) const { return column_type(kind_, c, c.generated); }
+
+    // Ids of entities that are in a table per class can't be checked.
+    static bool has_foreign_key(const ColumnDef &c) {
+        if (!c.refers) return false;
+        const TableDef &t = c.refers();
+        return t.strategy != Strategy::TablePerClass || (t.family.size() == 1 && !t.is_abstract);
+    }
     std::string references(const ColumnDef &c) const {
         const TableDef &t = c.refers();
         return " references " + quote(t.name) + " (" + quote(t.id().name) + ")";
-    }
-
-    // Hibernate's types for each database, for the most part.
-    std::string type_of(const ColumnDef &c) const {
-        bool pg = kind_ == Dialect::Postgres, my = kind_ == Dialect::Mysql;
-        switch (c.type) {
-        case ColumnType::String:
-            if (pg && c.length > 10485760) return "text";
-            // A MySQL row holds 65,535 bytes, and a character takes up to 4.
-            if (my && c.length > 4194303) return "longtext";
-            if (my && c.length > 16383) return "mediumtext";
-            return "varchar(" + std::to_string(c.length) + ")";
-        case ColumnType::Int: return c.generated && kind_ == Dialect::Sqlite ? "integer" : "bigint";
-        case ColumnType::Double: return pg ? "double precision" : "double";
-        case ColumnType::Float: return pg ? "real" : "float";
-        case ColumnType::Boolean: return "boolean";
-        case ColumnType::Char: return "char(1)";
-        case ColumnType::Date: return "date";
-        case ColumnType::DateTime: return pg ? "timestamp(6)" : my ? "datetime(6)" : "timestamp";
-        case ColumnType::Instant: return pg ? "timestamp(6) with time zone" : my ? "datetime(6)" : "timestamp";
-        case ColumnType::UUID: return pg ? "uuid" : "char(36)";
-        }
-        return "";
     }
 
     // The columns of the entity's table; none if there is no such table.

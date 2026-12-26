@@ -1,0 +1,6 @@
+name = "jwk"
+version = "1.0.0"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

@@ -1,0 +1,98 @@
+GET /orders/ann
+###
+GET /orders/ann
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /orders/bob
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /orders/nobody
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /maybe/ann
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /maybe/bob
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /close/ann/fine
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /close/ann/secret
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /close/bob/fine
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /sweep
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /admin/x
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /throws
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /maybe/ann
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /sweep
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /admin/x
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /plain/admin
+Authorization: Basic Ym9iOmFkbWlu
+###
+GET /orders/ann
+Authorization: Basic YW5uOndyb25n
+###
+GET /orders/ann
+Authorization: Basic !!
+###
+POST /form
+Authorization: Basic YW5uOnNlY3JldA==
+###
+POST /form
+Authorization: Basic YW5uOnNlY3JldA==
+X-CSRF-TOKEN: wrong
+Cookie: <jar>
+###
+GET /plain/admin
+###
+GET /plain/admin
+Authorization: Basic YW5uOndyb25n
+###
+GET /plain/admin
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /login
+Cookie: <jar>
+###
+POST /login
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=no&_csrf=<csrf>
+###
+POST /login
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+username=ann&password=secret&_csrf=<csrf>
+###
+GET /orders/ann
+Cookie: <jar>
+###
+GET /logout
+Cookie: <jar>
+###
+POST /logout
+Cookie: <jar>
+Content-Type: application/x-www-form-urlencoded
+
+_csrf=<csrf>
+###
+GET /orders/ann
+Cookie: <jar>

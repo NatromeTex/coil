@@ -1,0 +1,109 @@
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:35:1: error: @Embeddable takes no arguments
+   35 | @Embeddable("x") abstract class Abstract { String a; }
+      | ^~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:30:5: error: @Id cannot be used in an @Embeddable class
+   30 |     @Id Int id;
+      |     ^~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:31:5: error: @ManyToOne cannot be used in an @Embeddable class
+   31 |     @ManyToOne Plain plain;
+      |     ^~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:34:19: error: @Embeddable class 'e.NoCtor' needs a no-argument constructor
+   34 | @Embeddable class NoCtor { NoCtor(Int x) {} String a; }
+      |                   ^~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:35:33: error: @Embeddable class 'e.Abstract' cannot be an abstract class
+   35 | @Embeddable("x") abstract class Abstract { String a; }
+      |                                 ^~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:36:27: error: class 'e.Both' can be only one of @Entity, @Embeddable and @MappedSuperclass
+   36 | @Embeddable @Entity class Both { @Id Int id; }
+      |                           ^~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:37:32: error: @Embedded is only allowed in an @Entity class
+   37 | @Inheritance class NotEntity { @Embedded Shapes s; }
+      |                                ^~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:37:1: error: @Inheritance needs @Entity on the class
+   37 | @Inheritance class NotEntity { @Embedded Shapes s; }
+      | ^~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:44:5: error: @Embedded needs a field of an @Embeddable class, not 'String'
+   44 |     @Embedded String wrong;
+      |     ^~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:45:15: error: @Column cannot be used on an embedded object; use @AttributeOverride
+   45 |     @Embedded @Column(name = "x") Place columned;
+      |               ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:51:5: error: @JdbcTypeCode needs a type: @JdbcTypeCode(SqlTypes.JSON)
+   51 |     @JdbcTypeCode List<String> noType;
+      |     ^~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:52:19: error: @JdbcTypeCode needs a constant of SqlTypes here: JSON
+   52 |     @JdbcTypeCode(SqlTypes.VARCHAR) List<String> badType;
+      |                   ^~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:53:34: error: field 'notJson' of type 'Optional<String>' cannot be read from JSON; use a builtin type, a class, or a List, Set or Map of those
+   53 |     @JdbcTypeCode(SqlTypes.JSON) Optional<String> notJson;
+      |                                  ^~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:55:5: error: field 'plainList' of entity 'e.Plain' has type 'List<String>', which has no column type; store it as JSON with @JdbcTypeCode(SqlTypes.JSON), make its class @Embeddable, or leave it out with @Transient
+   55 |     List<String> plainList;
+      |     ^~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:60:5: error: @Id cannot be used on an embedded object: composite keys are not supported yet
+   60 |     @Id Place id;
+      |     ^~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:75:22: error: @DiscriminatorValue needs a value: @DiscriminatorValue("...")
+   75 | @Entity @Inheritance @DiscriminatorValue class Leaf extends Root { @Id Int again; String dtype; }
+      |                      ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:75:9: error: @Inheritance belongs on the root of the hierarchy, 'e.Root'
+   75 | @Entity @Inheritance @DiscriminatorValue class Leaf extends Root { @Id Int again; String dtype; }
+      |         ^~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:75:68: error: entity 'e.Leaf' inherits its @Id from 'e.Root'
+   75 | @Entity @Inheritance @DiscriminatorValue class Leaf extends Root { @Id Int again; String dtype; }
+      |                                                                    ^~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:71:1: error: @DiscriminatorColumn is only for InheritanceType.SINGLE_TABLE: the other tables show the class
+   71 | @DiscriminatorColumn(name = "kind")
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:76:43: error: entities 'e.Leaf' and 'e.Twin' have the same discriminator value 'Leaf'; give one a @DiscriminatorValue
+   76 | @Entity @DiscriminatorValue("Leaf") class Twin extends Root { @Column(name = "name") String title; Int size; }
+      |                                           ^~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:81:9: error: 'e.SingleSub' is stored in the table of 'e.Single'; with @Table it needs @Inheritance(strategy = InheritanceType.JOINED) on 'e.Single'
+   81 | @Entity @Table(name = "mine") class SingleSub extends Single {}
+      |         ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:85:22: error: InheritanceType.TABLE_PER_CLASS needs ids that the program assigns, such as UUIDs: each table would number its rows for itself
+   85 | class PerClass { @Id @GeneratedValue Int id; }
+      |                      ^~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:86:33: error: @Inheritance needs a constant of InheritanceType here: SINGLE_TABLE, JOINED, TABLE_PER_CLASS
+   86 | @Entity @Inheritance(strategy = InheritanceType.SOME) class Strange { @Id Int id; }
+      |                                 ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:66:5: error: a @ManyToMany field cannot be in a @MappedSuperclass; declare it in the entities
+   66 |     @ManyToMany List<Plain> plains;
+      |     ^~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:47:24: error: embedded class 'e.Place' has no property 'town'
+   47 |     @AttributeOverride(name = "town", column = @Column(name = "t"))
+      |                        ^~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:49:5: error: @AttributeOverride needs the property and its column: @AttributeOverride(name = "city", column = @Column(name = "..."))
+   49 |     @AttributeOverride(name = "city") @AttributeOverrides(1)
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:49:39: error: @AttributeOverrides needs a list of @AttributeOverride annotations
+   49 |     @AttributeOverride(name = "city") @AttributeOverrides(1)
+      |                                       ^~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:42:7: error: column 'city' of entity 'e.Plain' is mapped by both 'columned.city' and 'other.city'; name one with @AttributeOverride
+   42 | class Plain {
+      |       ^~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:42:7: error: column 'street' of entity 'e.Plain' is mapped by both 'columned.street' and 'other.street'; name one with @AttributeOverride
+   42 | class Plain {
+      |       ^~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:42:7: error: column 'street' of entity 'e.Plain' is mapped by both 'columned.street' and 'third.street'; name one with @AttributeOverride
+   42 | class Plain {
+      |       ^~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:76:43: error: column 'name' of entity 'e.Twin' is mapped by both 'name' and 'title'; name one with @Column
+   76 | @Entity @DiscriminatorValue("Leaf") class Twin extends Root { @Column(name = "name") String title; Int size; }
+      |                                           ^~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:77:15: error: column 'size' has different types in the entities 'e.Twin' and 'e.Other' of one hierarchy; name one with @Column
+   77 | @Entity class Other extends Root { String size; }
+      |               ^~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:91:17: error: 'Is' in 'findByTags' cannot compare 'tags', which is stored as JSON; use @Query
+   91 |     List<Plain> findByTags(String t);
+      |                 ^~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:92:17: error: no query for repository method 'findByOtherTown': there is no property 'otherTown' in entity 'e.Plain' (it has id, columned.city, columned.street, other.city, other.street, third.city, third.street, tags)
+   92 |     List<Plain> findByOtherTown(String t);
+      |                 ^~~~~~~~~~~~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:93:49: error: parameter 'c' of 'findByTagsIsNotNullAndOtherCity' must be 'String' for property 'otherCity', not 'Int'
+   93 |     List<Plain> findByTagsIsNotNullAndOtherCity(Int c);
+      |                                                 ^~~~~
+tests/sema/errors/entity_shapes/src/e/Shapes.cl:88:54: error: field 'next' makes 'e.Loop' refer to itself, so loading one would never end (store the other's id in a field instead)
+   88 | @Entity class LoopSub extends Loop { @ManyToOne Loop next; }
+      |                                                      ^~~~
+coil: 36 errors

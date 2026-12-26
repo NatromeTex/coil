@@ -463,7 +463,36 @@ private:
     Int key_hash_ = 0;
 };
 
+// Logged in by a remember-me cookie, in an earlier session.
+class RememberMeAuthenticationToken : public detail::AuthToken<RememberMeAuthenticationToken> {
+public:
+    static constexpr const char *coil_name = "coil.security.RememberMeAuthenticationToken";
+    static constexpr const char *coil_simple = "RememberMeAuthenticationToken";
+    RememberMeAuthenticationToken() = default;
+    RememberMeAuthenticationToken(const Nullable<String> &key, const Nullable<Any> &principal,
+                                  const Nullable<Authorities> &authorities)
+        : AuthToken(authorities), principal_(principal) {
+        if (key.is_null() || key.unchecked().empty() || principal.is_null()) {
+            throw detail::invalid("Cannot pass null or empty values to constructor");
+        }
+        key_hash_ = rt::jhash(key.unchecked());
+        authenticated_ = true;
+    }
+
+    Nullable<Any> getPrincipal() override { return principal_; }
+    Nullable<Any> getCredentials() override { return String(""); }
+    Nullable<Int> getKeyHash() { return key_hash_; }
+
+private:
+    Nullable<Any> principal_;
+    Int key_hash_ = 0;
+};
+
 namespace detail {
+
+inline bool is_remembered(const Nullable<Authentication> &a) {
+    return !a.is_null() && dynamic_cast<const RememberMeAuthenticationToken *>(&a.unchecked()) != nullptr;
+}
 
 inline bool is_anonymous(const Nullable<Authentication> &a) {
     return !a.is_null() && dynamic_cast<const AnonymousAuthenticationToken *>(&a.unchecked()) != nullptr;

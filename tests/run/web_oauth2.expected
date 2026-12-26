@@ -1,0 +1,585 @@
+ INFO o.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO o.App : Started App in <t> seconds (process running for <t>)
+ INFO o.App : The provider is ready
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /oauth2/authorization/unknown.]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /me?x=1
+HTTP/1.1 302 Found
+Location: http://localhost/login
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 360
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/idp
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=idp-client&scope=openid%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fidp&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/login/oauth2/code/idp?code=code-0&state=<state>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/me?x=1&continue
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 86
+Connection: close
+
+ann-1 via idp: Ann ann@example.com [OIDC_USER, SCOPE_openid, SCOPE_email] [idp-client]
+
+### GET /me
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 86
+Connection: close
+
+ann-1 via idp: Ann ann@example.com [OIDC_USER, SCOPE_openid, SCOPE_email] [idp-client]
+
+### GET /admin
+HTTP/1.1 403 Forbidden
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 94
+Connection: close
+
+{"timestamp":"<t>","status":403,"error":"Forbidden","path":"/admin"}
+
+### GET /oauth2/authorization/social
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=social-client&scope=read&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fsocial&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/login/oauth2/code/social?code=code-0&state=<state>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: /home
+Set-Cookie: JSESSIONID=<session>; Path=/; HttpOnly
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 10
+Connection: close
+
+home of 42
+
+### GET /admin
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 21
+Connection: close
+
+admin ann@example.com
+
+### GET /oauth2/authorization/nonce
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=nonce-client&scope=openid%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fnonce&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/login/oauth2/code/nonce?code=code-0&state=<state>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 482
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+        <div class="alert alert-danger" role="alert">[invalid_id_token] The ID Token contains invalid claims: nonce</div>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/audience
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=audience-client&scope=openid%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Faudience&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/login/oauth2/code/audience?code=code-0&state=<state>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 480
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+        <div class="alert alert-danger" role="alert">[invalid_id_token] The ID Token contains invalid claims: aud</div>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/key
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=key-client&scope=openid%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fkey&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: http://localhost/login/oauth2/code/key?code=code-0&state=<state>
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET <location>
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 531
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+        <div class="alert alert-danger" role="alert">[invalid_id_token] An error occurred while attempting to decode the Jwt: Signed JWT rejected: Invalid signature</div>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /login/oauth2/code/idp?code=1&state=forged
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 454
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+        <div class="alert alert-danger" role="alert">[authorization_request_not_found] </div>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/idp
+HTTP/1.1 302 Found
+Location: http://127.0.0.1:<port>/idp/authorize?response_type=code&client_id=idp-client&scope=openid%20email&state=<state>&redirect_uri=http%3A%2F%2Flocalhost%2Flogin%2Foauth2%2Fcode%2Fidp&nonce=<nonce>&code_challenge=<code_challenge>&code_challenge_method=S256
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login/oauth2/code/social?error=access_denied&state=<state>
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login/oauth2/code/idp?error=access_denied&error_description=no+thanks&state=<state>
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /login?error
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/html;charset=UTF-8
+Content-Length: 445
+Connection: close
+
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, shrink-to-fit=no">
+    <title>Please sign in</title>
+  </head>
+  <body>
+    <div class="content">
+      <h2>Login with OAuth 2.0</h2>
+        <div class="alert alert-danger" role="alert">[access_denied] no thanks</div>
+      <table class="table table-striped">
+      </table>
+    </div>
+  </body>
+</html>
+
+### GET /oauth2/authorization/down
+HTTP/1.1 302 Found
+Location: /login?error
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+### GET /oauth2/authorization/unknown
+HTTP/1.1 404 Not Found
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: application/json
+Content-Length: 117
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/oauth2/authorization/unknown"}
+
+### GET /idp/api-token
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 716
+Connection: close
+
+<token>
+
+### GET /api/me
+HTTP/1.1 200 OK
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+api ann-1
+
+### GET /api/me
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer error="invalid_token", error_description="Bearer token is malformed", error_uri="https://tools.ietf.org/html/rfc6750#section-3.1"
+X-Content-Type-Options: nosniff
+X-XSS-Protection: 0
+Cache-Control: no-cache, no-store, max-age=0, must-revalidate
+Pragma: no-cache
+Expires: 0
+X-Frame-Options: DENY
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+--- exit 143

@@ -16,12 +16,16 @@ class Class : public Object {
 public:
     static constexpr bool coil_handle = true;
 
-    Nullable<String> getName() { return String(T::coil_qualified); }
-    Nullable<String> getSimpleName() { return String(T::coil_simple); }
+    Nullable<String> getName() { return String(rt::class_name_of<T>()); }
+    Nullable<String> getSimpleName() { return simple(); }
 
-    String coil_str() const { return String("class ") + T::coil_qualified; }
+    static String simple() {
+        String n = rt::class_name_of<T>();
+        return n.substr(n.find_last_of(".$") + 1);
+    }
+    String coil_str() const { return String("class ") + rt::class_name_of<T>(); }
     bool coil_eq(const Class &) const { return true; }
-    Int coil_hash() const { return rt::jhash(String(T::coil_qualified)); }
+    Int coil_hash() const { return rt::jhash(String(rt::class_name_of<T>())); }
     Nullable<String> toString() { return coil_str(); }
     Nullable<Int> hashCode() { return coil_hash(); }
     Nullable<Boolean> equals(const Nullable<Class> &o) { return !o.is_null(); }

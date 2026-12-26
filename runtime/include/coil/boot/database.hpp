@@ -7,6 +7,7 @@
 #pragma once
 
 #include <coil/data/data.hpp>
+#include <coil/data/jdbc.hpp>
 #include <coil/data/store.hpp>
 #include <coil/runtime.hpp>
 
@@ -101,6 +102,8 @@ inline std::shared_ptr<data::Database> database_of(const detail::State &s) {
     }
     return std::static_pointer_cast<data::Database>(s.database);
 }
+
+inline data::JdbcTemplate jdbc_template(const detail::State &s) { return data::JdbcTemplate(database_of(s)); }
 
 // The bean of repository interface I, which the generated class Impl implements.
 template <class I, class Impl>

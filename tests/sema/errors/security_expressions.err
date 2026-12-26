@@ -1,0 +1,28 @@
+tests/sema/errors/security_expressions/src/e/Main.cl:39:5: error: duplicate annotation '@PostAuthorize'
+   39 |     @PostAuthorize("false")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:20:5: error: @PreAuthorize cannot use 'returnObject': the method has not run yet; use @PostAuthorize
+   20 |     @PreAuthorize("returnObject.owner == 'a'")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:23:5: error: @PostAuthorize uses 'returnObject', but method 'nothing' returns nothing
+   23 |     @PostAuthorize("returnObject == null")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:26:5: error: @PostAuthorize: 'e.Order' has no property 'price'
+   26 |     @PostAuthorize("returnObject.price > 1")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:29:5: error: @PostAuthorize: 'String' has no property 'length'
+   29 |     @PostAuthorize("returnObject.owner.length == 1")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:32:5: error: @PreAuthorize: 'e.Order' has no property 'made'
+   32 |     @PreAuthorize("#order.made == 1 or #order.owner() == 'a' or #ordr == null or '#fine' == #order.getOwner()")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:32:5: error: @PreAuthorize: 'e.Order' has no property 'owner'
+   32 |     @PreAuthorize("#order.made == 1 or #order.owner() == 'a' or #ordr == null or '#fine' == #order.getOwner()")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:32:5: error: @PreAuthorize refers to '#ordr', which is not a parameter of method 'stat'
+   32 |     @PreAuthorize("#order.made == 1 or #order.owner() == 'a' or #ordr == null or '#fine' == #order.getOwner()")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/security_expressions/src/e/Main.cl:35:5: error: @PostAuthorize needs an expression, such as "hasRole('ADMIN')"
+   35 |     @PostAuthorize
+      |     ^~~~~~~~~~~~~~
+coil: 9 errors

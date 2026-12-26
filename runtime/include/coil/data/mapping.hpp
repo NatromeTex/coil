@@ -2,6 +2,7 @@
 // generates for each entity, and the conversions it uses.
 #pragma once
 
+#include <coil/data/hierarchy.hpp>
 #include <coil/data/session.hpp>
 #include <coil/runtime.hpp>
 
@@ -13,7 +14,9 @@ namespace data {
 // Generated for each entity:
 //   static constexpr bool entity = true;
 //   static const TableDef &table();
-//   static Nullable<T> create();                 by its no-argument constructor
+//   using classes = Classes<...>;                T and the entities that extend it, without abstract ones
+//   static constexpr bool hierarchy;             does it extend or is it extended by an entity?
+//   static Nullable<T> create();                 by its no-argument constructor; not if T is abstract
 //   static void write(const T &e, Row &out);     a value per column of table()
 //   static void read(T &e, const Row &values);
 //   static void set_id(T &e, const SqlValue &id);
@@ -23,6 +26,9 @@ namespace data {
 //   static constexpr bool relations;             does it refer to other entities?
 //   static void visit(V &v);                     calls v.to_one(), one_to_many() or many_to_many() for each
 //   static void join_tables(std::vector<TableDef> &out);
+template <class... Ts>
+struct Classes {};
+
 template <class T>
 struct Mapping {
     static constexpr bool entity = false;
@@ -121,10 +127,43 @@ void from_sql(const SqlValue &v, Nullable<T> &out) {
     out = std::move(x);
 }
 
+// A column inside an @Embedded object: null if there is none.
+template <class T, class F>
+SqlValue inside(const Nullable<T> &object, F &&value) {
+    return object.is_null() ? SqlValue() : value(object.unchecked());
+}
+// An @Embedded object whose columns, those from..to, are all null is null.
+template <class T>
+bool embed(const Row &values, std::size_t from, std::size_t to, Nullable<T> &object, Nullable<T> (*create)()) {
+    object = null;
+    for (std::size_t i = from; i < to; i++) {
+        if (values[i].is_null()) continue;
+        object = create();
+        return true;
+    }
+    return false;
+}
+
 // The id of the entity that a relation holds, for its column.
 template <class T>
 SqlValue id_of(const Nullable<T> &e) {
     return e.is_null() ? SqlValue() : Mapping<T>::id(e.unchecked());
+}
+
+// A field that C inherits, as a member of C.
+template <class C, class Super, class M>
+M C::*member_of(M Super::*field) {
+    return field;
+}
+
+// Calls f(ClassTag<C>()) for each class that an entity of T can be.
+template <class C>
+struct ClassTag {
+    using type = C;
+};
+template <class F, class... Cs>
+void each_class(Classes<Cs...>, F &&f) {
+    (f(ClassTag<Cs>()), ...);
 }
 
 } // namespace data

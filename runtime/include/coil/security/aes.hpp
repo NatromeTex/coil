@@ -258,16 +258,17 @@ public:
     }
 
     // Ciphertext and then the 16-octet tag.
-    Bytes encrypt(const Bytes &plain) const {
+    // aad: authenticated with it, but not part of it (a TLS record's header).
+    Bytes encrypt(const Bytes &plain, const Bytes &aad = {}) const {
         Bytes c = ctr(plain);
-        return c + tag(c);
+        return c + tag(c, aad);
     }
 
     // False if the tag doesn't match: a wrong key or damaged text.
-    bool decrypt(const Bytes &sealed, Bytes &plain) const {
+    bool decrypt(const Bytes &sealed, Bytes &plain, const Bytes &aad = {}) const {
         plain.clear();
         if (sealed.size() < 16) return false;
-        Bytes c = sealed.substr(0, sealed.size() - 16), expected = tag(c);
+        Bytes c = sealed.substr(0, sealed.size() - 16), expected = tag(c, aad);
         unsigned char diff = 0;
         for (int i = 0; i < 16; ++i) diff = static_cast<unsigned char>(diff | (expected[i] ^ sealed[c.size() + i]));
         if (diff) return false;
@@ -289,8 +290,8 @@ private:
         }
         return out;
     }
-    Bytes tag(const Bytes &cipher) const {
-        detail::Block128 s = detail::ghash(h_, {}, cipher), len = detail::lengths(0, cipher.size());
+    Bytes tag(const Bytes &cipher, const Bytes &aad) const {
+        detail::Block128 s = detail::ghash(h_, detail::ghash(h_, {}, aad), cipher), len = detail::lengths(aad.size(), cipher.size());
         s.hi ^= len.hi, s.lo ^= len.lo;
         s = detail::gf_mul(s, h_);
         unsigned char ek[16];

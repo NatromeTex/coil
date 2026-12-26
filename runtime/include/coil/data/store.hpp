@@ -297,16 +297,18 @@ private:
     // gets it, which works in every kind of statement.
     std::string column_of(const std::string &path) const { return column_of(table(), path, path, false); }
     std::string column_of(const TableDef &t, const std::string &path, const std::string &whole, bool qualify) const {
+        for (const ColumnDef &c : t.columns) { // "address.city" can be a column too, in an embedded object
+            if (path == c.property) return (qualify ? db_->quote(t.name) + "." : "") + db_->quote(c.name);
+        }
         std::size_t dot = path.find('.');
         std::string first = path.substr(0, dot), from = db_->quote(t.name) + ".";
         for (const ColumnDef &c : t.columns) {
-            if (first != c.property || (dot != std::string::npos && !c.refers)) continue;
+            if (first != c.property || !c.refers || dot == std::string::npos) continue;
             std::string column = (qualify ? from : "") + db_->quote(c.name);
-            if (dot == std::string::npos) return column;
             const TableDef &to = c.refers();
             std::string rest = path.substr(dot + 1), other = db_->quote(to.name);
             if (rest == to.id().property) return column; // the relation's own column
-            return "(select " + column_of(to, rest, whole, true) + " from " + other + " where " + other + "." +
+            return "(select " + column_of(to, rest, whole, true) + " from " + source_of(db_->dialect(), to) + " where " + other + "." +
                    db_->quote(to.id().name) + " = " + from + db_->quote(c.name) + ")";
         }
         throw fail("PropertyReferenceException",
