@@ -22,4 +22,4 @@ tests/parser/errors/conditional.cl:11:19: error: invalid assignment target
 tests/parser/errors/conditional.cl:12:15: error: expected expression, found ';'
    12 |         i + ++;
       |               ^
-coil: 8 errors
+[ERROR] 8 errors

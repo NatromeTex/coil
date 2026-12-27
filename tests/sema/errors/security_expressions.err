@@ -25,4 +25,4 @@ tests/sema/errors/security_expressions/src/e/Main.cl:32:5: error: @PreAuthorize 
 tests/sema/errors/security_expressions/src/e/Main.cl:35:5: error: @PostAuthorize needs an expression, such as "hasRole('ADMIN')"
    35 |     @PostAuthorize
       |     ^~~~~~~~~~~~~~
-coil: 9 errors
+[ERROR] 9 errors

@@ -7,4 +7,4 @@ tests/lexer/errors/bad_number.cl:2:11: error: invalid suffix 'abc' on numeric li
 tests/lexer/errors/bad_number.cl:3:14: error: invalid suffix 'f' on numeric literal
     3 | Float c = 1.5f;
       |              ^
-coil: 3 errors
+[ERROR] 3 errors

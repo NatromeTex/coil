@@ -121,4 +121,4 @@ tests/sema/errors/relations/src/a/Wrong.cl:83:16: error: field 'far' refers to e
 tests/sema/errors/relations/src/b/Far.cl:7:14: warning: entity 'b.Far' gets no table: it isn't in the package of an @Application class, or below it
     7 | public class Far {
       |              ^~~
-coil: 40 errors
+[ERROR] 40 errors

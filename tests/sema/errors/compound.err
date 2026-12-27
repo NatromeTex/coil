@@ -37,4 +37,4 @@ tests/sema/errors/compound/src/c/Main.cl:29:9: error: cannot find symbol 'missin
 tests/sema/errors/compound/src/c/Main.cl:30:14: error: cannot find symbol 'missing'
    30 |         i += missing;
       |              ^~~~~~~
-coil: 13 errors
+[ERROR] 13 errors

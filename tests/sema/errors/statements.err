@@ -67,4 +67,4 @@ tests/sema/errors/statements/src/s/Main.cl:71:22: error: cannot convert 'String'
 tests/sema/errors/statements/src/s/Main.cl:72:29: error: an array length must be 'Int', found 'Double'
    72 |         Int[] neg = new Int[2.5];
       |                             ^~~
-coil: 23 errors
+[ERROR] 23 errors

@@ -46,4 +46,4 @@ tests/sema/errors/builtins/src/g/Main.cl:23:20: error: cannot convert 'Int' to '
 tests/sema/errors/builtins/src/g/Main.cl:24:32: error: argument 1 of 'charAt(Int)': cannot convert 'String' to 'Int'
    24 |         Char ch = "abc".charAt("0");
       |                                ^~~
-coil: 16 errors
+[ERROR] 16 errors

@@ -52,4 +52,4 @@ tests/sema/errors/components/src/g/Main.cl:21:16: error: Field 'far' in 'g.Main'
 tests/sema/errors/components/src/g/Main.cl:40:21: error: circular dependency between beans of application 'g.Main': repo -> loop -> repo
    40 |     @Autowired Repo repo;
       |                     ^~~~
-coil: 18 errors
+[ERROR] 18 errors

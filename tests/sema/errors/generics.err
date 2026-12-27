@@ -61,4 +61,4 @@ tests/sema/errors/generics/src/g/Main.cl:42:22: error: cannot infer type argumen
 tests/sema/errors/generics/src/g/Main.cl:43:24: error: operator '==' cannot be applied to 'List<Int>' and 'Set<Int>'
    43 |         Boolean same = new List<Int>() == new Set<Int>();
       |                        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-coil: 21 errors
+[ERROR] 21 errors

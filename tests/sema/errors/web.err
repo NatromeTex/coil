@@ -67,4 +67,4 @@ tests/sema/errors/web/src/w/App.cl:24:5: error: ambiguous mapping: 'GET /a/x' of
 tests/sema/errors/web/src/w/App.cl:27:5: error: ambiguous mapping: 'GET /a/u/{name}' of 'w.Ctrl.u2' is already mapped by 'w.Ctrl.u'
    27 |     @Get("/u/{name}") void u2(@PathVariable String name) {}
       |     ^~~~~~~~~~~~~~~~~
-coil: 23 errors
+[ERROR] 23 errors

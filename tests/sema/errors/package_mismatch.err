@@ -10,4 +10,4 @@ tests/sema/errors/package_mismatch/src/app/Helper.cl:1:8: error: package 'wrong.
 tests/sema/errors/package_mismatch/src/app/NoHeader.cl:1:1: error: missing 'module app;' declaration
     1 | class NoHeader {}
       | ^
-coil: 4 errors
+[ERROR] 4 errors

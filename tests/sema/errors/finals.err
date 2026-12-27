@@ -13,4 +13,4 @@ tests/sema/errors/finals/src/app/App.cl:15:9: error: cannot assign to final fiel
 tests/sema/errors/finals/src/app/App.cl:16:9: error: cannot assign to final field 'name'
    16 |         name = "y";
       |         ^~~~
-coil: 5 errors
+[ERROR] 5 errors

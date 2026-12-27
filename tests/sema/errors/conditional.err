@@ -52,4 +52,4 @@ tests/sema/errors/conditional/src/c/Main.cl:34:28: error: cannot assign to local
 tests/sema/errors/conditional/src/c/Main.cl:35:9: error: method 'nothing()' expects 0 arguments, found 1
    35 |         nothing(b ? 1 : 2);
       |         ^~~~~~~~~~~~~~~~~~
-coil: 18 errors
+[ERROR] 18 errors

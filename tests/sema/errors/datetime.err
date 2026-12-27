@@ -25,4 +25,4 @@ tests/sema/errors/datetime/src/g/Main.cl:17:9: error: cannot assign to final fie
 tests/sema/errors/datetime/src/g/Main.cl:19:12: error: sort() needs elements with a natural order (Int, Double, String, Date, ...); 'List<Int>' has none
    19 |         ds.sort();
       |            ^~~~
-coil: 9 errors
+[ERROR] 9 errors

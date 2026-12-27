@@ -7,4 +7,4 @@ tests/sema/errors/file_names/src/app/App.cl:7:7: error: class name 'Int' clashes
 tests/sema/errors/file_names/src/app/App.cl:1:7: error: entry class 'App' is not declared in this file
     1 | entry app.App;
       |       ^~~~~~~
-coil: 3 errors
+[ERROR] 3 errors

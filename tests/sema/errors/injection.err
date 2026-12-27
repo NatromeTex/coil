@@ -43,4 +43,4 @@ tests/sema/errors/injection/src/i/Main.cl:44:72: error: Parameter 2 of construct
 tests/sema/errors/injection/src/i/Main.cl:111:12: error: circular dependency between beans of application 'i.Main': cycle1 -> cycle2 -> cycle1
   111 |     Cycle2(Cycle1 other) {
       |            ^~~~~~~~~~~~
-coil: 15 errors
+[ERROR] 15 errors

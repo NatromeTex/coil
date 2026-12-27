@@ -19,4 +19,4 @@ tests/sema/errors/bad_logs/application.toml:7:1: warning: unknown key 'logs.leve
 tests/sema/errors/bad_logs/application.toml:8:1: warning: unknown key 'logs.colour' (ignored)
     8 | colour = true
       | ^~~~~~
-coil: 5 errors
+[ERROR] 5 errors

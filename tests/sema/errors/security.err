@@ -28,4 +28,4 @@ tests/sema/errors/security/src/s/App.cl:28:5: error: @PreAuthorize refers to '#o
 tests/sema/errors/security/src/s/App.cl:39:5: warning: @Secured is not checked: it needs @EnableMethodSecurity(securedEnabled = true) on a class
    39 |     @Secured("ROLE_A")
       |     ^~~~~~~~~~~~~~~~~~
-coil: 9 errors
+[ERROR] 9 errors

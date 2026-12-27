@@ -25,4 +25,4 @@ tests/sema/errors/overloads/src/app/App.cl:26:18: error: argument 1 of 'info(Str
 tests/sema/errors/overloads/src/app/App.cl:27:24: error: 'app.App' is a class, not a value
    27 |         log.info("{}", App);
       |                        ^~~
-coil: 9 errors
+[ERROR] 9 errors

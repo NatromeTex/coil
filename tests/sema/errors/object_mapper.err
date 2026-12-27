@@ -25,4 +25,4 @@ tests/sema/errors/object_mapper/src/t/Main.cl:16:16: error: unhandled exception 
 tests/sema/errors/object_mapper/src/t/Main.cl:21:35: error: unhandled exception 'JsonProcessingException', thrown by 'writeValueAsString(Object)'; catch it, or declare it with 'throws' on the method
    21 |         return new ObjectMapper().writeValueAsString(1);
       |                                   ^~~~~~~~~~~~~~~~~~
-coil: 9 errors
+[ERROR] 9 errors

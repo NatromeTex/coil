@@ -13,4 +13,4 @@ tests/sema/errors/unsupported/src/app/App.cl:13:17: error: '[ ]' needs an array,
 tests/sema/errors/unsupported/src/app/App.cl:14:17: error: 'app.App' is a class, not a value
    14 |         Int m = App;
       |                 ^~~
-coil: 5 errors
+[ERROR] 5 errors

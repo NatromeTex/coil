@@ -28,4 +28,4 @@ tests/sema/errors/type_errors/src/app/App.cl:17:18: error: operator '+' cannot b
 tests/sema/errors/type_errors/src/app/App.cl:18:13: error: integer literal is too large for Int
    18 |         x = 99999999999999999999;
       |             ^~~~~~~~~~~~~~~~~~~~
-coil: 10 errors
+[ERROR] 10 errors

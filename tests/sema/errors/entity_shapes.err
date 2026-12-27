@@ -106,4 +106,4 @@ tests/sema/errors/entity_shapes/src/e/Shapes.cl:93:49: error: parameter 'c' of '
 tests/sema/errors/entity_shapes/src/e/Shapes.cl:88:54: error: field 'next' makes 'e.Loop' refer to itself, so loading one would never end (store the other's id in a field instead)
    88 | @Entity class LoopSub extends Loop { @ManyToOne Loop next; }
       |                                                      ^~~~
-coil: 36 errors
+[ERROR] 36 errors

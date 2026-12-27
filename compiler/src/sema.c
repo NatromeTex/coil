@@ -6098,7 +6098,8 @@ static Type sig_type(SigParser *sp) {
         if (l->prelude && l->display && sv_eq_cstr(w, l->display)) c = l;
     }
     if (!c) {
-        fprintf(stderr, "coil: internal error: unknown type '%.*s' in library signature\n", (int)w.len, w.ptr);
+        print_tag(stderr, TAG_ERROR);
+        fprintf(stderr, "internal error: unknown type '%.*s' in library signature\n", (int)w.len, w.ptr);
         abort();
     }
     Type args[8];

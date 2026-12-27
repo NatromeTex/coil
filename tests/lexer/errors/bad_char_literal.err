@@ -7,4 +7,4 @@ tests/lexer/errors/bad_char_literal.cl:2:10: error: character literal must conta
 tests/lexer/errors/bad_char_literal.cl:3:10: error: unterminated character literal
     3 | Char c = 'x
       |          ^
-coil: 3 errors
+[ERROR] 3 errors

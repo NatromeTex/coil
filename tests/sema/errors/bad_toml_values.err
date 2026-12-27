@@ -13,4 +13,4 @@ tests/sema/errors/bad_toml_values/application.toml:7:9: error: unsupported value
 tests/sema/errors/bad_toml_values/application.toml:9:1: error: duplicate key 'app.ok.dotted.quoted.key'
     9 | ok.dotted."quoted.key" = 2
       | ^~~~~~~~~~~~~~~~~~~~~~
-coil: 5 errors
+[ERROR] 5 errors

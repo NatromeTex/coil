@@ -22,4 +22,4 @@ tests/sema/errors/route_patterns/src/t/Routes.cl:27:5: error: unsupported path p
 tests/sema/errors/route_patterns/src/t/Routes.cl:31:20: error: @PathVariable 'name' is not a variable of path '/h/{id}.avif'
    31 |     String missing(@PathVariable String name) { return name; }
       |                    ^~~~~~~~~~~~~
-coil: 8 errors
+[ERROR] 8 errors

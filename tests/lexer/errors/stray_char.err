@@ -7,4 +7,4 @@ tests/lexer/errors/stray_char.cl:3:10: error: unexpected character '$'
 tests/lexer/errors/stray_char.cl:4:12: error: unexpected non-ASCII character '§'
     4 | String w = §;
       |            ^~
-coil: 3 errors
+[ERROR] 3 errors

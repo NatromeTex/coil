@@ -43,4 +43,4 @@ tests/sema/errors/types/src/t/Main.cl:51:36: error: an anonymous class implement
 tests/sema/errors/types/src/t/Main.cl:23:28: error: cannot assign to final field 'x'
    23 |         void setX(Int v) { x = v; }
       |                            ^
-coil: 15 errors
+[ERROR] 15 errors

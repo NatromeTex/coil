@@ -16,4 +16,4 @@ tests/sema/errors/bad_config/application.toml:7:1: error: duplicate key 'compile
 tests/sema/errors/bad_config/application.toml:8:9: error: unterminated array (multi-line arrays are not supported)
     8 | flags = [1, 2
       |         ^
-coil: 5 errors
+[ERROR] 5 errors

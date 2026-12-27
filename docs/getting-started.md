@@ -23,6 +23,10 @@ You don't need a C++ compiler to use Coil, because Clang is built in.
 
 ## Your first program
 
+`coil init hello` creates a project like the one below, and `coil init hello --web` one with a
+web server ([options](cli.md#coil-init)). To see what is in it, this page writes the files by
+hand.
+
 A project is a directory with an `application.toml` and a `src/` directory:
 
 ```

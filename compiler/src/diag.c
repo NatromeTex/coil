@@ -53,11 +53,20 @@ void diag_at(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, 
 }
 
 void diag_plain(Diag *diag, DiagLevel level, const char *fmt, ...) {
-    fprintf(diag->out, "coil: %s: ", level_name(level));
+    print_tag(diag->out, level == DIAG_ERROR ? TAG_ERROR : level == DIAG_WARNING ? TAG_WARNING : TAG_INFO);
     va_list ap;
     va_start(ap, fmt);
     vfprintf(diag->out, fmt, ap);
     va_end(ap);
     fputc('\n', diag->out);
     count(diag, level);
+}
+
+void diag_info(const char *fmt, ...) {
+    print_tag(stdout, TAG_INFO);
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    putchar('\n');
 }

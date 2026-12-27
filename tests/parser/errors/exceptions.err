@@ -25,4 +25,4 @@ tests/parser/errors/exceptions.cl:30:20: error: expected '.' or '(' after 'super
 tests/parser/errors/exceptions.cl:33:17: error: expected type name, found '{'
    33 | class B extends {}
       |                 ^
-coil: 9 errors
+[ERROR] 9 errors

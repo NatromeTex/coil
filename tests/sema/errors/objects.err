@@ -79,4 +79,4 @@ tests/sema/errors/objects/src/app/App.cl:82:9: error: call to 'this(...)' must b
 tests/sema/errors/objects/src/app/App.cl:86:18: error: cannot use 'this' in a static context
    86 |         App me = this;
       |                  ^~~~
-coil: 27 errors
+[ERROR] 27 errors

@@ -85,4 +85,4 @@ tests/sema/errors/indexes/src/e/Indexes.cl:58:19: error: there is already a uniq
 tests/sema/errors/indexes/src/e/Indexes.cl:59:19: error: there is already a table called 'chats'; name this one otherwise
    59 |                   @Index(name = "chats", columnList = "a, b"),
       |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-coil: 29 errors
+[ERROR] 29 errors

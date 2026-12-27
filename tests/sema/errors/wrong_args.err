@@ -13,4 +13,4 @@ tests/sema/errors/wrong_args/src/app/App.cl:14:18: error: argument 2 of 'add(Int
 tests/sema/errors/wrong_args/src/app/App.cl:16:13: error: 'coil.Logger' has no method 'trace'
    16 |         log.trace("x");
       |             ^~~~~
-coil: 5 errors
+[ERROR] 5 errors

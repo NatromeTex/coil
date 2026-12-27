@@ -28,4 +28,4 @@ tests/sema/errors/cors/src/a/Main.cl:29:5: error: @CrossOrigin with allowCredent
 tests/sema/errors/cors/src/a/Main.cl:33:5: error: @CrossOrigin with allowCredentials = "true" needs the origins listed (or originPatterns): browsers don't send credentials to the origin "*"
    33 |     @CrossOrigin(origins = "*", allowCredentials = "true")
       |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-coil: 10 errors
+[ERROR] 10 errors

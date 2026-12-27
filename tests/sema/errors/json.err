@@ -46,4 +46,4 @@ tests/sema/errors/json/src/j/Child.cl:11:17: error: class 'j.Child' has two prop
 tests/sema/errors/json/src/j/Main.cl:16:16: error: class 'j.Main' has two properties called 'same' in JSON
    16 |     public Int b;
       |                ^
-coil: 16 errors
+[ERROR] 16 errors

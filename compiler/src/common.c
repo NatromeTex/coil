@@ -5,7 +5,7 @@
 #include <string.h>
 
 static _Noreturn void out_of_memory(void) {
-    fputs("coil: fatal: out of memory\n", stderr);
+    fputs("[ERROR] out of memory\n", stderr);
     exit(2);
 }
 

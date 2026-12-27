@@ -10,4 +10,4 @@ tests/sema/errors/static_context/src/app/App.cl:15:13: error: cannot call instan
 tests/sema/errors/static_context/src/app/App.cl:16:21: error: cannot access instance field 'count' through class 'app.App'
    16 |         Int v = App.count;
       |                     ^~~~~
-coil: 4 errors
+[ERROR] 4 errors

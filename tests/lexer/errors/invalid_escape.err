@@ -4,4 +4,4 @@ tests/lexer/errors/invalid_escape.cl:1:17: error: invalid escape sequence '\q'
 tests/lexer/errors/invalid_escape.cl:2:11: error: invalid escape sequence '\x'
     2 | Char c = '\x';
       |           ^~
-coil: 2 errors
+[ERROR] 2 errors

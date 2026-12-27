@@ -5,6 +5,7 @@
 
 #include "coil/common.h"
 #include "coil/source.h"
+#include "coil/tag.h"
 
 typedef enum {
     DIAG_ERROR,
@@ -28,7 +29,10 @@ void diag_init(Diag *diag, FILE *out);
 void diag_at(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
              const char *fmt, ...) COIL_PRINTF(6, 7);
 
-/* Reports without a location: "coil: error: message". */
+/* Reports without a location: "[ERROR] message". */
 void diag_plain(Diag *diag, DiagLevel level, const char *fmt, ...) COIL_PRINTF(3, 4);
+
+/* Prints progress to stdout: "[INFO] message". */
+void diag_info(const char *fmt, ...) COIL_PRINTF(1, 2);
 
 #endif

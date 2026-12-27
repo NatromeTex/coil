@@ -43,4 +43,4 @@ tests/sema/errors/inner_classes/src/a/Main.cl:15:28: error: 'count' is an instan
 tests/sema/errors/inner_classes/src/a/Main.cl:17:30: error: 'a.Main.Nested' has no 'a.Main' object: only inner (non-static) and anonymous classes keep the object around them
    17 |         Int outer() { return Main.this.count; }
       |                              ^~~~~~~~~
-coil: 15 errors
+[ERROR] 15 errors

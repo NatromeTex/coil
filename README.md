@@ -34,9 +34,11 @@ There are no release packages yet. Clone the repository and run one script:
 
 The first run compiles LLVM: about 40 minutes on 12 cores, longer on smaller machines. The result is `bin/coil`, with Clang
 built in. It needs `lib/` and `runtime/` beside `bin/`, and no C++ compiler. Add `bin/` to
-`PATH`, then in a project directory:
+`PATH`, then:
 
 ```sh
+coil init my-service --web   # a new project, in a new git repository
+cd my-service
 coil run      # build and run, like mvn spring-boot:run
 coil build    # build/<name>
 ```

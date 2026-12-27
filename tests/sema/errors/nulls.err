@@ -16,4 +16,4 @@ tests/sema/errors/nulls/src/app/App.cl:9:20: error: operator '+' cannot be appli
 tests/sema/errors/nulls/src/app/App.cl:11:14: error: type 'null' has no method 'length'
    11 |         null.length();
       |              ^~~~~~
-coil: 6 errors
+[ERROR] 6 errors

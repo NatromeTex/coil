@@ -13,4 +13,4 @@ tests/sema/errors/returns/src/app/App.cl:19:16: error: cannot convert 'String' t
 tests/sema/errors/returns/src/app/App.cl:23:17: error: expression has no value (its type is void)
    23 |         Int v = voidReturn();
       |                 ^~~~~~~~~~~~
-coil: 5 errors
+[ERROR] 5 errors

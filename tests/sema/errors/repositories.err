@@ -133,4 +133,4 @@ tests/sema/errors/repositories/src/a/Service1.cl:13:13: error: Field 'plain' in 
 tests/sema/errors/repositories/src/b/Elsewhere.cl:7:14: warning: entity 'b.Elsewhere' gets no table: it isn't in the package of an @Application class, or below it
     7 | public class Elsewhere {
       |              ^~~~~~~~~
-coil: 44 errors
+[ERROR] 44 errors

@@ -13,4 +13,4 @@ tests/sema/errors/rest_client/src/t/Main.cl:17:31: error: 'RestClient' cannot be
 tests/sema/errors/rest_client/src/t/Main.cl:18:42: error: toEntity() cannot read JSON into 't.Secret'; use String, a builtin type, a class, or a List, Set or Map of those
    18 |         client.get().uri("/").retrieve().toEntity(Secret.class);
       |                                          ^~~~~~~~
-coil: 5 errors
+[ERROR] 5 errors

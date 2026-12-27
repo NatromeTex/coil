@@ -31,4 +31,4 @@ tests/sema/errors/uploads/src/t/App.cl:25:53: error: a MultipartFile cannot have
 tests/sema/errors/uploads/src/t/App.cl:30:37: error: @RequestPart has no argument 'defaultValue' (it takes value/name or required)
    30 |     @Post("/h") void h(@RequestPart(defaultValue = "x") String note) {}
       |                                     ^~~~~~~~~~~~~~~~~~
-coil: 11 errors
+[ERROR] 11 errors

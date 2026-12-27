@@ -28,4 +28,4 @@ tests/sema/errors/process/src/t/Main.cl:15:13: error: a handler method cannot re
 tests/sema/errors/process/src/t/Main.cl:18:15: error: a handler method cannot return 'Semaphore'; return a Resource (such as a FileSystemResource) or a StreamingResponseBody
    18 |     Semaphore free() { return slots; }
       |               ^~~~
-coil: 10 errors
+[ERROR] 10 errors

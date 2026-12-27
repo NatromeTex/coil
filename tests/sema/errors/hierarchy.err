@@ -79,4 +79,4 @@ tests/sema/errors/hierarchy/src/h/Main.cl:133:30: error: variable 'dup' is alrea
 tests/sema/errors/hierarchy/src/h/Main.cl:134:15: error: 'Object' has no method 'legs'
   134 |         super.legs();
       |               ^~~~
-coil: 27 errors
+[ERROR] 27 errors

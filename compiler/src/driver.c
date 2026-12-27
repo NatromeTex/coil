@@ -11,6 +11,7 @@
 #include "coil/config.h"
 #include "coil/diag.h"
 #include "coil/fs.h"
+#include "coil/init.h"
 #include "coil/lexer.h"
 #include "coil/parser.h"
 #include "coil/sema.h"
@@ -28,6 +29,9 @@ static void print_usage(FILE *f) {
     fputs("usage: coil <command> [arguments]\n"
           "\n"
           "commands:\n"
+          "  init [dir] [--web] [--no-git]\n"
+          "                        create a project in <dir>, and a git repository for it\n"
+          "                        (--web: with a web server; --no-git, -ng: no repository)\n"
           "  build [dir] [--emit-cpp]\n"
           "                        compile a project to a native binary in <dir>/build/\n"
           "                        (--emit-cpp: stop after writing build/gen/<name>.cpp)\n"
@@ -74,7 +78,8 @@ static void dump_tokens(const SourceFile *src, const TokenList *tokens) {
 
 static int finish(Ctx *ctx) {
     if (ctx->diag.errors) {
-        fprintf(stderr, "coil: %zu error%s\n", ctx->diag.errors, ctx->diag.errors == 1 ? "" : "s");
+        print_tag(stderr, TAG_ERROR);
+        fprintf(stderr, "%zu error%s\n", ctx->diag.errors, ctx->diag.errors == 1 ? "" : "s");
         return EXIT_COMPILE_ERROR;
     }
     return EXIT_OK;
@@ -283,7 +288,7 @@ static char *sqlite_object(Ctx *ctx, const char *cxx, const char *self, const ch
     if (fs_is_file(name.data)) {
         object = xstrdup(name.data);
     } else {
-        if (!quiet) printf("coil: compiling SQLite (the first time only)\n");
+        if (!quiet) diag_info("compiling SQLite (the first time only)");
         PathList args = {0};
         vec_push(&args, (char *)(self ? self : cxx));
         if (self) vec_push(&args, TOOLCHAIN_CC);
@@ -350,7 +355,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
         goto done;
     }
     if (opt->emit_only) {
-        printf("coil: wrote %s\n", file.data);
+        diag_info("wrote %s", file.data);
         goto done;
     }
 
@@ -415,7 +420,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
 #endif
     vec_push(&args, NULL);
 
-    if (!opt->quiet) printf("coil: compiling %s\n", file.data);
+    if (!opt->quiet) diag_info("compiling %s", file.data);
     int status = proc_run(args.items);
     if (status < 0 || (status == 127 && errno == ENOENT)) {
         diag_plain(&ctx->diag, DIAG_ERROR, "cannot run C++ compiler '%s' (set CXX to choose one)", cxx);
@@ -425,7 +430,7 @@ static int build_project(Ctx *ctx, Project *proj, const BuildOptions *opt, char 
                    "C++ compilation of '%s' failed; this is a bug in the coil compiler", file.data);
         code = EXIT_COMPILE_ERROR;
     } else {
-        if (!opt->quiet) printf("coil: built %s\n", bin);
+        if (!opt->quiet) diag_info("built %s", bin);
         *binary = bin;
         bin = NULL;
     }
@@ -447,6 +452,25 @@ done:
     return code;
 }
 
+static int cmd_init(Ctx *ctx, int argc, char **argv) {
+    InitOptions opt = {NULL, false, true};
+    for (int i = 0; i < argc; i++) {
+        if (strcmp(argv[i], "--web") == 0) {
+            opt.web = true;
+        } else if (strcmp(argv[i], "--no-git") == 0 || strcmp(argv[i], "-ng") == 0) {
+            opt.git = false;
+        } else if (argv[i][0] == '-' || !argv[i][0] || opt.dir) {
+            diag_plain(&ctx->diag, DIAG_ERROR, "init: unexpected argument '%s'", argv[i]);
+            print_usage(stderr);
+            return EXIT_USAGE;
+        } else {
+            opt.dir = argv[i];
+        }
+    }
+    if (!opt.dir) opt.dir = ".";
+    return init_project(&opt, &ctx->diag) ? EXIT_OK : EXIT_USAGE;
+}
+
 static int cmd_check(Ctx *ctx, int argc, char **argv) {
     if (argc > 1) {
         diag_plain(&ctx->diag, DIAG_ERROR, "check: expected at most one project directory");
@@ -456,7 +480,7 @@ static int cmd_check(Ctx *ctx, int argc, char **argv) {
     Project proj;
     int code = load_project(ctx, argc == 1 ? argv[0] : ".", &proj);
     if (code == EXIT_OK) {
-        printf("coil: checked %zu file%s (%zu class%s)\n", proj.file_count,
+        diag_info("checked %zu file%s (%zu class%s)", proj.file_count,
                proj.file_count == 1 ? "" : "s", proj.program.class_count,
                proj.program.class_count == 1 ? "" : "es");
     }
@@ -540,6 +564,8 @@ int coil_main(int argc, char **argv) {
         code = cmd_lex(&ctx, argc - 2, argv + 2);
     } else if (strcmp(cmd, "parse") == 0) {
         code = cmd_parse(&ctx, argc - 2, argv + 2);
+    } else if (strcmp(cmd, "init") == 0) {
+        code = cmd_init(&ctx, argc - 2, argv + 2);
     } else if (strcmp(cmd, "check") == 0) {
         code = cmd_check(&ctx, argc - 2, argv + 2);
     } else if (strcmp(cmd, "build") == 0) {

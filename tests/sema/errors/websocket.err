@@ -28,4 +28,4 @@ tests/sema/errors/websocket/src/t/Chat.cl:25:17: error: no overload of 'sendMess
 tests/sema/errors/websocket/src/t/Chat.cl:23:17: error: unhandled exception 'IOException', thrown by 'sendMessage(TextMessage)'; catch it, or declare it with 'throws' on the method
    23 |         session.sendMessage(new TextMessage("unhandled"));
       |                 ^~~~~~~~~~~
-coil: 10 errors
+[ERROR] 10 errors

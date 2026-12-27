@@ -9,6 +9,8 @@
  * set by the Clang process, tells that coil what it is. */
 #include "coil/toolchain.h"
 
+#include "coil/tag.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -113,12 +115,14 @@ static bool target_options(const char *argv0, bool cxx, std::vector<std::string>
     const char *env = std::getenv("COIL_LIBC");
     std::string libc = env ? env : "";
     if (!libc.empty() && libc != "glibc" && libc != "musl") {
-        std::fprintf(stderr, "coil: error: COIL_LIBC is '%s'; use glibc or musl\n", env);
+        print_tag(stderr, TAG_ERROR);
+        std::fprintf(stderr, "COIL_LIBC is '%s'; use glibc or musl\n", env);
         return false;
     }
     bool glibc = libc != "musl" && glibc_available(lib, arch);
     if (libc == "glibc" && !glibc) {
-        std::fprintf(stderr, "coil: error: COIL_LIBC is glibc, but this machine's glibc headers are missing or too old\n");
+        print_tag(stderr, TAG_ERROR);
+        std::fprintf(stderr, "COIL_LIBC is glibc, but this machine's glibc headers are missing or too old\n");
         return false;
     }
     if (glibc) {

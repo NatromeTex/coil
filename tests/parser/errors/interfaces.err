@@ -7,4 +7,4 @@ tests/parser/errors/interfaces.cl:8:13: error: a field cannot have type paramete
 tests/parser/errors/interfaces.cl:12:12: error: expected '{' or ';' after the method header, found '}'
    12 |     Int g()
       |            ^
-coil: 3 errors
+[ERROR] 3 errors

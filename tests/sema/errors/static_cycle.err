@@ -4,4 +4,4 @@ tests/sema/errors/static_cycle/src/app/App.cl:6:17: error: illegal forward refer
 tests/sema/errors/static_cycle/src/app/App.cl:4:22: error: circular static initialization involving 'app.App.A'
     4 |     static final Int A = B + 1;
       |                      ^
-coil: 2 errors
+[ERROR] 2 errors

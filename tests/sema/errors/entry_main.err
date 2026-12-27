@@ -7,4 +7,4 @@ tests/sema/errors/entry_main/src/a/A.cl:4:12: error: 'main' must be declared mai
 tests/sema/errors/entry_main/src/a/A.cl:4:12: error: 'main' must return void or Int, not 'String'
     4 |     String main(Int argc) {
       |            ^~~~
-coil: 3 errors
+[ERROR] 3 errors

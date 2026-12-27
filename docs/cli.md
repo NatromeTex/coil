@@ -15,7 +15,7 @@ my-service/
     └── gen/my-service.cpp  the generated C++
 ```
 
-Add `build/` to your `.gitignore`.
+`coil init` creates this for you, with `build/` in `.gitignore`.
 
 ## Commands
 
@@ -23,6 +23,7 @@ Commands that take a directory use the current one if you leave it out.
 
 | Command | What it does |
 | --- | --- |
+| `coil init [dir]` | [Creates a project](#coil-init) |
 | `coil run [dir] [-- args]` | Builds and runs the project. Everything after `--` goes to the program |
 | `coil build [dir]` | Builds `build/<name>` |
 | `coil build [dir] --emit-cpp` | Stops after writing the generated C++ |
@@ -36,6 +37,40 @@ To pass arguments to a project in the current directory, write `coil run -- args
 
 `coil` itself exits with 1 for errors in your code, and 2 for a wrong command line or a
 directory that isn't a project. `coil run` exits with the program's own code.
+
+Messages from `coil` start with `[ERROR]`, `[WARNING:]` or `[INFO]`, in colour in a terminal.
+Set `NO_COLOR=1` to turn the colours off. Errors in your code start with their position
+instead: `src/shop/ShopApp.cl:7:9: error: ...`.
+
+### `coil init`
+
+`coil init my-service` creates a project in `my-service/`, making the directory if there is
+none. Without a directory it uses the current one.
+
+```
+my-service/
+├── application.toml        name = "my-service", version = "0.1.0"
+├── .gitignore              /build/
+├── .git/
+└── src/
+    └── myservice/
+        └── MyServiceApp.cl
+```
+
+| Option | Effect |
+| --- | --- |
+| `--web` | Starts with a web server on port 8080 that answers `GET /hello` |
+| `--no-git`, `-ng` | Doesn't run `git init` |
+
+- The names come from the directory's: the package is in lower case without punctuation, and
+  the class ends in `App`. If a name has to change more than that, `coil init` warns you: a
+  package can't start with a digit, for example, so `2048` gets the package `app2048`.
+- A directory whose package would be a keyword, such as `class` or `new`, is refused.
+- `git init` is also skipped inside an existing git repository. If git isn't installed, you get
+  a warning and a project without a repository.
+- Your files are never replaced. If the directory already has an `application.toml`, or `.cl`
+  files under `src/`, `coil init` stops with an error. An existing `.gitignore` gets a line
+  added.
 
 ## `application.toml`
 

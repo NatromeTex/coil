@@ -82,4 +82,4 @@ tests/sema/errors/entities/src/a/Main.cl:101:7: error: entity 'a.Shared' uses ta
 tests/sema/errors/entities/src/b/Outside.cl:9:14: warning: entity 'b.Outside' gets no table: it isn't in the package of an @Application class, or below it
     9 | public class Outside {
       |              ^~~~~~~
-coil: 27 errors
+[ERROR] 27 errors

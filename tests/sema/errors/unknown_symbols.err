@@ -16,4 +16,4 @@ tests/sema/errors/unknown_symbols/src/app/App.cl:9:13: error: 'app.App' has no m
 tests/sema/errors/unknown_symbols/src/app/App.cl:10:13: error: 'String' has no method 'size'
    10 |         "s".size();
       |             ^~~~
-coil: 6 errors
+[ERROR] 6 errors

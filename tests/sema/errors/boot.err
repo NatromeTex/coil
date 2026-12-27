@@ -70,4 +70,4 @@ tests/sema/errors/boot/src/g/Main.cl:18:12: error: @Value argument must be a con
 tests/sema/errors/boot/src/g/Main.cl:19:12: error: @Value argument must be a constant String (a literal or a static final String)
    19 |     @Value(5) String n;
       |            ^
-coil: 24 errors
+[ERROR] 24 errors

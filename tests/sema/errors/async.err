@@ -37,4 +37,4 @@ tests/sema/errors/async/src/t/Bad.cl:56:28: error: this method reference uses 't
 tests/sema/errors/async/src/t/Bad.cl:57:57: error: this lambda uses 'this' and runs later, when the object may be gone: only a component's methods can do that; copy what it needs into local variables
    57 |         CompletableFuture.completedFuture(1).thenAccept(n -> this.count++);
       |                                                         ^~~~~~~~~~~~~~~~~
-coil: 13 errors
+[ERROR] 13 errors

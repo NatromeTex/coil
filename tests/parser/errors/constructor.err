@@ -1,4 +1,4 @@
 tests/parser/errors/constructor.cl:4:5: error: invalid method declaration; return type required
     4 |     B(Int x) {
       |     ^
-coil: 1 error
+[ERROR] 1 error

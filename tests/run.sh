@@ -681,7 +681,90 @@ if shared cli; then
     "$COIL" >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "no args should exit 2"
     "$COIL" frobnicate >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "unknown command should exit 2"
     "$COIL" lex tests/does-not-exist.cl >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "missing file should exit 2"
+    # Colour is for terminals only: script(1) from util-linux has one to offer.
+    "$COIL" frobnicate 2>&1 | grep -q "^\[ERROR\] unknown command 'frobnicate'" && ok || bad "error tag in a pipe"
+    if script --version 2>/dev/null | grep -q util-linux; then
+        in_terminal() { script -qec "$1 $COIL frobnicate" /dev/null </dev/null; }
+        in_terminal 'env -u NO_COLOR TERM=xterm' | grep -qF $'[\033[1;31mERROR\033[0m] unknown' && ok || bad "error tag in a terminal"
+        in_terminal 'env NO_COLOR=1 TERM=xterm' | grep -qF '[ERROR] unknown' && ok || bad "error tag with NO_COLOR"
+    fi
     "$COIL" build tests >/dev/null 2>&1; [ $? -eq 2 ] && ok || bad "non-project dir should exit 2"
+fi
+
+# coil init: in a temporary directory, which must not be in a git repository.
+if shared cli/init; then
+    init_dir=$(mktemp -d)
+    [ $windows = 1 ] && init_dir=$(cygpath -m "$init_dir")
+    # init <expected exit code> <arguments...>: output in $tmp.
+    init() {
+        local want=$1 code
+        shift
+        "$COIL" init "$@" >"$tmp" 2>&1 </dev/null
+        code=$?
+        [ $code -eq "$want" ] && ok || { bad "init $* exited $code (expected $want)"; cat "$tmp"; }
+    }
+    has() { [ -e "$init_dir/$1" ] && ok || bad "init did not create $1"; }
+
+    init 0 "$init_dir/new/my-service"
+    has new/my-service/.git
+    has new/my-service/src/myservice/MyServiceApp.cl
+    [ "$(cat "$init_dir/new/my-service/.gitignore")" = /build/ ] && ok || bad "init .gitignore"
+    "$COIL" run "$init_dir/new/my-service" 2>&1 | grep -q 'myservice.MyServiceApp : Hello from Coil' && ok ||
+        bad "init: the new project does not run"
+    [ -z "$(git -C "$init_dir/new/my-service" status --porcelain build)" ] && ok || bad "init: build/ is not ignored"
+
+    # No second repository inside one, and none with --no-git.
+    init 0 "$init_dir/new/my-service/inner"
+    [ ! -e "$init_dir/new/my-service/inner/.git" ] && ok || bad "init made a repository in a repository"
+    for flag in --no-git -ng; do
+        init 0 $flag "$init_dir/plain$flag"
+        [ ! -e "$init_dir/plain$flag/.git" ] && ok || bad "init $flag made a repository"
+    done
+    PATH=/nonexistent init 0 "$init_dir/without-git"
+    grep -q '^\[WARNING:\] cannot run git' "$tmp" && ok || bad "init without git should warn"
+
+    # Files that exist are kept.
+    init 2 "$init_dir/new/my-service"
+    mkdir -p "$init_dir/code/src/a" "$init_dir/files"
+    echo 'module a;' >"$init_dir/code/src/a/A.cl"
+    init 2 -ng "$init_dir/code"
+    [ ! -e "$init_dir/code/application.toml" ] && ok || bad "init changed a directory with code"
+    printf '*.log' >"$init_dir/files/.gitignore"
+    init 0 -ng "$init_dir/files"
+    [ "$(cat "$init_dir/files/.gitignore")" = $'*.log\n/build/' ] && ok || bad "init .gitignore was not kept"
+    init 2 "$init_dir/files/.gitignore"
+    init 2 --wbe "$init_dir/typo"
+    init 2 "$init_dir/one" "$init_dir/two"
+    [ ! -e "$init_dir/typo" ] && [ ! -e "$init_dir/one" ] && ok || bad "init with wrong arguments created a directory"
+
+    # Names that can't be a package or a program as they are.
+    for name in 2048 coil std gen notes-app 'My Shop' '.x_y.' 'héé'; do
+        init 0 -ng --web "$init_dir/names/$name"
+        case $name in std|notes-app) want=0 ;; *) want=1 ;; esac
+        [ "$(grep -c '^\[WARNING:\] ' "$tmp")" = $want ] && ok || { bad "init: warnings for '$name'"; cat "$tmp"; }
+        "$COIL" check "$init_dir/names/$name" >"$tmp" 2>&1 && ok || { bad "init: '$name' does not compile"; cat "$tmp"; }
+    done
+    has names/notes-app/src/notesapp/NotesApp.cl
+    has names/2048/src/app2048/App2048App.cl
+    grep -q '^name = "My-Shop"' "$init_dir/names/My Shop/application.toml" && ok || bad "init: name of 'My Shop'"
+    for name in gen std; do
+        "$COIL" build "$init_dir/names/$name" >"$tmp" 2>&1 && ok || { bad "init: '$name' does not build"; cat "$tmp"; }
+    done
+
+    # A keyword is refused, before anything is created.
+    for name in class New 'im-port' switch/ enum/.; do
+        init 2 -ng "$init_dir/keywords/$name"
+        grep -q 'is a keyword' "$tmp" && ok || bad "init: error for '$name'"
+    done
+    [ ! -e "$init_dir/keywords" ] && ok || bad "init created a directory named by a keyword"
+
+    # The current directory is the default.
+    mkdir "$init_dir/here"
+    init_coil=$COIL
+    [[ $COIL == */* && $COIL != /* && $COIL != ?:* ]] && init_coil=$PWD/$COIL
+    (cd "$init_dir/here" && "$init_coil" init -ng) >"$tmp" 2>&1 && ok || bad "init in the current directory"
+    has here/src/here/HereApp.cl
+    rm -rf "$init_dir"
 fi
 
 echo "tests: $pass passed, $fail failed"

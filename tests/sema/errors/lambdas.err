@@ -61,4 +61,4 @@ tests/sema/errors/lambdas/src/l/Main.cl:101:28: error: a lambda for 'run()' retu
 tests/sema/errors/lambdas/src/l/Main.cl:103:20: error: inferred type 'l.Holder' for type parameter 'T' of 'max' is not within its bounds (it must be a 'Comparable<l.Holder>')
   103 |         Holder h = max(List.of(new Holder()));
       |                    ^~~~~~~~~~~~~~~~~~~~~~~~~~
-coil: 21 errors
+[ERROR] 21 errors

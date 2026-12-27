@@ -4,4 +4,4 @@ tests/parser/errors/stray_top_level.cl:1:1: error: expected class, interface, en
 tests/parser/errors/stray_top_level.cl:2:1: error: expected class, interface, enum or record declaration, found identifier 'foo'
     2 | foo bar;
       | ^~~
-coil: 2 errors
+[ERROR] 2 errors

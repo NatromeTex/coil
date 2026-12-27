@@ -4,4 +4,4 @@ tests/parser/errors/recovery.cl:3:17: error: expected expression, found ';'
 tests/parser/errors/recovery.cl:5:17: error: expected expression, found ';'
     5 |         y = y + ;
       |                 ^
-coil: 2 errors
+[ERROR] 2 errors

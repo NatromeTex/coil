@@ -19,4 +19,4 @@ tests/sema/errors/duplicates/src/app/App.cl:13:19: error: duplicate parameter 'a
 tests/sema/errors/duplicates/src/app/App.cl:19:17: error: variable 'y' is already defined in this method
    19 |             Int y = 2;
       |                 ^
-coil: 7 errors
+[ERROR] 7 errors

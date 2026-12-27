@@ -142,4 +142,4 @@ tests/sema/errors/exceptions/src/a/Main.cl:147:35: error: variable 'e' is alread
 tests/sema/errors/exceptions/src/a/Main.cl:149:9: error: cannot find symbol 'inner'
   149 |         inner = 3;
       |         ^~~~~
-coil: 48 errors
+[ERROR] 48 errors

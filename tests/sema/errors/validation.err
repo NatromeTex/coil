@@ -97,4 +97,4 @@ tests/sema/errors/validation/src/a/Main.cl:96:39: error: @NotBlank cannot check 
 tests/sema/errors/validation/src/a/Main.cl:91:32: error: @ResponseStatus takes a constant status, such as HttpStatus.NOT_FOUND
    91 |     @Get("/a") @ResponseStatus(7)
       |                                ^
-coil: 32 errors
+[ERROR] 32 errors

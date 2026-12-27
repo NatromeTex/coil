@@ -1,2 +1,2 @@
-coil: error: no entry class: add 'entry <package>.<Class>;' to the file that declares main
-coil: 1 error
+[ERROR] no entry class: add 'entry <package>.<Class>;' to the file that declares main
+[ERROR] 1 error
