@@ -1,0 +1,10 @@
+name = "rest_client"
+version = "1.0.0"
+
+[server]
+port = 0
+address = "127.0.0.1"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false

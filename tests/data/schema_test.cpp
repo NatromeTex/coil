@@ -34,7 +34,7 @@ int main(int argc, char **argv) {
     auto q = [&](const std::string &name) { return mysql ? "`" + name + "`" : "\"" + name + "\""; };
     if (db->product_name().find("SQLite") == 0) db->execute("pragma foreign_keys = on");
     // "order" and "group" are SQL keywords.
-    for (const char *t : {"line", "note", "order_all", "order", "other_table", "no_id"}) {
+    for (const char *t : {"line", "note", "order_all", "order", "other_table", "no_id", "pair", "old_pair", "wide"}) {
         db->execute("drop table if exists " + q(t));
     }
     db->execute("create table other_table (x int)");
@@ -130,7 +130,75 @@ int main(int argc, char **argv) {
           "a table without the @Id column");
     check(db->execute("select x from other_table").rows.at(0).at(0).as_int() == 7, "another table is left alone");
 
-    for (const char *t : {"line", "note", "order_all", "order", "other_table", "no_id"}) db->execute("drop table " + q(t));
+    // Unique constraints and indexes, created with a table.
+    const ColumnDef a = {"a", ColumnType::Int, 255, true, false, false, false};
+    const ColumnDef b = {"b", ColumnType::Int, 255, true, false, false, false};
+    const ColumnDef name = {"name", ColumnType::String, 50, true, false, false, false};
+    std::vector<TableDef> pair = {with_indexes(
+        {"t.Pair", "pair", {id, a, b, name}},
+        {{"uk_pair", {{"a", false}, {"b", false}}, true, true},
+         {"ix_pair_name", {{"name", false}, {"b", true}}, false, false},
+         // The same columns as uk_pair, so it isn't made.
+         {"ix_pair_again", {{"a", false}, {"b", false}}, true, false}})};
+    changes.clear();
+    schema.update(pair);
+    check(changes.size() == 3, "a table, its constraint and its index");
+    schema.update(pair);
+    schema.validate(pair);
+    check(changes.size() == 3, "indexes that are there stay");
+    auto put = [&](const std::string &table, const std::string &values) {
+        return error_of([&] { db->execute("insert into " + table + " (a, b) values " + values); });
+    };
+    check(put("pair", "(1, 1)").empty() && put("pair", "(1, 2)").empty(), "different pairs");
+    check(put("pair", "(1, null)").empty() && put("pair", "(1, null)").empty(), "pairs with nulls");
+    std::string state;
+    try {
+        db->execute("insert into pair (a, b) values (1, 1)");
+    } catch (const SQLException &e) {
+        state = e.getSQLState();
+    }
+    check(state.compare(0, 2, "23") == 0, "a pair only once, as an integrity violation");
+
+    // Another name, the same columns: nothing is added. Another order: it is.
+    pair[0].indexes = {{"other_name", {{"a", false}, {"b", false}}, true, true},
+                       {"other_index", {{"name", false}, {"b", true}}, false, false}};
+    schema.update(pair);
+    check(changes.size() == 3, "no duplicates under other names");
+    pair[0].indexes = {{"uk_pair_reversed", {{"b", false}, {"a", false}}, true, true},
+                       {"ix_ascending", {{"name", false}, {"b", false}}, false, false}};
+    schema.update(pair);
+    check(changes.size() == 5, "another order of columns, or direction");
+
+    // The constraint of a column that is unique already.
+    std::vector<TableDef> single = {with_indexes({"t.Order", "order", first[0].columns},
+                                                 {{"uk_order_group", {{"group", false}}, true, true}})};
+    schema.update(single);
+    check(changes.size() == 5, "a unique column needs no constraint");
+
+    // Added to a table that has rows.
+    db->execute("create table old_pair (id bigint primary key, a bigint, b bigint)");
+    db->execute("insert into old_pair values (1, 1, 1), (2, 1, 1)");
+    std::vector<TableDef> old = {
+        with_indexes({"t.Old", "old_pair", {id, a, b}}, {{"uk_old", {{"a", false}, {"b", false}}, true, true}})};
+    schema.validate(old); // as Hibernate's, which doesn't look at constraints
+    std::string why = error_of([&] { schema.update(old); });
+    check(has(why, "Cannot add unique constraint 'uk_old' to table 'old_pair': its rows have duplicate values in (a, b)"),
+          "duplicate rows");
+    db->execute("delete from old_pair where id = 2");
+    schema.update(old);
+    check(changes.size() == 6, "the constraint is added");
+    check(!put("old_pair", "(1, 1)").empty(), "an added constraint");
+
+    if (mysql) {
+        std::vector<TableDef> wide = {with_indexes({"t.Wide", "wide", {id, {"text", ColumnType::String, 1000, true, false, false, false}}},
+                                                   {{"ix_wide", {{"text", false}}, false, false}})};
+        check(has(error_of([&] { schema.update(wide); }), "are too long for a MySQL key"), "a long column");
+        db->execute("drop table wide");
+    }
+
+    for (const char *t : {"line", "note", "order_all", "order", "other_table", "no_id", "pair", "old_pair"}) {
+        db->execute("drop table " + q(t));
+    }
     if (!failures) std::printf("ok\n");
     return failures != 0;
 }

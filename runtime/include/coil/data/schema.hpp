@@ -46,6 +46,18 @@ struct ColumnDef {
     const char *table = "";    // the one that has it, if the entity is in several
 };
 
+// A @UniqueConstraint or @Index.
+struct IndexColumn {
+    std::string name;
+    bool descending;
+};
+struct IndexDef {
+    std::string name;
+    std::vector<IndexColumn> columns;
+    bool unique;
+    bool constraint; // a @UniqueConstraint, not an @Index
+};
+
 // InheritanceType, for entities that extend others or are extended.
 enum class Strategy { None, SingleTable, Joined, TablePerClass };
 
@@ -58,6 +70,7 @@ struct TableDef {
     bool is_abstract = false;
     TableOf parent = nullptr;    // of the entity it extends
     std::vector<TableOf> family = {}; // it and the entities that extend it, superclasses first
+    std::vector<IndexDef> indexes = {};
 
     const ColumnDef &id() const {
         for (const ColumnDef &c : columns) {
@@ -66,6 +79,11 @@ struct TableDef {
         return columns.front();
     }
 };
+
+inline TableDef with_indexes(TableDef t, std::vector<IndexDef> indexes) {
+    t.indexes = std::move(indexes);
+    return t;
+}
 
 // Hibernate's types for each database, for the most part.
 inline std::string column_type(Dialect dialect, const ColumnDef &c, bool generated) {
@@ -99,13 +117,15 @@ public:
     Schema(Connection &db, Listener changed, Listener sql)
         : db_(db), changed_(std::move(changed)), sql_(std::move(sql)), kind_(dialect_of(db)) {}
 
-    // Creates the tables that don't exist, and adds columns that tables lack.
+    // Creates the tables that don't exist, and adds the columns, unique constraints
+    // and indexes that tables lack.
     void update(const std::vector<TableDef> &tables) {
         for (const TableDef &t : tables) {
             std::vector<std::string> have = columns_of(t);
             if (have.empty()) {
                 run(create_table(t));
                 changed_(std::string("Created table '") + t.name + "' for entity '" + t.entity + "'");
+                add_indexes(t);
                 continue;
             }
             for (const ColumnDef &c : t.columns) {
@@ -127,10 +147,12 @@ public:
                 }
                 changed_(std::string("Added column '") + c.name + "' to table '" + t.name + "'");
             }
+            add_indexes(t);
         }
     }
 
-    // Throws unless every table and column exists. Types aren't compared.
+    // Throws unless every table and column exists. Types aren't compared, and, as
+    // in Hibernate, unique constraints and indexes aren't looked at.
     void validate(const std::vector<TableDef> &tables) {
         for (const TableDef &t : tables) {
             std::vector<std::string> have = columns_of(t);
@@ -183,6 +205,94 @@ private:
     std::string references(const ColumnDef &c) const {
         const TableDef &t = c.refers();
         return " references " + quote(t.name) + " (" + quote(t.id().name) + ")";
+    }
+
+    // Adds those that are missing. One is there if an index has its name, or
+    // the same columns: nothing is dropped or changed.
+    void add_indexes(const TableDef &t) {
+        if (t.indexes.empty()) return;
+        std::vector<IndexDef> have = indexes_of(t);
+        for (const IndexDef &i : t.indexes) {
+            bool there = false;
+            for (const IndexDef &h : have) there = there || same_name(h.name, i.name) || same_index(h, i);
+            if (there) continue;
+            add_index(t, i);
+            have.push_back(i);
+        }
+    }
+
+    bool same_name(const std::string &a, const std::string &b) const {
+        return kind_ == Dialect::Postgres ? a == b : Result::equals_ignore_case(a, b);
+    }
+
+    // The direction of a unique index's columns makes no difference.
+    bool same_index(const IndexDef &a, const IndexDef &b) const {
+        if (a.unique != b.unique || a.columns.size() != b.columns.size()) return false;
+        for (std::size_t i = 0; i < a.columns.size(); i++) {
+            if (!same_name(a.columns[i].name, b.columns[i].name)) return false;
+            if (!a.unique && a.columns[i].descending != b.columns[i].descending) return false;
+        }
+        return true;
+    }
+
+    void add_index(const TableDef &t, const IndexDef &i) {
+        std::string columns, names;
+        for (const IndexColumn &c : i.columns) {
+            columns += (columns.empty() ? "" : ", ") + quote(c.name) + (c.descending ? " desc" : "");
+            names += (names.empty() ? "" : ", ") + c.name;
+        }
+        // SQLite can't add a constraint to a table; a unique index does the same.
+        bool constraint = i.constraint && kind_ != Dialect::Sqlite;
+        std::string what = i.constraint ? "unique constraint" : i.unique ? "unique index" : "index";
+        std::string on = " '" + i.name + "' to table '" + t.name + "'";
+        try {
+            run(constraint ? "alter table " + quote(t.name) + " add constraint " + quote(i.name) + " unique (" + columns + ")"
+                           : std::string(i.unique ? "create unique index " : "create index ") + quote(i.name) + " on " +
+                                 quote(t.name) + " (" + columns + ")");
+        } catch (const SQLException &e) {
+            std::string why;
+            if (i.unique && e.getSQLState().compare(0, 2, "23") == 0) {
+                why = "its rows have duplicate values in (" + names + ")";
+            } else if (kind_ == Dialect::Mysql && (e.getErrorCode() == 1071 || e.getErrorCode() == 1170)) {
+                why = "the columns (" + names + ") are too long for a MySQL key, which holds 3072 bytes, or 768 "
+                      "characters: give the Strings a smaller @Column(length = ...)";
+            } else {
+                throw;
+            }
+            throw SQLException("Cannot add " + what + on + ": " + why + ". " + e.getMessage(), e.getSQLState(),
+                               e.getErrorCode());
+        }
+        changed_("Added " + what + on);
+    }
+
+    // The table's indexes, with those of its constraints.
+    std::vector<IndexDef> indexes_of(const TableDef &t) {
+        // Rows of: index, unique, column, descending, unusable (partial, a prefix, ...).
+        std::string sql =
+            kind_ == Dialect::Sqlite
+                ? "select l.name, l.\"unique\", x.name, x.\"desc\", l.partial from pragma_index_list(?) l, "
+                  "pragma_index_xinfo(l.name) x where x.\"key\" = 1 order by l.name, x.seqno"
+            : kind_ == Dialect::Postgres
+                ? "select i.relname, x.indisunique, a.attname, (x.indoption[cast(k.n as int) - 1] & 1) = 1, "
+                  "x.indpred is not null or not x.indisvalid from pg_index x "
+                  "join pg_class t on t.oid = x.indrelid join pg_namespace s on s.oid = t.relnamespace "
+                  "join pg_class i on i.oid = x.indexrelid "
+                  "cross join lateral unnest(cast(x.indkey as smallint[])) with ordinality as k(attnum, n) "
+                  "left join pg_attribute a on a.attrelid = t.oid and a.attnum = k.attnum "
+                  "where s.nspname = current_schema() and t.relname = ? order by i.relname, k.n"
+                : "select index_name, non_unique = 0, column_name, coalesce(collation, '') = 'D', sub_part is not null "
+                  "from information_schema.statistics where table_schema = database() and table_name = ? "
+                  "order by index_name, seq_in_index";
+        std::vector<IndexDef> all;
+        for (const Row &r : db_.execute(sql, {SqlValue::of_text(t.name)}).rows) {
+            std::string name = r.at(0).as_text();
+            if (all.empty() || all.back().name != name) all.push_back({name, {}, r.at(1).as_bool(), false});
+            // A column that isn't there matches none: an index that only covers
+            // some rows, or an expression, doesn't stand in for one of ours.
+            bool usable = !r.at(2).is_null() && !r.at(4).as_bool();
+            all.back().columns.push_back({usable ? r.at(2).as_text() : "", r.at(3).as_bool()});
+        }
+        return all;
     }
 
     // The columns of the entity's table; none if there is no such table.

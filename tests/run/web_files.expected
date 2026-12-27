@@ -1,0 +1,709 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ERROR coil.web.DispatcherServlet : Request processing failed: FileNotFoundException: web_files_tmp/nope (No such file or directory) [GET /file]
+ERROR coil.web.DispatcherServlet : Request processing failed: FileNotFoundException: web_files_tmp/. (Is a directory) [GET /file]
+ INFO t.StreamController : running
+ INFO t.StreamController : running
+ INFO t.StreamController : IOException: Stream closed
+ERROR coil.web.DispatcherServlet : Request processing failed: IOException: unhandled [GET /unhandled]
+ERROR coil.web.DispatcherServlet : Request processing failed: IllegalStateException: late [GET /late]
+ INFO t.StreamController : running
+ INFO t.FileController : removed true
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /res
+HTTP/1.1 200 OK
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 2-4/10
+Content-Type: text/plain
+Content-Length: 3
+Connection: close
+
+234
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 7-9/10
+Content-Type: text/plain
+Content-Length: 3
+Connection: close
+
+789
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 7-9/10
+Content-Type: text/plain
+Content-Length: 3
+Connection: close
+
+789
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 0-9/10
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 5-9/10
+Content-Type: text/plain
+Content-Length: 5
+Connection: close
+
+56789
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### GET /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 0-0/10
+Content-Type: text/plain
+Content-Length: 1
+Connection: close
+
+0
+
+### GET /res
+HTTP/1.1 200 OK
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /res
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes */10
+Content-Length: 0
+Connection: close
+
+
+### HEAD /res
+HTTP/1.1 200 OK
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+
+### HEAD /res
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 1-3/10
+Content-Type: text/plain
+Content-Length: 3
+Connection: close
+
+
+### POST /res
+HTTP/1.1 200 OK
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /file?name=empty.txt
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 0
+Connection: close
+
+
+### GET /file?name=empty.txt
+HTTP/1.1 416 Requested Range Not Satisfiable
+X-Filter: before
+Accept-Ranges: bytes
+Content-Range: bytes */0
+Content-Length: 0
+Connection: close
+
+
+### GET /file?name=a.MP4
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: video/mp4
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=a.ts
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: video/mp2t
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=a.m3u8
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: application/vnd.apple.mpegurl
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=a.svg
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: image/svg+xml
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=a.unknown
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: application/octet-stream
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=plain
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: application/octet-stream
+Content-Length: 1
+Connection: close
+
+x
+
+### GET /file?name=nope
+HTTP/1.1 500 Internal Server Error
+X-Filter: before
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/file"}
+
+### GET /file?name=.
+HTTP/1.1 500 Internal Server Error
+X-Filter: before
+Content-Type: application/json
+Content-Length: 105
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/file"}
+
+### GET /handled
+HTTP/1.1 404 Not Found
+X-Filter: before
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 13
+Connection: close
+
+handled: true
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /entity
+HTTP/1.1 304 Not Modified
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Connection: close
+
+
+### GET /entity
+HTTP/1.1 304 Not Modified
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Connection: close
+
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /entity
+HTTP/1.1 304 Not Modified
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Connection: close
+
+
+### HEAD /entity
+HTTP/1.1 304 Not Modified
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Connection: close
+
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /entity
+HTTP/1.1 206 Partial Content
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Range: bytes 1-2/10
+Content-Type: text/x-digits
+Content-Length: 2
+Connection: close
+
+12
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /entity
+HTTP/1.1 206 Partial Content
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Range: bytes 1-2/10
+Content-Type: text/x-digits
+Content-Length: 2
+Connection: close
+
+12
+
+### GET /entity
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment
+ETag: "v1"
+Last-Modified: Fri, 02 Jan 2026 03:04:05 GMT
+Accept-Ranges: bytes
+Content-Type: text/x-digits
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /res
+HTTP/1.1 200 OK
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /produces
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: application/x-produced
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /gone
+HTTP/1.1 410 Gone
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /created
+HTTP/1.1 201 Created
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: text/plain
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /object
+HTTP/1.1 206 Partial Content
+X-Filter: before
+Accept-Ranges: bytes
+Content-Range: bytes 1-2/10
+Content-Type: text/plain
+Content-Length: 2
+Connection: close
+
+12
+
+### GET /named
+HTTP/1.1 200 OK
+X-Filter: before
+Accept-Ranges: bytes
+Content-Type: text/vtt
+Content-Length: 10
+Connection: close
+
+0123456789
+
+### GET /named
+HTTP/1.1 206 Partial Content
+X-Filter: before
+Accept-Ranges: bytes
+Content-Range: bytes 6-9/10
+Content-Type: text/vtt
+Content-Length: 4
+Connection: close
+
+6789
+
+### GET /nothing
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Length: 0
+Connection: close
+
+
+### RAW
+HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 0-1/10
+Content-Type: text/plain
+Content-Length: 2
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+01HTTP/1.1 206 Partial Content
+X-Filter: before
+X-Committed: true
+Accept-Ranges: bytes
+Content-Range: bytes 2-3/10
+Content-Type: text/plain
+Content-Length: 2
+Connection: close
+
+23
+
+### GET /stream
+HTTP/1.1 200 OK
+X-Filter: before
+Transfer-Encoding: chunked
+Connection: close
+
+6
+hello 
+5
+world
+0
+
+
+### HEAD /stream
+HTTP/1.1 200 OK
+X-Filter: before
+Connection: close
+
+
+### RAW
+HTTP/1.1 200 OK
+X-Filter: before
+Connection: close
+
+hello world
+
+### GET /csv
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Type: text/csv
+Content-Length: 4
+Connection: close
+
+a,b
+
+### GET /class
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Length: 21
+Connection: close
+
+line 0
+line 1
+line 2
+
+### GET /anonymous
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Length: 0
+Connection: close
+
+
+### GET /early
+HTTP/1.1 409 Conflict
+X-Filter: before
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 14
+Connection: close
+
+handled: early
+
+### GET /unhandled
+HTTP/1.1 500 Internal Server Error
+X-Filter: before
+Content-Type: application/json
+Content-Length: 110
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","path":"/unhandled"}
+
+### GET /late
+HTTP/1.1 200 OK
+X-Filter: before
+Transfer-Encoding: chunked
+Connection: close
+
+7
+partial
+
+### GET /keep
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Length: 4
+Connection: close
+
+kept
+
+### GET /split
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Disposition: attachment; filename=a  X-Injected: 1  b
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+text
+
+### GET /after
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 13
+Connection: close
+
+Stream closed
+
+### RAW
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Type: text/csv
+Content-Length: 4
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+a,b
+HTTP/1.1 200 OK
+X-Filter: before
+Transfer-Encoding: chunked
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+6
+hello 
+5
+world
+0
+
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Type: text/csv
+Content-Length: 4
+Connection: close
+
+a,b
+
+### GET /cleanup
+HTTP/1.1 200 OK
+X-Filter: before
+Content-Length: 0
+Connection: close
+
+
+--- stderr
+--- exit 143

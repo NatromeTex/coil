@@ -1,0 +1,16 @@
+GET /private
+###
+GET /private
+Authorization: Basic YW5uOnNlY3JldA==
+Range: bytes=0-3
+###
+GET /private
+Authorization: Basic YW5uOndyb25n
+Range: bytes=0-3
+###
+GET /who
+Authorization: Basic YW5uOnNlY3JldA==
+###
+GET /who
+###
+GET /open

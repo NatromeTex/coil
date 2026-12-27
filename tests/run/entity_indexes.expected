@@ -1,0 +1,39 @@
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO t.Main : duplicates: Error creating bean with name 'entityManagerFactory': Cannot add unique constraint 'UK3a1acf93a9b883d4' to table 'account': its rows have duplicate values in (tenant, email)
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ INFO coil.data.Database : Added unique constraint 'UK3a1acf93a9b883d4' to table 'account'
+ INFO coil.data.Database : Created table 'users' for entity 'shop.User'
+ INFO coil.data.Database : Added unique constraint 'uk_users_home' to table 'users'
+ INFO coil.data.Database : Added unique constraint 'UKa5bb09adb3872fe6' to table 'users'
+ INFO coil.data.Database : Added unique index 'IDX65226acfedb91ca6' to table 'users'
+ INFO coil.data.Database : Created table 'chats' for entity 'shop.Chat'
+ INFO coil.data.Database : Added unique constraint 'UK52ea0f5d9357bb37' to table 'chats'
+ INFO coil.data.Database : Added index 'IDX4e9b29fdf7fdfb4c' to table 'chats'
+ INFO coil.data.Database : Added index 'ix_chats_recent' to table 'chats'
+ INFO coil.data.Database : Created table 'shape' for entity 'shop.Shape'
+ INFO coil.data.Database : Added unique index 'IDXc4e185fbf50c5864' to table 'shape'
+ INFO coil.data.Database : Created table 'label' for entity 'shop.Label'
+ INFO coil.data.Database : Created table 'note' for entity 'shop.Note'
+ INFO coil.data.Database : Added unique constraint 'UK6fa2252b2c817419' to table 'note'
+ INFO coil.data.Database : Created table 'photo' for entity 'shop.Photo'
+ INFO coil.data.Database : Added unique constraint 'UK95affaf1faa75605' to table 'photo'
+ INFO coil.data.Database : Created table 'chats_labels' for entity 'shop.Chat.labels'
+ INFO coil.data.Database : Added unique constraint 'UK56d9275a4582bff5' to table 'chats_labels'
+ INFO shop.Check : account: refused
+ INFO shop.Check : embedded columns: refused
+ INFO shop.Check : renamed column: refused
+ INFO shop.Check : join columns: refused, 1 chats after the rollback
+ INFO shop.Check : 3 chats
+ INFO shop.Check : join table: refused
+ INFO shop.Check : joined, the parent's columns: refused, 1 photos
+ INFO shop.Check : single table, a subclass's column: refused
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ INFO shop.Check : again: 3 chats
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+ INFO shop.Check : validate: 3 chats
+ INFO coil.data.Database : Connected to SQLite 3.55.0 at jdbc:sqlite:file:coil_indexes
+--- stderr
+--- exit 0

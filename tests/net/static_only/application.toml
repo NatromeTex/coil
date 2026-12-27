@@ -1,0 +1,7 @@
+name = "static_only"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"

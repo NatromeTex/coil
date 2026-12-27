@@ -1,0 +1,16 @@
+tests/sema/errors/rest_client/src/t/Main.cl:13:69: error: body() cannot read JSON into 't.Secret'; use String, a builtin type, a class, or a List, Set or Map of those
+   13 |         Secret s = client.get().uri("http://localhost/").retrieve().body(Secret.class);
+      |                                                                     ^~~~
+tests/sema/errors/rest_client/src/t/Main.cl:14:22: error: 'RestClient.RequestHeadersSpec' has no method 'contentType'
+   14 |         client.get().contentType("text/plain");
+      |                      ^~~~~~~~~~~
+tests/sema/errors/rest_client/src/t/Main.cl:16:22: error: 'RestClient.RequestHeadersSpec' has no method 'body'
+   16 |         client.get().body("x");
+      |                      ^~~~
+tests/sema/errors/rest_client/src/t/Main.cl:17:31: error: 'RestClient' cannot be instantiated; use its static factory methods
+   17 |         RestClient made = new RestClient();
+      |                               ^~~~~~~~~~
+tests/sema/errors/rest_client/src/t/Main.cl:18:42: error: toEntity() cannot read JSON into 't.Secret'; use String, a builtin type, a class, or a List, Set or Map of those
+   18 |         client.get().uri("/").retrieve().toEntity(Secret.class);
+      |                                          ^~~~~~~~
+coil: 5 errors

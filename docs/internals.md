@@ -164,10 +164,14 @@ the environment variable `COIL_AS_LINKER` tells that process what it is.
 
 ## JSON
 
-In programs with web handlers or JSON columns, codegen gives each class a `coil_json` that writes its properties and a
+In programs with web handlers or JSON columns, and those that name `coil.json`, codegen gives each class a `coil_json` that writes its properties and a
 `coil_json_read` that sets them. `json.c` finds them, in superclasses too, and applies the annotations. Classes in a hierarchy
 also override `Poly::coil_json_any`, and `AnyOps` has a `json` entry, so that `write` in
 `web/web.hpp` follows the object's own class.
+
+`coil.json` is `json/mapper.hpp`, which a program includes only if it names one of its classes. It
+reads and writes through `JsonParser`, `JsonWriter` and `read` of `web/web.hpp`. A `JsonNode` shares
+its `JsonValue` tree with its copies, and copies it before a change.
 
 ## Database drivers
 
@@ -188,6 +192,9 @@ deletes entities with what they refer to, `store.hpp` runs the queries of reposi
 - `query.c` parses the names of repository methods and the parameters of `@Query`. Sema checks them
   against the entity (`fold_repository`). Codegen emits a `Mapping` for each entity and a class
   `X_coil_impl` for each repository, whose methods call a `Store`.
+- `fold_table_indexes` checks the column names of `@UniqueConstraint` and `@Index` and makes their
+  names, after the columns are known. Codegen adds them to the `TableDef`, and `Schema` adds those
+  that the database's catalog doesn't have.
 - Relations are checked after all entities (`fold_relations`). `Mapping::visit` tells a visitor
   each one. A load remembers the entities it came through (`Path`), which ends it.
 - A `@Transactional` method's body is wrapped in `data::transactional`. Its component has a hidden
@@ -206,6 +213,82 @@ deletes entities with what they refer to, `store.hpp` runs the queries of reposi
   needn't know. `Table<T>` loads, saves and deletes each object by its own class (`each_class`).
 - `jdbc.hpp` is `JdbcTemplate`. Injecting one makes a program include the drivers.
 
+## Files and response bodies
+
+`io/io.hpp` is `coil.io`. Streams are handles to shared state with a mutex, over two small
+interfaces, `Source::read` and `Sink::write`. Processes, uploads or sockets can supply others.
+A handle's methods don't change the component that holds it, so they cause no lock.
+
+A `Response` has a text body or a `Payload` (`web/web.hpp`): a file or a stream.
+
+- A worker answers a request. A stream runs there, after the filters, and `BodySink` sends what it
+  writes, as chunks for HTTP/1.1. Nothing is sent before its buffer fills, so until then an
+  exception can still become an error response.
+- A file response goes back to the server thread as headers and an open file, in the
+  connection's queue of `Outgoing`. The server thread sends a piece at a time when the socket
+  accepts it, and only then reads the connection's next request. The queue is meant for other
+  output that the server sends by itself.
+- `Filter`s and the security chain see the `Response` before it is sent. Code that wraps a
+  handler must keep its `payload`; `keep_context` in `security/filterchain.hpp` also gives a
+  stream the handler's `SecurityContext`.
+- `tests/net/files.py` checks slow downloads, clients that leave and files over 4 GB.
+
+## Request bodies and uploads
+
+The server thread reads a small body whole before a worker gets the request. A multipart body,
+or one over 64 KB (`Server::buffered_body`), is submitted after its head: `Server::Incoming` is
+the `BodySource` that the worker reads from once `RequestData::load` is called, after the
+filters. It sends `100 Continue` at the first read and applies the stall timeouts.
+
+- Call `load()` or `try_load()` before using a request's body or form parameters.
+- At most half the workers read bodies at once; the server thread queues the others.
+- What a handler doesn't read is dropped by the server thread up to
+  `server.tomcat.max-swallow-size`, and the connection is kept. Otherwise it closes after
+  lingering, so that the client gets the response and not a reset.
+- `web/multipart.hpp` has the chunk decoder, the multipart parser, the temporary files and
+  `MultipartFile`. On Linux the files have no name (`O_TMPFILE`) and on Windows they are
+  deleted on close, so a crash leaves none.
+- `tests/net/multipart_test.cpp` splits the parser's input at every offset, and
+  `tests/net/uploads.py` checks a running server. To run the latter with a sanitizer, build
+  `tests/net/uploads` with `COIL_CXXFLAGS=-fsanitize=address CXX=g++` and set
+  `UPLOADS_SANITIZED=1`, which skips the memory check.
+
+## Processes and static folders
+
+`lang/process.hpp` is `ProcessBuilder` and `Process`, `util/semaphore.hpp` is `Semaphore`.
+
+- On Linux and macOS a child is made with `fork` and `execve`, with only async-signal-safe calls
+  between them. It closes every descriptor above 2, whoever opened it, and reports a failed
+  `execve` through a close-on-exec pipe. On Windows, `CreateProcessW` gets a handle list, so that
+  only the three standard streams are inherited.
+- A thread per process waits for its end. It owns the pipes while the process runs.
+- The first start ignores `SIGPIPE`, as the JVM does. Children get it back.
+
+`web/resources.hpp` has `ResourceHandlerRegistry` and turns a path into a file. `dispatch()` asks it
+only when no route has the path. It matches the decoded segments that security rules see, refuses
+those that could mean something else, and checks each name against the directory's own spelling.
+`tests/net/static.py` attacks it; add a case there for any change.
+
+## WebSockets
+
+`web/websocket.hpp` has `coil.web.socket`; sema's `socket_defs` declare it, and a program that
+names one of its classes includes the header. An application with `WebSocketConfigurer` beans
+calls `socket::detail::install`, which adds a route per path (`Route::websocket`: a pattern,
+without CORS). The handshake is that route's handler, so it goes through the filters.
+
+- After the `101`, the connection is a `web::detail::Upgraded` that the server thread keeps. It
+  is polled apart from the HTTP connections; on Linux through an epoll set, so that idle
+  connections cost nothing per wake-up.
+- The server thread reads and parses frames and writes what is queued. Complete messages and
+  closing become events of the session, which workers run one at a time and in order. Callbacks
+  are never made on the stack of `send` or `close`, which may hold a component's lock.
+- Lock order: a session's mutex, then the server's `UpgradeHost`, then the workers.
+- A handler or interceptor is shared between threads whether it is a bean or not, so
+  `find_monitors` treats it as a component. A library parameter written `shared T` takes the
+  bean itself rather than a copy.
+- `tests/net/websocket.py` speaks the protocol over plain sockets. `WEBSOCKET_SANITIZED=1`
+  drops its memory limit for runs under a sanitizer.
+
 ## TLS and OAuth2
 
 `net/tls.hpp` is a TLS 1.3 client, `net/x509.hpp` checks certificates (on Windows with the system's
@@ -216,7 +299,8 @@ certificates. `security/oauth2.hpp` has the login, discovery and remote JWK sets
 ## Threads
 
 The server thread in `web/web.hpp` reads requests and gives them to `web/workers.hpp`, whose
-threads run the handlers. `boot/scheduling.hpp` runs `@Scheduled` methods.
+threads run the handlers. `boot/scheduling.hpp` runs `@Scheduled` methods and the timers of
+`TaskScheduler`; `boot/tasks.hpp` has that class and the executor of `@Async`.
 
 - A component is created once and shared, so a race on its fields would corrupt memory. Sema
   notes each field that a method changes (`note_change`). `find_monitors` marks the components
@@ -224,9 +308,18 @@ threads run the handlers. `boot/scheduling.hpp` runs `@Scheduled` methods.
 - Components can't depend on each other in a circle, so threads lock them in the same order and
   can't deadlock. A component that can reach the database reserves a place in the pool before it
   locks (`reaches_database`), or a thread with the lock could wait for one that wants it.
+- A lambda can run on another thread, outside its component's methods. Sema records the fields
+  that can change which it uses (`note_state_use`), and codegen locks at the start of its body;
+  an inner class's methods do the same for the objects around them.
+- A thread that waits for a `CompletableFuture` lends its monitors to the thread that runs the
+  task (`rt::Lending`). If the task still waits in the queue, it gets a thread of its own, as
+  every pool thread may be waiting for what the caller holds.
 - `boot/cron.h` is C and C++: sema checks cron expressions with the parser that runs them.
 - Try changes with ThreadSanitizer: `COIL_CXXFLAGS=-fsanitize=thread CXX=g++ coil build`, on
   `tests/run/web_parallel`.
+
+`web/client.hpp` is `RestClient` over `net/http_client.hpp`, which keeps idle connections per
+origin (`tests/net/pool_test.cpp`).
 
 ## Design rules
 

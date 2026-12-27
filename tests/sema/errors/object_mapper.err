@@ -1,0 +1,28 @@
+tests/sema/errors/object_mapper/src/t/Main.cl:12:27: error: readValue() cannot read JSON into 't.Helper'; use String, a builtin type, a class, or a List, Set or Map of those
+   12 |         Helper a = mapper.readValue("{}", Helper.class);
+      |                           ^~~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:13:33: error: readValue() cannot read JSON into 'List<t.Helper>'; use String, a builtin type, a class, or a List, Set or Map of those
+   13 |         List<Helper> b = mapper.readValue("[]", new TypeReference<List<Helper>>() {});
+      |                                 ^~~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:14:36: error: readValue() cannot read JSON into 'Map<t.Movie, Int>'; use String, a builtin type, a class, or a List, Set or Map of those
+   14 |         Map<Movie, Int> c = mapper.readValue("{}", new TypeReference<Map<Movie, Int>>() {});
+      |                                    ^~~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:15:9: error: 't.Box' takes 1 type argument (Box<T>), found 0
+   15 |         Box d = mapper.readValue("{}", Box.class);
+      |         ^~~
+tests/sema/errors/object_mapper/src/t/Main.cl:15:24: error: readValue() cannot read JSON into 't.Box'; use String, a builtin type, a class, or a List, Set or Map of those; name a generic class's type arguments with new TypeReference<...>() {}
+   15 |         Box d = mapper.readValue("{}", Box.class);
+      |                        ^~~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:16:31: error: 'JsonNode' has no method 'put'
+   16 |         mapper.readTree("{}").put("a", 1);
+      |                               ^~~
+tests/sema/errors/object_mapper/src/t/Main.cl:17:36: error: 'TypeReference' is an interface; cannot be instantiated
+   17 |         TypeReference<Int> e = new TypeReference<Int>();
+      |                                    ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:16:16: error: unhandled exception 'JsonProcessingException', thrown by 'readTree(String)'; catch it, or declare it with 'throws' on the method
+   16 |         mapper.readTree("{}").put("a", 1);
+      |                ^~~~~~~~
+tests/sema/errors/object_mapper/src/t/Main.cl:21:35: error: unhandled exception 'JsonProcessingException', thrown by 'writeValueAsString(Object)'; catch it, or declare it with 'throws' on the method
+   21 |         return new ObjectMapper().writeValueAsString(1);
+      |                                   ^~~~~~~~~~~~~~~~~~
+coil: 9 errors

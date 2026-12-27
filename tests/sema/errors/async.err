@@ -1,0 +1,40 @@
+tests/sema/errors/async/src/t/Bad.cl:13:1: error: annotation '@Async' cannot be used on a class
+   13 | @Async
+      | ^~~~~~
+tests/sema/errors/async/src/t/Bad.cl:27:16: error: @Async method 'number' must return void or CompletableFuture<T>, not 'Int'
+   27 |     public Int number() { return 1; }
+      |                ^~~~~~
+tests/sema/errors/async/src/t/Bad.cl:30:24: error: @Async method 'shared' must not be static
+   30 |     public static void shared() {}
+      |                        ^~~~~~
+tests/sema/errors/async/src/t/Bad.cl:32:5: error: @Async takes no arguments
+   32 |     @Async("pool")
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/async/src/t/Bad.cl:35:5: error: @Async cannot be used on a handler, @ExceptionHandler, @Bean, @PostConstruct or @PreDestroy method
+   35 |     @Async
+      |     ^~~~~~
+tests/sema/errors/async/src/t/Bad.cl:51:5: error: @Async is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (the container gives it the threads)
+   51 |     @Async
+      |     ^~~~~~
+tests/sema/errors/async/src/t/Bad.cl:23:28: error: this lambda uses 'this' and runs later, when the object may be gone: schedule it in a @PostConstruct method, not the constructor
+   23 |         scheduler.schedule(() -> this.count++, Instant.now());
+      |                            ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/async/src/t/Bad.cl:40:11: error: unhandled exception 'InterruptedException', thrown by 'get()'; catch it, or declare it with 'throws' on the method
+   40 |         f.get();
+      |           ^~~
+tests/sema/errors/async/src/t/Bad.cl:40:11: error: unhandled exception 'ExecutionException', thrown by 'get()'; catch it, or declare it with 'throws' on the method
+   40 |         f.get();
+      |           ^~~
+tests/sema/errors/async/src/t/Bad.cl:44:54: error: Cron expression must consist of 6 fields (found 2 in "every day")
+   44 |         scheduler.schedule(() -> {}, new CronTrigger("every day"));
+      |                                                      ^~~~~~~~~~~
+tests/sema/errors/async/src/t/Bad.cl:55:28: error: this lambda uses 'this' and runs later, when the object may be gone: only a component's methods can do that; copy what it needs into local variables
+   55 |         scheduler.schedule(() -> this.count++, Instant.now());
+      |                            ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/async/src/t/Bad.cl:56:28: error: this method reference uses 'this' and runs later, when the object may be gone: only a component's methods can do that; copy what it needs into local variables
+   56 |         scheduler.schedule(this::later, Instant.now());
+      |                            ^~~~~~~~~~~
+tests/sema/errors/async/src/t/Bad.cl:57:57: error: this lambda uses 'this' and runs later, when the object may be gone: only a component's methods can do that; copy what it needs into local variables
+   57 |         CompletableFuture.completedFuture(1).thenAccept(n -> this.count++);
+      |                                                         ^~~~~~~~~~~~~~~~~
+coil: 13 errors

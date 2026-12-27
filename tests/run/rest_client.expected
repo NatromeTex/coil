@@ -1,0 +1,30 @@
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.Caller : [Book[title=Dune, year=1965], Book[title=Emma, year=1815]]
+ INFO t.Caller : 201 Book[title=Ulysses, year=1922] application/json
+ INFO t.Caller : x y|50%?#|a&b=c
+ INFO t.Caller : Not enough variable values available to expand 'b'
+ INFO t.Caller : application/x-www-form-urlencoded Ada Lovelace 1+1=2&more
+ INFO t.Caller : text/plain;charset=UTF-8 plain words mine text/plain
+ INFO t.Caller : text/plain;charset=UTF-8 again default */*
+ INFO t.Caller : delete 204
+ INFO t.Caller : head 200
+ INFO t.Caller : 404 Not Found: "status 404"
+ INFO t.Caller : 404 status 404 asked
+ INFO t.Caller : 503 Service Unavailable: "status 503"
+ INFO t.Caller : caught as the parent: 409
+ INFO t.Caller : handled 418
+ INFO t.Caller : status 418
+ INFO t.Caller : refused status 200
+ INFO t.Caller : Error while extracting response for type [t.Book] and content type [text/plain;charset=UTF-8]: not JSON
+ INFO t.Caller : invalid header value for header "X-Evil"
+ INFO t.Caller : invalid header name
+ INFO t.Caller : I/O error on GET request for "http://127.0.0.1:<port>/nothing"
+ INFO t.Caller : calls 200
+ INFO t.Caller : static status 200
+ INFO t.Caller : based status 201
+ INFO t.Caller : fetched status 202
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- stderr
+--- exit 0

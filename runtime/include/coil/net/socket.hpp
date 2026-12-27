@@ -198,6 +198,15 @@ inline int poll(pollfd *fds, std::size_t n, int timeout_ms) {
 #endif
 }
 
+// No more will be sent: the peer reads the end, while it can still send.
+inline void shutdown_send(socket_t s) {
+#ifdef _WIN32
+    ::shutdown(s, SD_SEND);
+#else
+    ::shutdown(s, SHUT_WR);
+#endif
+}
+
 // A pair that wakes poll(): [0] is polled, a byte written to [1] makes it readable.
 // Windows' WSAPoll only takes sockets, so there it is two connected loopback UDP sockets.
 inline bool wake_pair(socket_t fds[2]) {
@@ -266,17 +275,32 @@ public:
     using std::runtime_error::runtime_error;
 };
 
+// A read or write that took longer than timeout() allows.
+class TimeoutError : public IoError {
+public:
+    using IoError::IoError;
+};
+
+inline bool timed_out(int err) {
+#ifdef _WIN32
+    return err == WSAETIMEDOUT || err == WSAEWOULDBLOCK;
+#else
+    return err == EAGAIN || err == EWOULDBLOCK;
+#endif
+}
+
 class Stream {
 public:
     Stream() = default;
     explicit Stream(socket_t s) : s_(s) {}
     Stream(const Stream &) = delete;
     Stream &operator=(const Stream &) = delete;
-    Stream(Stream &&o) noexcept : s_(o.s_) { o.s_ = invalid; }
+    Stream(Stream &&o) noexcept : s_(o.s_), written_(o.written_) { o.s_ = invalid; }
     Stream &operator=(Stream &&o) noexcept {
         if (this != &o) {
             close();
             s_ = o.s_;
+            written_ = o.written_;
             o.s_ = invalid;
         }
         return *this;
@@ -296,9 +320,11 @@ public:
             if (k < 0) {
                 int e = last_error();
                 if (e == EINTR) continue;
+                if (timed_out(e)) throw TimeoutError("write timed out");
                 throw IoError("write failed: " + error_string(e));
             }
             p += k;
+            written_ += static_cast<std::size_t>(k);
             n -= static_cast<std::size_t>(k);
         }
     }
@@ -312,6 +338,7 @@ public:
             if (k < 0) {
                 int e = last_error();
                 if (e == EINTR) continue;
+                if (timed_out(e)) throw TimeoutError("read timed out");
                 throw IoError("read failed: " + error_string(e));
             }
             p += k;
@@ -331,8 +358,20 @@ public:
             std::ptrdiff_t k = net::recv(s_, buf, sizeof buf);
             if (k >= 0) return std::string(buf, static_cast<std::size_t>(k));
             int e = last_error();
-            if (e != EINTR) throw IoError("read failed: " + error_string(e));
+            if (e == EINTR) continue;
+            if (timed_out(e)) throw TimeoutError("read timed out");
+            throw IoError("read failed: " + error_string(e));
         }
+    }
+    // How much has been sent so far.
+    std::size_t written() const { return written_; }
+    // Whether there is something to read now, or the end: an idle connection
+    // that the other side has closed.
+    bool readable() const {
+        pollfd p{};
+        p.fd = s_;
+        p.events = POLLIN;
+        return net::poll(&p, 1, 0) != 0;
     }
     // Reads and writes that wait longer than this fail.
     void timeout(int ms) {
@@ -349,6 +388,7 @@ public:
 
 private:
     socket_t s_ = invalid;
+    std::size_t written_ = 0;
 };
 
 // Connects to host:port, trying each address getaddrinfo gives, waiting at

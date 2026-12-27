@@ -927,4 +927,5 @@ Exception in main: NullPointerException: 'lookup("unknown")' is null
 - Wildcards, raw types, explicit type arguments on a call (`Lists.<Int>max(...)`)
 - Static fields in generic classes, and generic methods that are abstract or that override
 - Streams, `Function.andThen`, `Comparator.comparing`
-- `synchronized` blocks, and classes for threads, such as `Thread` and `ExecutorService`
+- `synchronized` blocks, and classes for threads, such as `Thread` and `ExecutorService`. See
+  [asynchronous methods](applications.md#asynchronous-methods) and [timers](applications.md#timers)

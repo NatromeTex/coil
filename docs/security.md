@@ -161,6 +161,13 @@ matches is refused, so end with `anyRequest()`.
 | `requestMatchers(HttpMethod.GET)` | Any path, by this method |
 | `anyRequest()` | Everything else. It must come last |
 
+In a pattern, `*` and `?` match within a segment, `**` matches any number of segments, and
+`{name}` matches one or more characters of a segment, as in `/poster/{id}.avif`. Patterns are
+matched against the decoded path, as routes are.
+
+Rules also protect the files of [static folders](web.md#static-folders), which are matched the
+same way and only by their exact names.
+
 In patterns, `*` matches within one path segment, `**` any number of segments (`/api/**` also
 matches `/api`), `?` one character, and `{id}` one segment.
 
@@ -389,6 +396,11 @@ Requests other than `GET`, `HEAD`, `TRACE` and `OPTIONS` need a CSRF token, sent
 form field or the `X-CSRF-TOKEN` header. The login page includes it. A handler gets it as a
 `CsrfToken` parameter, with `getToken()`, `getParameterName()` and `getHeaderName()`.
 
+A [file upload](web.md#file-uploads) is checked before its body is read, so send its token in
+the header, or in the URL as `?_csrf=...` (which may end up in logs). A `_csrf` field inside a
+multipart body isn't read, and the request is answered `403`. Spring behaves the same unless its
+`MultipartFilter` is added.
+
 - `csrf(c -> c.ignoringRequestMatchers("/api/**"))` turns it off for some paths.
 - `csrf(AbstractHttpConfigurer::disable)` turns it off. Do that for APIs that only take
   bearer tokens; requests with a bearer token need no CSRF token anyway.
@@ -439,6 +451,25 @@ public CorsConfigurationSource corsConfigurationSource() {
   `c.configurationSource(request -> config)`.
 - A `CorsConfiguration` starts empty, which allows nothing. `applyPermitDefaultValues()` gives
   it the defaults of `@CrossOrigin`. `combine(other)` adds another configuration to it.
+
+## WebSockets
+
+The handshake of a [WebSocket](web.md#websockets) is an ordinary `GET` that goes through the
+security chain and the filters. A rule such as `.requestMatchers("/chat").authenticated()`
+refuses a client with `401` or `403` as it would any request, and `session.getPrincipal()` is
+who logged in. Browsers send their session cookie and any saved HTTP Basic login with it.
+
+- The security context isn't set in the handler's callbacks, so `SecurityContextHolder` and
+  method security see no user there. Use `session.getPrincipal()`.
+- CORS doesn't apply to WebSockets, so a page of any site can try to connect with your user's
+  cookie. That is why the server checks the `Origin` header: by default only your own origin may
+  connect. Don't allow `"*"` for a handler that relies on cookies. See
+  [Registering handlers](web.md#registering-handlers).
+- CSRF tokens aren't involved, and there is no session fixation to guard against.
+- Access is checked once, at the handshake. A logout or an expired session doesn't close the
+  WebSockets that are open.
+- Behind a reverse proxy, pass the `Host` header on, or list the public origin with
+  `setAllowedOrigins`.
 
 ## JWTs
 
@@ -590,6 +621,12 @@ public class TraceFilter extends OncePerRequestFilter {
   `coil.http.Response` has `setStatus`, `setHeader`, `addHeader`, `setContentType`,
   `sendError(status)`, `sendRedirect(url)` and `getWriter()`.
 - A `Response` parameter of a handler method is the same object.
+- The security chain and the filters run before an [upload](web.md#file-uploads) or a body over
+  64 KB is read. A filter that calls `request.getParameter` on a multipart request, or
+  `request.getBody`, reads it there, within the upload limits. Put such a filter after the
+  authorization, or anyone can make the server read a body.
+- The login and the OAuth2 callback read parameters for clients that aren't logged in yet. For a
+  multipart request they read at most `server.tomcat.max-http-form-post-size`, 2 MB.
 
 ## Differences from Spring Security
 

@@ -10,6 +10,8 @@ has one, it starts a web server, which is part of the runtime.
 - [Validation](#validation)
 - [Errors](#errors)
 - [CORS](#cors)
+- [Calling other services](#calling-other-services)
+- [WebSockets](#websockets)
 - [The server](#the-server)
 
 ```java
@@ -73,13 +75,44 @@ public class BookController {
 
 - The path is the annotation's argument, also spelled `value = "/x"` or `path = "/x"`. It must
   be a constant: a literal or a `static final String`, possibly joined with `+`.
-- A path consists of fixed segments and `{name}` variables. There are no wildcards.
-- A fixed segment wins over a variable: `/books/count` is tried before `/books/{id}`.
+- A path consists of segments of literal text and `{name}` variables. There are no wildcards
+  and no regular expressions such as `{id:[0-9]+}`: give the parameter the type you expect.
+- A segment can mix both, as in `/movie/{id}/segment-{n}.ts`. Two variables need text between
+  them.
 - A route for `/books` doesn't match `/books/`.
 - Two handlers for the same route are a compile error.
 - `GET` routes also answer `HEAD`, and every route answers `OPTIONS`.
 - `produces = MediaType.TEXT_HTML_VALUE` sets the response's `Content-Type`. The request's
   `Accept` header is ignored.
+
+A variable stands for one or more characters, never a `/` (not even one sent as `%2F`).
+Variables take as much as they can: for `{name}-{version}.{ext}`, the path `my-app-2.tar.gz`
+gives `my-app`, `2.tar` and `gz`.
+
+```java
+@RestController
+class MovieController {
+    @Get("/movie/{id}/segment-{n}.ts")
+    String segment(@PathVariable String id, @PathVariable Int n) {
+        return id + " " + n;
+    }
+
+    @Get("/static/poster/{id}.avif")
+    String poster(@PathVariable Int id) {
+        return "poster " + id;
+    }
+}
+```
+
+When several routes match a path, the most specific one handles it, wherever it is declared,
+as in Spring:
+
+1. The one with fewer variables. `/books/count` wins over `/books/{id}`.
+2. Then the longer one, counting a variable as one character. `/poster/{id}.avif` wins over
+   `/poster/{file}`.
+
+So `/dl/{file}` wins over `/dl/{name}.{ext}`, which has more variables. A handler for one method
+wins over a `@RouteMapping` for all of them.
 
 Handler methods can't be static.
 
@@ -93,6 +126,7 @@ Handler methods can't be static.
 | `@RequestHeader("X-Trace") String trace` | A header |
 | `@RequestBody Book book` | The body, read as [JSON](#json) |
 | `@RequestBody String text` | The body as it is |
+| `@RequestParam("file") MultipartFile file`, `@RequestPart("meta") Meta meta` | A [part of an upload](#file-uploads) |
 | `Request request` | The whole request |
 | `Response response` | The response, to set headers or the status: see [Filters](security.md#filters) |
 | `Authentication auth`, `Principal user`, `@AuthenticationPrincipal UserDetails user` | Who is calling: see [Web security](security.md#who-is-calling) |
@@ -153,6 +187,119 @@ They are in `coil.data`.
 `getHeaderNames()`, `getContentType()`, `getContentLength()`, `getRemoteAddr()`,
 `getBody()`, `getServletPath()`, and `getAttribute(name)`, `setAttribute(name, value)` and
 `removeAttribute(name)` for values that [filters](security.md#filters) pass along.
+In a [multipart](#file-uploads) request, the parameters include the fields of the body, and
+`getBody()` is empty.
+
+## File uploads
+
+A `multipart/form-data` request, as a browser's `<form enctype="multipart/form-data">` or
+`curl -F` sends, gives a handler its files as `coil.web.MultipartFile`s:
+
+```java
+// src/shop/UploadController.cl
+module shop;
+
+import coil.io.Files;
+import coil.io.Path;
+import coil.lang.IOException;
+import coil.util.List;
+import coil.util.UUID;
+import coil.validation.NotBlank;
+import coil.validation.Valid;
+import coil.web.MultipartFile;
+import coil.web.RequestParam;
+import coil.web.RequestPart;
+import coil.web.RestController;
+import coil.web.httpMethod.Post;
+
+record Details(@NotBlank String title, Int year) {}
+
+@RestController
+public class UploadController {
+    @Post("/posters")
+    public String poster(@RequestParam("file") MultipartFile file) throws IOException {
+        if (file.isEmpty()) return "no file";
+        Path directory = Files.createDirectories(Path.of("posters"));
+        String name = UUID.randomUUID().toString();
+        file.transferTo(directory.resolve(name));
+        return name;
+    }
+
+    @Post("/films")
+    public String film(@Valid @RequestPart("meta") Details meta,
+                       @RequestPart("stills") List<MultipartFile> stills) {
+        return meta.title() + " with " + stills.size() + " stills";
+    }
+}
+```
+
+| `MultipartFile` | |
+| --- | --- |
+| `getName()` | The name of the part |
+| `getOriginalFilename()` | The name of the file as the client sent it |
+| `getContentType()` | The type that the client named, or `null` |
+| `getSize()`, `isEmpty()` | Its length in bytes. A file input with no file chosen is empty, with the name `""` |
+| `getInputStream()` | A new [`InputStream`](standard-library.md#files-and-streams) on the content |
+| `transferTo(path)` | Saves it, replacing a file that is there. Its directory must exist |
+
+**Don't use `getOriginalFilename()` in a path.** The client can send any text, such as
+`../../application.toml`. Make a name of your own, as above, and keep the client's name as data
+if you want to show it. `getContentType()` isn't checked against the content either.
+
+- A large upload doesn't fill the memory: parts are written to temporary files as they arrive.
+  `transferTo` moves that file where it can, and otherwise copies it.
+- Temporary files are removed when the request ends. A `MultipartFile` kept longer can't be
+  read any more, so save what you need in the handler.
+- Like Spring's, a `MultipartFile` is moved once: a second `transferTo` of one that was in a
+  temporary file raises `IllegalStateException`. There is no `getBytes()`.
+
+### Parts and fields
+
+- A `MultipartFile` without an annotation is the same as `@RequestParam`.
+  `List<MultipartFile>` gets all files of one name.
+- A file is required unless you say `required = false`; then it is `null` when it is missing.
+- Ordinary form fields of the body are parameters, so `@RequestParam` and
+  `request.getParameter` read them as they read the query string.
+- `@RequestPart` with any other type reads the part as [JSON](#json), and `@Valid` checks it.
+  A `String` gets the text as it is. A [`BindingResult`](#using-the-errors) can follow it.
+
+| The request | Answer | Exception |
+| --- | --- | --- |
+| A required part is missing | `400` | `MissingServletRequestPartException` |
+| It isn't multipart, but the handler needs a part | `500` | `MultipartException` |
+| The body is malformed | `400` | `MultipartException` |
+| Over a limit | `413` | `MaxUploadSizeExceededException`, a `MultipartException` |
+
+[`@ExceptionHandler`](#exceptionhandler) methods get these. As in Spring, the body is read
+before the handler method is chosen, so for a malformed or too large body only a
+`@RestControllerAdvice` is asked, not the controller.
+
+### Limits
+
+| Setting | Default | Limit on |
+| --- | --- | --- |
+| `coil.servlet.multipart.max-file-size` | `1MB` | Each part |
+| `coil.servlet.multipart.max-request-size` | `10MB` | The whole body |
+| `coil.servlet.multipart.file-size-threshold` | `0B` | How much of a file is kept in memory before it goes to disk |
+| `coil.servlet.multipart.location` | the system's | The directory for temporary files |
+| `server.tomcat.max-part-count` | `50` | Files and fields in one request |
+| `server.tomcat.max-part-header-size` | `512B` | The headers of one part |
+| `server.tomcat.max-http-form-post-size` | `2MB` | All fields that aren't files, together. Also any body that isn't multipart |
+| `server.tomcat.max-swallow-size` | `2MB` | How much of a refused body is read and dropped to keep the connection |
+| `server.tomcat.connection-timeout` | `60s` | How long an upload may stall before it is answered `408` |
+
+Sizes are written as Spring's `DataSize`: `512KB`, `500MB`, `2GB`, or a number of bytes.
+`-1` means no limit. To accept videos:
+
+```toml
+[coil.servlet.multipart]
+max-file-size = "2GB"
+max-request-size = "2GB"
+location = "uploads-tmp"
+```
+
+`transferTo` can only move a file within one file system, so put `location` on the same one as
+the place where you save the files. The directory must exist.
 
 ## Responses
 
@@ -162,6 +309,8 @@ They are in `coil.data`.
 | `String` | `200`, `text/plain;charset=UTF-8` |
 | Anything else | `200`, `application/json` |
 | `ResponseEntity<T>` | The status, headers and body you set |
+| `Resource`, `FileSystemResource` | [The file](#files), in pieces or in whole |
+| `StreamingResponseBody` | [What your code writes](#streaming), as it writes it |
 
 ### `ResponseEntity`
 
@@ -180,6 +329,195 @@ ResponseEntity<String> d = new ResponseEntity<>("made", 201).header("Location", 
 A handler has one type of body. If failures need a body too, such as an error message, return
 a class with fields for both cases. `ResponseEntity<Object>` doesn't work for this, as the
 next section explains.
+
+### Files
+
+Return a `Resource` to send a file. `FileSystemResource` is the one in
+[`coil.io`](standard-library.md#files-and-streams), and you can implement `Resource` yourself.
+
+```java
+// src/shop/VideoController.cl
+module shop;
+
+import coil.io.FileSystemResource;
+import coil.io.Path;
+import coil.io.Resource;
+import coil.web.PathVariable;
+import coil.web.RestController;
+import coil.web.httpMethod.Get;
+
+@RestController
+public class VideoController {
+    private Path videos = Path.of("videos");
+
+    @Get("/videos/{name}")
+    public Resource video(@PathVariable String name) {
+        return new FileSystemResource(videos.resolve(name));
+    }
+}
+```
+
+**Check a name that comes from the client** before you use it in a path: with `..` it can leave
+your directory. Compare `path.normalize().startsWith(directory)`.
+
+`ResponseEntity<Resource>` adds a status and headers:
+
+```java
+Resource report = new FileSystemResource("report.pdf");
+return ResponseEntity.ok(report).header("Content-Disposition", "attachment");
+```
+
+- **`Content-Type`** comes from `produces`, else from a `Content-Type` header that you set, else
+  from the extension of the file name. An unknown extension gives `application/octet-stream`.
+- **Ranges** work, so that players can seek. `Range: bytes=0-99`, `bytes=100-` and `bytes=-100`
+  are answered with `206` and `Content-Range`. A range outside the file, or one that can't be
+  read, gets `416`. A request for several ranges gets the whole file with `200`. Ranges apply
+  only to responses with status `200`.
+- **`HEAD`** gets the headers without the body.
+- **Caching**: with `.eTag(version)` or `.lastModified(instant)`, a request whose
+  `If-None-Match` or `If-Modified-Since` matches gets `304`, and `If-Range` is honoured. Without
+  them, every request gets the file.
+- **A missing file** throws `FileNotFoundException` before anything is sent. It is handled like
+  [any exception](#errors), so by default the answer is `500`. Check `exists()` to answer `404`.
+- The file is read as it is sent, never all at once, and sending it doesn't keep a
+  [thread](#threads) busy.
+
+### Static folders
+
+A [`WebMvcConfigurer`](#global-mappings) can serve a folder, as in Spring:
+
+```java
+// src/shop/MediaConfig.cl
+module shop;
+
+import coil.boot.Configuration;
+import coil.web.ResourceHandlerRegistry;
+import coil.web.WebMvcConfigurer;
+
+@Configuration
+public class MediaConfig implements WebMvcConfigurer {
+    @Override
+    public void addResourceHandlers(ResourceHandlerRegistry registry) {
+        registry.addResourceHandler("/media/**")
+            .addResourceLocations("file:/srv/media/")
+            .setCachePeriod(3600);
+    }
+}
+```
+
+`GET /media/films/a.mp4` now sends `/srv/media/films/a.mp4`.
+
+- **Locations** are `file:` URLs or plain paths; a relative one is relative to the working
+  directory. There is no `classpath:`: it stops the application at startup. With several
+  locations, the first that has the file answers.
+- **Patterns**: what the first wildcard and everything after it matched is the file's path.
+  `addResourceHandler` takes several patterns. Of two handlers that match, the one with the longer
+  literal start wins.
+- **Controllers win.** A folder is used only for paths that no route has.
+- Only files are served, to `GET` and `HEAD`. Other methods on a file get `405`, a directory or a
+  missing file `404` (`NoResourceFoundException`).
+- Files are sent [as other files are](#files): with `Content-Type` from the extension, ranges,
+  `Last-Modified` and `If-Modified-Since`, without keeping a thread busy.
+- `setCachePeriod(seconds)` sends `Cache-Control: max-age=`*seconds*, or `no-store` for `0`.
+  Without it, no `Cache-Control` is sent, unless [web security](security.md) adds its own.
+- [Security rules](security.md) and [CORS](#cors) apply to these paths as to any other.
+
+**The path of a file must be written exactly.** So that a rule for `/media/private/**` can't be
+passed by naming a file in another way, Coil answers `404` to:
+
+- `.` and `..`, also percent-encoded, and encoded `/` and `\`;
+- a name in another case than the folder has it, also on Windows and macOS, where the file system
+  ignores case;
+- on Windows, short names (`PRIVAT~1`), names that end in a dot or a space, `:` (drives and
+  alternate data streams), wildcards and device names such as `NUL` or `CON.txt`.
+
+**Symbolic links and junctions are followed**, as Spring follows them, also out of the folder.
+Don't serve a folder that others can create links in. A link also gets no protection from a rule
+for where it leads: the rules see the path in the request.
+
+### Streaming
+
+A `StreamingResponseBody` writes the body itself, for content that is made as it is sent or is
+too large to hold in memory.
+
+```java
+// src/shop/ExportController.cl
+module shop;
+
+import coil.web.RestController;
+import coil.web.StreamingResponseBody;
+import coil.web.httpMethod.Get;
+
+@RestController
+public class ExportController {
+    @Get(value = "/numbers.csv", produces = "text/csv")
+    public StreamingResponseBody numbers() {
+        return out -> {
+            for (Int i = 0; i < 1000000; i++) out.write(i + "\n");
+        };
+    }
+}
+```
+
+- It runs after your handler and the [filters](security.md#filters) have returned, on the same
+  thread, with the same user. It keeps that thread until it is done. The lock of a
+  [component](#threads) isn't held while it runs.
+- Data is sent in chunks of about 8 KB, and whenever you call `out.flush()`.
+- **An exception before the first chunk is sent** gives a normal error response, so
+  `@ExceptionHandler` applies. **A later one** closes the connection with the response unfinished,
+  and the client can tell.
+- **When the client has gone**, `write` throws `IOException`. Let it leave your method, or use
+  [`try` with resources](language.md#try-with-resources), to close what you have opened.
+- `HEAD` doesn't run it.
+
+#### A process's output
+
+To send what another program writes while it writes it, [start it](standard-library.md#processes)
+in the body and copy its output with `transferTo`:
+
+```java
+// src/shop/LiveController.cl
+module shop;
+
+import coil.Logger;
+import coil.lang.IOException;
+import coil.lang.Process;
+import coil.lang.ProcessBuilder;
+import coil.util.concurrent.Permit;
+import coil.util.concurrent.Semaphore;
+import coil.web.PathVariable;
+import coil.web.RestController;
+import coil.web.StreamingResponseBody;
+import coil.web.httpMethod.Get;
+
+@Logger
+@RestController
+public class LiveController {
+    private final Semaphore transcodes = new Semaphore(2);
+
+    @Get(value = "/live/{id}", produces = "video/mp4")
+    public StreamingResponseBody live(@PathVariable Int id) {
+        return out -> {
+            ProcessBuilder ffmpeg = new ProcessBuilder("ffmpeg", "-v", "error", "-nostdin",
+                "-i", "videos/" + id + ".mkv", "-c:v", "libx264", "-c:a", "aac",
+                "-movflags", "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1");
+            ffmpeg.redirectError(ProcessBuilder.Redirect.DISCARD);
+            try (Permit permit = transcodes.acquirePermit(); Process p = ffmpeg.start()) {
+                p.getInputStream().transferTo(out);
+            } catch (Exception e) {
+                log.info("stream {} ended: {}", id, e.getMessage());
+            }
+        };
+    }
+}
+```
+
+When the client goes away, the next write throws `IOException`. `try` with resources then ends
+ffmpeg and gives the permit back before the `catch` runs, and the thread is free again. A client
+that leaves is noticed only when something is written to it.
+
+Take the permit in the body, as here, and not before it: the body doesn't run for a `HEAD` request,
+and a permit taken earlier would never be given back.
 
 ## JSON
 
@@ -296,6 +634,10 @@ public class Book {
 - Invalid JSON, or a value of the wrong type, answers `400`. The reason is logged but not
   sent.
 - The `Content-Type` of the request isn't checked.
+
+`@RequestBody JsonNode` reads a body of any shape, and a handler can return a `JsonNode`, `ObjectNode`
+or `ArrayNode`. See [`ObjectMapper`](standard-library.md#json) for them, and for reading and writing
+JSON yourself.
 
 ## Validation
 
@@ -556,7 +898,7 @@ compile error.
 ### Global mappings
 
 A `@Configuration` class that implements `WebMvcConfigurer` sets CORS for paths, whichever
-handler serves them:
+handler serves them (it can also serve [static folders](#static-folders)):
 
 ```java
 import coil.boot.Configuration;
@@ -593,14 +935,347 @@ matches the path is used. A handler's `@CrossOrigin` adds to it.
 With [web security](security.md#cors), configure CORS there too, as preflight requests don't
 log in.
 
+## Calling other services
+
+`coil.web.RestClient` sends HTTP and HTTPS requests, as Spring's does.
+
+```java
+// src/shop/Stock.cl
+module shop;
+
+import coil.boot.Autowired;
+import coil.boot.Component;
+import coil.json.TypeReference;
+import coil.util.Duration;
+import coil.util.List;
+import coil.util.Map;
+import coil.web.MediaType;
+import coil.web.RestClient;
+
+record Item(String name, Int count) {}
+
+@Component
+public class Stock {
+    private final RestClient client;
+
+    @Autowired
+    public Stock(RestClient.Builder builder) {
+        this.client = builder
+            .baseUrl("https://stock.example.com/api")
+            .defaultHeader("X-Shop", "north")
+            .readTimeout(Duration.ofSeconds(5))
+            .build();
+    }
+
+    public List<Item> items(String shelf) {
+        return client.get()
+            .uri("/shelves/{shelf}/items", shelf)
+            .retrieve()
+            .body(new TypeReference<List<Item>>() {});
+    }
+
+    public Item add(Item item, String token) {
+        return client.post()
+            .uri("/items")
+            .header("Authorization", "Bearer " + token)
+            .body(item)
+            .retrieve()
+            .body(Item.class);
+    }
+
+    public Int order(String name) {
+        return client.post()
+            .uri("/orders")
+            .contentType(MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+            .body(Map.of("item", name))
+            .retrieve()
+            .toBodilessEntity()
+            .getStatusCode();
+    }
+
+    public Item find(String name) {
+        try {
+            return client.get().uri("/items/{name}", name).retrieve().body(Item.class);
+        } catch (HttpClientErrorException e) {
+            if (e.getStatusCode() == 404) {
+                return null;
+            }
+            throw e;
+        }
+    }
+}
+```
+
+- **Making one.** `RestClient.create()`, `RestClient.create(baseUrl)`, or
+  `RestClient.builder()` with `baseUrl`, `defaultHeader`, `connectTimeout`, `readTimeout`,
+  `maxResponseSize` and `build`. A component can have a `RestClient.Builder` injected. A
+  `RestClient` never changes, and calls through it run at the same time.
+- **Requests** start with `get`, `head`, `post`, `put`, `patch`, `delete` or
+  `method(HttpMethod)`, then `uri`, `header`, `accept`, `contentType` and `body`. Each `{name}`
+  in `uri` is filled with the next argument, percent-encoded, so a value can't add to the path
+  or the query.
+- **Bodies.** A `String` is sent as it is, with `text/plain` unless you give a content type. A
+  `Map<String, String>` with the form content type is sent as a form. Anything else is written
+  as [JSON](#json).
+- **Answers.** `retrieve()` sends the request when you then call `body`, `toEntity` or
+  `toBodilessEntity`. Name a class, `Item.class`, or a generic type with
+  `new TypeReference<List<Item>>() {}`. An empty body is `null`.
+- **A 4xx or 5xx answer** throws `HttpClientErrorException` or `HttpServerErrorException`.
+  Both are `RestClientResponseException`s, with `getStatusCode()`,
+  `getResponseBodyAsString()` and `getResponseHeaders()`.
+  `onStatus(status -> status == 404, answer -> ...)` handles a status yourself: if the handler
+  returns, the call goes on with the answer.
+- **No answer** (no connection, a timeout, a certificate that doesn't check out) throws
+  `ResourceAccessException`. A body that can't be read as asked throws `RestClientException`,
+  the parent of them all. None of these is checked.
+- **Limits.** Connecting and reading time out after 30 seconds, and an answer may have 16 MB.
+- **Connections** are kept open for up to 30 seconds and used again. A request is sent a second
+  time only if a kept connection was closed and the server can't have acted on it, or the
+  method may be repeated.
+- **Redirects** are followed for `GET`, but never from `https` to `http`, and no header goes
+  to another origin.
+- HTTPS needs TLS 1.3. The system's certificate authorities are trusted, or those in the file
+  that `SSL_CERT_FILE` names.
+
+## WebSockets
+
+`coil.web.socket` has Spring's raw WebSocket API: a handler for the messages, and a
+`WebSocketConfigurer` that gives it a path. There is no `@EnableWebSocket`; a component that
+implements `WebSocketConfigurer` is enough. This is a chat in which everyone sees every message:
+
+```java
+// src/shop/ChatConfig.cl
+module shop;
+
+import coil.boot.Autowired;
+import coil.boot.Configuration;
+import coil.web.socket.WebSocketConfigurer;
+import coil.web.socket.WebSocketHandlerRegistry;
+
+@Configuration
+public class ChatConfig implements WebSocketConfigurer {
+    @Autowired
+    private ChatHandler chat;
+
+    @Autowired
+    private NameInterceptor names;
+
+    @Override
+    public void registerWebSocketHandlers(WebSocketHandlerRegistry registry) {
+        registry.addHandler(chat, "/chat")
+            .addInterceptors(names)
+            .setAllowedOrigins("https://shop.example.com");
+    }
+}
+```
+
+```java
+// src/shop/NameInterceptor.cl
+module shop;
+
+import coil.boot.Component;
+import coil.http.Request;
+import coil.http.Response;
+import coil.lang.Exception;
+import coil.web.socket.HandshakeInterceptor;
+import coil.web.socket.WebSocketAttributes;
+import coil.web.socket.WebSocketHandler;
+
+// The handshake is an HTTP request: /chat?name=ann
+@Component
+public class NameInterceptor implements HandshakeInterceptor {
+    public Boolean beforeHandshake(Request request, Response response, WebSocketHandler handler,
+                                   WebSocketAttributes attributes) throws Exception {
+        String name = request.getParameter("name");
+        if (name == null || name.isBlank()) {
+            response.setStatus(401);
+            return false;
+        }
+        attributes.put("name", name);
+        return true;
+    }
+
+    public void afterHandshake(Request request, Response response, WebSocketHandler handler, Exception exception)
+            throws Exception {}
+}
+```
+
+```java
+// src/shop/ChatHandler.cl
+module shop;
+
+import coil.boot.Component;
+import coil.lang.Exception;
+import coil.lang.IOException;
+import coil.util.Map;
+import coil.web.socket.CloseStatus;
+import coil.web.socket.ConcurrentWebSocketSessionDecorator;
+import coil.web.socket.TextMessage;
+import coil.web.socket.TextWebSocketHandler;
+import coil.web.socket.WebSocketSession;
+
+@Component
+public class ChatHandler extends TextWebSocketHandler {
+    private Map<String, WebSocketSession> sessions = new Map<>();
+
+    @Override
+    public void afterConnectionEstablished(WebSocketSession session) throws Exception {
+        // At most 10 seconds and 256 KB behind, or the client is disconnected.
+        sessions.put(session.getId(), new ConcurrentWebSocketSessionDecorator(session, 10000, 256 * 1024));
+        broadcast(name(session) + " joined");
+    }
+
+    @Override
+    protected void handleTextMessage(WebSocketSession session, TextMessage message) throws Exception {
+        if (message.getPayload().equals("/quit")) {
+            session.close(CloseStatus.NORMAL.withReason("bye"));
+            return;
+        }
+        broadcast(name(session) + ": " + message.getPayload());
+    }
+
+    @Override
+    public void afterConnectionClosed(WebSocketSession session, CloseStatus status) throws Exception {
+        sessions.remove(session.getId());
+        broadcast(name(session) + " left (" + status.getCode() + ")");
+    }
+
+    private String name(WebSocketSession session) {
+        return "" + session.getAttributes().get("name");
+    }
+
+    private void broadcast(String line) {
+        for (WebSocketSession session : sessions.values()) {
+            try {
+                if (session.isOpen()) session.sendMessage(new TextMessage(line));
+            } catch (IOException e) {
+                sessions.remove(session.getId()); // gone; afterConnectionClosed follows
+            }
+        }
+    }
+}
+```
+
+### Registering handlers
+
+- `registry.addHandler(handler, "/path", ...)` takes one or more paths. They may have `*` and
+  `**`, as in `"/rooms/*"`. A handler or interceptor that is a component is the component itself,
+  not a copy.
+- `addInterceptors` takes up to four `HandshakeInterceptor`s at a time.
+  `beforeHandshake` returning `false` refuses the client, with the status that it set on the
+  `response`. What it puts in `attributes` is in `session.getAttributes()`.
+- **Origin.** Browsers don't apply [CORS](#cors) to WebSockets, so the server checks the
+  `Origin` header itself. By default only pages of the server's own origin may connect, and
+  others get `403`. `setAllowedOrigins("https://shop.example.com")` or
+  `setAllowedOriginPatterns("https://*.example.com")` let others in besides; `"*"` allows any
+  page. A client that sends no `Origin`, as programs other than browsers don't, is let in.
+- A handler that implements `SubProtocolCapable` has `getSubProtocols()`; the first that the
+  client offers is used, and `session.getAcceptedProtocol()` names it.
+
+### Handlers
+
+Extend `TextWebSocketHandler` and override what you need: `afterConnectionEstablished`,
+`handleTextMessage`, `handlePongMessage`, `handleTransportError` and `afterConnectionClosed`.
+Or implement `WebSocketHandler`, which has `handleMessage` in place of the two `handle...Message`
+methods. All of them may throw. An exception is logged and closes the session with `1011`.
+`afterConnectionClosed` is called exactly once for every session that was established.
+
+There are no byte arrays in Coil, so a binary message closes the session with `1003`.
+
+### Sessions
+
+A `WebSocketSession` is a handle: copies are the same session, and it can be a map value, a
+field, or used by a lambda on any thread, such as one of a [timer](applications.md#timers) or an
+[`@Async` method](applications.md#asynchronous-methods).
+
+| Method | |
+| --- | --- |
+| `getId()`, `getUri()`, `getRemoteAddress()` | `getUri` is the path with the query |
+| `getHandshakeHeaders()`, `getHandshakeHeader(name)` | The headers of the handshake |
+| `getPrincipal()` | Who [logged in](security.md#websockets), or `null` |
+| `getAttributes()` | The session's own `WebSocketAttributes`: `get`, `getOrDefault`, `put`, `remove`, `containsKey`, `size`, `isEmpty`, `keySet`. It is shared, not a `Map` copy, and safe to use from several threads |
+| `sendMessage(message)` | A `TextMessage`, `PingMessage` or `PongMessage`. Throws `IOException` if the connection is broken, and `IllegalStateException` once the session is closed |
+| `isOpen()`, `close()`, `close(status)` | `afterConnectionClosed` is called afterwards, on another thread |
+| `setTextMessageSizeLimit(n)` | The largest message this session accepts, in bytes |
+
+### Slow clients
+
+`sendMessage` on a plain session returns when the message is handed to the network. A client
+that doesn't read makes it wait, for up to 20 seconds, after which the session is closed and
+`IOException` thrown, as with Tomcat. In a broadcast that holds up everyone else.
+
+`new ConcurrentWebSocketSessionDecorator(session, sendTimeLimit, bufferSizeLimit)` is a session
+whose `sendMessage` never waits: messages queue until the client takes them. When a send has
+taken longer than `sendTimeLimit` milliseconds, or more than `bufferSizeLimit` bytes are queued,
+the session is closed with `CloseStatus.SESSION_NOT_RELIABLE` (4500) and `sendMessage` throws
+`SessionLimitExceededException`, which needs no `catch`. With a fourth argument,
+`ConcurrentWebSocketSessionDecorator.OverflowStrategy.DROP`, a full buffer drops the oldest
+queued messages and keeps the session; the time limit still applies. The limits are checked when
+a message is sent.
+
+### Close codes
+
+`CloseStatus` has Spring's constants, and `new CloseStatus(4001, "reason")` makes your own.
+`afterConnectionClosed` gets these from the server:
+
+| Code | When |
+| --- | --- |
+| `1000` and others | What the client, or your `close`, sent |
+| `1001` | The server is shutting down |
+| `1002`, `1007` | The client broke the protocol, or sent text that isn't UTF-8 |
+| `1003` | A binary message |
+| `1005` | The client closed without a code |
+| `1006` | The connection was lost, or a plain send gave up; `handleTransportError` is called first |
+| `1009` | A message over the size limit |
+| `1011` | A handler threw |
+| `4500` | A decorator's limit |
+
+### Limits
+
+- A message may have **8192 bytes**, as in Tomcat. Raise it for a session with
+  `session.setTextMessageSizeLimit`, or for all of them with
+  `server.servlet.context-parameters.org.apache.tomcat.websocket.textBufferSize`.
+- A handler that falls behind doesn't make the server store more and more: after 64 waiting
+  messages, or 64 KB (twice the size limit, if that is more), the server stops reading from that
+  client until the handler catches up.
+- Extensions, such as compression, aren't negotiated.
+- The server sends no pings by itself. `session.sendMessage(new PingMessage())`, for instance
+  from a [`@Scheduled` method](applications.md#scheduled-methods), finds clients that have gone
+  without closing.
+- On shutdown every session is closed with `1001`.
+
+### WebSockets and threads
+
+- An open connection holds no thread, so thousands of idle ones are cheap.
+- Callbacks run on the [request threads](#threads). Those of one session run one at a time and
+  in order; those of different sessions run at the same time. A handler that blocks keeps its
+  thread until it returns.
+- A handler or interceptor whose methods change its fields, such as the map of sessions above,
+  is [locked like a component](#threads): its callbacks for all sessions run one at a time. Keep
+  them short, and send through a decorator, or one slow client holds up all the others.
+- `close()` and a failing `sendMessage` don't call your callbacks on the calling thread, so they
+  are safe to use while iterating over your sessions.
+
 ## The server
 
 - It speaks HTTP/1.1 with keep-alive. There is no HTTPS, so put a reverse proxy such as nginx
   in front of it.
+- **Uploads and large bodies are read after the filters.** A multipart body, or one over
+  64 KB, is read only when the [security chain and the filters](security.md#filters) have let
+  the request through, so a client without access gets `401`, `403` or `404` and nothing is
+  written. `Expect: 100-continue` is answered when the body is wanted.
+- Such a body is read by the thread that handles the request. At most half of
+  [`server.threads.max`](#threads) read one at the same time, so slow uploads can't use every
+  thread. Others wait, and get `503` after 60 seconds. An upload that stalls for
+  `server.tomcat.connection-timeout`, or stays under 1 KB a second after the first minute, gets
+  `408`. Bodies that have arrived in whole don't wait.
+- A [`FileSystemResource`](#files) and a file of a [static folder](#static-folders) are sent by the
+  server itself, so slow downloads don't keep threads busy. A stream, or a `Resource` of your own,
+  holds its thread until it ends. A client that accepts no data for 60 seconds is disconnected.
 - Set the port and address with `server.port` and `server.address`. See
   [all settings](applications.md#settings-that-coil-reads).
-- Ctrl+C or `SIGTERM` lets the current requests finish, for up to 30 seconds, then closes the
-  application.
+- Ctrl+C or `SIGTERM` lets the current requests and downloads finish, for up to 30 seconds, then
+  closes the application.
 
 ### Threads
 

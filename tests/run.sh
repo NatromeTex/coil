@@ -302,7 +302,7 @@ mask() {
 # to the same log directory, and servers on the default port.
 needs_part_1() {
     case $1 in
-        examples/00_hello|examples/02_modules|tests/run/repositories|tests/run/relations|tests/run/logs_*) return 0 ;;
+        examples/00_hello|examples/02_modules|tests/run/repositories|tests/run/relations|tests/run/entity_indexes|tests/run/logs_*) return 0 ;;
     esac
     grep -Eq '^ *port *= *8080' "$1/application.toml" && return 0
     ! grep -Eq '^ *port *=' "$1/application.toml" && grep -rqE '@RestController|@EnableWebSecurity' "$1/src"
@@ -471,7 +471,7 @@ if shared data; then
     }
     # Built once for all servers, two at a time; copies, as other tests use
     # the same build directories.
-    data_programs=(repositories relations entity_columns entity_inheritance)
+    data_programs=(repositories relations entity_columns entity_inheritance entity_indexes)
     data_bin=$data_out/bin
     rm -rf "$data_bin"
     mkdir -p "$data_bin"
@@ -486,6 +486,7 @@ if shared data; then
             pids+=($!)
             [ $((${#pids[@]} % 2)) = 0 ] && wait "${pids[@]}"
         done
+        wait "${pids[@]}" # the last may not have had a pair
     fi
     data_server() { # <label> <url> <port>
         if (exec 3<>"/dev/tcp/127.0.0.1/$3") 2>/dev/null; then
@@ -498,6 +499,22 @@ if shared data; then
     }
     data_server postgresql "${COIL_TEST_PG_URL:-jdbc:postgresql://127.0.0.1:5432/coil_test?user=coil&password=coil}" 5432
     data_server mysql "${COIL_TEST_MYSQL_URL:-jdbc:mysql://127.0.0.1:3306/coil_test?user=coil&password=coil&allowPublicKeyRetrieval=true}" 3306
+fi
+
+# Connections that the HTTP client keeps.
+if mine net/pool_test; then
+    pool_cxx=${CXX:-g++} pool_libs=()
+    [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1 && pool_cxx="$COIL c++"
+    [ $windows = 1 ] && pool_libs=(-lws2_32)
+    pool_dir=$(mktemp -d build/pool-XXXXXX)
+    if $pool_cxx -std=c++17 -O1 -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime/include tests/net/pool_test.cpp \
+        -o "$pool_dir/pool_test" ${pool_libs[@]+"${pool_libs[@]}"} 2>"$tmp" && "$pool_dir/pool_test" >"$tmp" 2>&1; then
+        ok
+    else
+        bad "tests/net/pool_test.cpp"
+        head -30 "$tmp"
+    fi
+    rm -rf "$pool_dir"
 fi
 
 # The HTTPS client, against OpenSSL's server.
@@ -522,6 +539,109 @@ if mine https; then
         echo "SKIP: https (needs OpenSSL 1.1.1 or later)"
     fi
 fi
+
+# The multipart parser and chunk decoder, with input split at every offset.
+if mine net/multipart; then
+    multipart_cxx=${CXX:-g++} multipart_libs=()
+    [ -z "${CXX:-}" ] && "$COIL" c++ --version >/dev/null 2>&1 && multipart_cxx="$COIL c++"
+    [ $windows = 1 ] && multipart_libs=(-lws2_32)
+    mkdir -p build
+    multipart_dir=$(mktemp -d build/net-XXXXXX)
+    if ! $multipart_cxx -std=c++17 -O1 -Wall -Wextra -Wpedantic -Werror -pthread -Iruntime/include \
+        tests/net/multipart_test.cpp -o "$multipart_dir/multipart_test" \
+        ${multipart_libs[@]+"${multipart_libs[@]}"} 2>"$tmp"; then
+        bad "tests/net/multipart_test.cpp does not compile"
+        head -30 "$tmp"
+    elif "$multipart_dir/multipart_test" >"$tmp" 2>&1 </dev/null; then
+        ok
+    else
+        bad "net/multipart"
+        cat "$tmp"
+    fi
+    rm -rf "$multipart_dir"
+fi
+
+# Uploads: filters before the body, limits, temporary files (tests/net/uploads.py).
+if mine net/uploads; then
+    if python3 -c '' </dev/null 2>/dev/null; then
+        uploads_server=tests/net/uploads/build/uploads_server
+        [ $windows = 1 ] && uploads_server+=.exe
+        if ! COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror" "$COIL" build tests/net/uploads >"$tmp" 2>&1; then
+            bad "build tests/net/uploads"
+            cat "$tmp"
+        elif python3 -I tests/net/uploads.py "$uploads_server" >"$tmp" 2>&1 </dev/null; then
+            ok
+        else
+            bad "net/uploads"
+            cat "$tmp"
+        fi
+    else
+        echo "SKIP: net/uploads (needs python3)"
+    fi
+fi
+
+# WebSockets: the protocol, slow and lost clients, shutdown (tests/net/websocket.py).
+if mine net/websocket; then
+    if python3 -c '' </dev/null 2>/dev/null; then
+        websocket_server=tests/net/websocket/build/websocket_server
+        [ $windows = 1 ] && websocket_server+=.exe
+        if ! COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror" "$COIL" build tests/net/websocket >"$tmp" 2>&1; then
+            bad "build tests/net/websocket"
+            cat "$tmp"
+        elif python3 -I tests/net/websocket.py "$websocket_server" >"$tmp" 2>&1 </dev/null; then
+            ok
+        else
+            bad "net/websocket"
+            cat "$tmp"
+        fi
+    else
+        echo "SKIP: net/websocket (needs python3)"
+    fi
+fi
+
+# The server: slow downloads, streams whose client goes away (tests/net/files.py).
+if mine net/files; then
+    if python3 -c '' </dev/null 2>/dev/null; then
+        files_server=tests/net/files/build/files_server
+        [ $windows = 1 ] && files_server+=.exe
+        if ! COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror" "$COIL" build tests/net/files >"$tmp" 2>&1; then
+            bad "build tests/net/files"
+            cat "$tmp"
+        elif python3 -I tests/net/files.py "$files_server" >"$tmp" 2>&1 </dev/null; then
+            ok
+        else
+            bad "net/files"
+            cat "$tmp"
+        fi
+    else
+        echo "SKIP: net/files (needs python3)"
+    fi
+fi
+
+# Child processes in a server, and static folders (tests/net/process.py, static.py).
+for server in process static; do
+    mine "net/$server" || continue
+    if ! python3 -c '' </dev/null 2>/dev/null; then
+        echo "SKIP: net/$server (needs python3)"
+        continue
+    fi
+    built=()
+    projects=($server)
+    [ $server = static ] && projects+=(static_only)
+    for project in "${projects[@]}"; do
+        name=$(sed -n 's/^name = "\(.*\)"/\1/p' tests/net/$project/application.toml)
+        [ $windows = 1 ] && name+=.exe
+        built+=("tests/net/$project/build/$name")
+        COIL_CXXFLAGS="-Wall -Wextra -Wpedantic -Werror" "$COIL" build tests/net/$project >"$tmp" 2>&1 ||
+            { bad "build tests/net/$project"; cat "$tmp"; }
+    done
+    if python3 -I tests/net/$server.py "${built[@]}" >"$tmp" 2>&1 </dev/null; then
+        ok
+    else
+        bad "net/$server"
+        cat "$tmp"
+    fi
+done
 
 # [logs]: rotation and retention, with made-up times.
 if shared logs; then

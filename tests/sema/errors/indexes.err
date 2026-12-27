@@ -1,0 +1,88 @@
+tests/sema/errors/indexes/src/e/Indexes.cl:88:1: error: annotation '@Index' cannot be used on a class
+   88 | @Index(columnList = "id") @UniqueConstraint(columnNames = "id") class Lost {
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:88:27: error: annotation '@UniqueConstraint' cannot be used on a class
+   88 | @Index(columnList = "id") @UniqueConstraint(columnNames = "id") class Lost {
+      |                           ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:89:5: error: annotation '@Index' cannot be used on a field
+   89 |     @Index(columnList = "x") Int x;
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:67:49: error: Unable to create unique constraint on table 'again_users': database column 'users' not found (it has again_id, users_id)
+   67 |     @ManyToMany @JoinTable(uniqueConstraints = {@UniqueConstraint(columnNames = {"again_id", "users"}),
+      |                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:30:29: error: Unable to create unique constraint on table 'chats': database column 'createdAt' not found; the column of field 'createdAt' is 'created_at'
+   30 |        uniqueConstraints = {@UniqueConstraint(columnNames = {"createdAt"}),
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:31:29: error: Unable to create unique constraint on table 'chats': database column 'userA' not found; the column of field 'userA' is 'user_a_id'
+   31 |                             @UniqueConstraint(columnNames = {"userA"}),
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:32:29: error: Unable to create unique constraint on table 'chats': database column 'place' not found; the columns of field 'place' are 'town_name', 'street'
+   32 |                             @UniqueConstraint(columnNames = {"place"}),
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:33:29: error: Unable to create unique constraint on table 'chats': database column 'nothing' not found (it has id, created_at, user_a_id, town_name, street)
+   33 |                             @UniqueConstraint(columnNames = "nothing")},
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:34:18: error: Unable to create index on table 'chats': database column 'place.townName' not found; the column of field 'place.townName' is 'town_name'
+   34 |        indexes = @Index(columnList = "place.townName"))
+      |                  ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:44:29: error: @UniqueConstraint needs at least one column
+   44 | @Table(uniqueConstraints = {@UniqueConstraint(columnNames = {}),
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:45:29: error: @UniqueConstraint names column 'a' twice
+   45 |                             @UniqueConstraint(columnNames = {"a", "A"}),
+      |                             ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:46:29: error: @UniqueConstraint needs columnNames = {...}
+   46 |                             @UniqueConstraint},
+      |                             ^~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:47:19: error: @Index has an empty column in columnList ""
+   47 |        indexes = {@Index(columnList = ""),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:48:19: error: @Index has an empty column in columnList "a,,b"
+   48 |                   @Index(columnList = "a,,b"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:49:19: error: @Index columnList "a DOWN": only ASC or DESC can follow column 'a'
+   49 |                   @Index(columnList = "a DOWN"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:50:19: error: @Index columnList "a desc b": only ASC or DESC can follow column 'a'
+   50 |                   @Index(columnList = "a desc b"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:51:19: error: @Index names column 'a' twice
+   51 |                   @Index(columnList = "a, a desc"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:52:19: error: @Index needs columnList = "..."
+   52 |                   @Index(name = "no_columns")})
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:60:19: error: @Index name 'a_name_that_is_longer_than_the_sixty_four_characters_that_a_database_takes' is longer than 63 characters
+   60 |                   @Index(name = "a_name_that_is_longer_than_the_sixty_four_characters_that_a_database_takes", columnList = "a")})
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:74:8: error: @Table argument 'uniqueConstraints' must be a @UniqueConstraint
+   74 | @Table(uniqueConstraints = @Index(columnList = "id"),
+      |        ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:75:19: error: @Table argument 'indexes' must be an @Index
+   75 |        indexes = {"id", @Index(columns = "id"), @Index(columnList = "id", unique = 1)})
+      |                   ^~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:75:32: error: @Index has no argument 'columns' (it takes name, columnList or unique)
+   75 |        indexes = {"id", @Index(columns = "id"), @Index(columnList = "id", unique = 1)})
+      |                                ^~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:75:84: error: @Index argument 'unique' must be true or false
+   75 |        indexes = {"id", @Index(columns = "id"), @Index(columnList = "id", unique = 1)})
+      |                                                                                    ^
+tests/sema/errors/indexes/src/e/Indexes.cl:81:28: error: @UniqueConstraint names columns of the tables 'note' and 'photo': with InheritanceType.JOINED they are in different tables
+   81 | @Table(uniqueConstraints = @UniqueConstraint(columnNames = {"room", "url"}))
+      |                            ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:85:1: error: 'e.Shape' has no table for constraints and indexes: with InheritanceType.TABLE_PER_CLASS, declare them on its subclasses
+   85 | @Table(indexes = @Index(columnList = "id"))
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:68:49: error: there is already a unique constraint or index called 'ix_a'; name this one otherwise
+   68 |                                                 @UniqueConstraint(name = "ix_a", columnNames = "users_id")})
+      |                                                 ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:57:19: error: there is already a unique constraint or index called 'ix_a'; name this one otherwise
+   57 | @Table(indexes = {@Index(name = "ix_a", columnList = "a"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:58:19: error: there is already a unique constraint or index called 'IX_A'; name this one otherwise
+   58 |                   @Index(name = "IX_A", columnList = "b"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/indexes/src/e/Indexes.cl:59:19: error: there is already a table called 'chats'; name this one otherwise
+   59 |                   @Index(name = "chats", columnList = "a, b"),
+      |                   ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+coil: 29 errors

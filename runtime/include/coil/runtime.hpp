@@ -323,11 +323,21 @@ class Shared {
 public:
     Shared() = default;
     explicit Shared(std::shared_ptr<Nullable<T>> p) : p_(std::move(p)) {}
-    Shared(const Nullable<T> &v) : p_(std::make_shared<Nullable<T>>(v)) {}
+    // A template, so that copying a Shared doesn't need T: a class's
+    // coil_clone() is defined before the classes of its fields may be.
+    template <class V, std::enable_if_t<std::conjunction_v<std::negation<std::is_same<std::decay_t<V>, Shared>>,
+                                                           std::is_convertible<V &&, Nullable<T>>>,
+                                        int> = 0>
+    Shared(V &&v) : p_(std::make_shared<Nullable<T>>(std::forward<V>(v))) {}
     Shared(NullT) : p_(std::make_shared<Nullable<T>>()) {}
     // A bean seen as one of its supertypes: the same object.
     template <class U, std::enable_if_t<!std::is_same_v<U, T> && std::is_base_of_v<T, U>, int> = 0>
     Shared(const Shared<U> &o) : p_(alias(o.handle())) {}
+
+    // A component that passes itself on: the container keeps it alive.
+    static Shared borrow(T *object) {
+        return Shared(std::make_shared<Nullable<T>>(Nullable<T>::borrow(object)));
+    }
 
     Nullable<T> &ref() const {
         if (p_) return *p_;
@@ -892,6 +902,9 @@ int run_main(F &&body) {
 #include <coil/validation/validation.hpp>
 #include <coil/data/repository.hpp>
 #include <coil/boot/convert.hpp>
+#include <coil/io/io.hpp>
+#include <coil/lang/process.hpp>
+#include <coil/util/semaphore.hpp>
 #include <coil/web/web.hpp>
 #include <coil/security/jwt.hpp>
 #include <coil/boot/boot.hpp>

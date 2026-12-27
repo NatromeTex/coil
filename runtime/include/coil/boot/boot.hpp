@@ -137,7 +137,10 @@ struct State {
     web::ErrorHandling errors;    // @RestControllerAdvice, server.error.*
     web::Server::Handler handler; // set by coil.security: wraps dispatch()
     std::unique_ptr<web::Server> server;
-    Scheduler scheduler;
+    std::shared_ptr<Scheduler> scheduler = std::make_shared<Scheduler>();
+    // @Async: a TaskExecutor, made when first injected (see boot/tasks.hpp).
+    mutable std::shared_ptr<void> executor;
+    mutable std::function<void()> stop_executor;
     std::vector<std::pair<String, String>> server_props; // local.server.port
     std::shared_ptr<void> database; // a data::Database, see boot/database.hpp
     std::function<void()> close_database;
@@ -271,6 +274,12 @@ inline void wake() {
     r.cv.notify_all();
 }
 
+// Timers and @Async tasks end before the components that they use are destroyed.
+inline void stop_tasks(State &s) {
+    s.scheduler->stop();
+    if (s.stop_executor) s.stop_executor();
+}
+
 // @PreDestroy, in reverse creation order: dependents before their dependencies.
 inline void destroy_beans(State &s) {
     std::vector<std::function<void()>> d = std::move(s.destroys);
@@ -285,7 +294,7 @@ inline void close(State &s) {
     if (!s.active.exchange(false)) return;
     if (s.holds_process) r.keep_alive_open--;
     if (s.server) s.server->stop();
-    s.scheduler.stop();
+    stop_tasks(s);
     destroy_beans(s);
     if (s.close_database) s.close_database();
     wake();
@@ -453,21 +462,65 @@ inline Int positive(const State &s, const String &key, Int def) {
     return n.unchecked();
 }
 
-// server.max-http-request-header-size: a number of bytes, or "16KB", "1MB".
-inline std::size_t header_size(const State &s) {
-    const String key = "server.max-http-request-header-size";
-    String v = upper(trim(s.property_or(key, "8KB"))), digits = v;
-    std::size_t unit = 1;
-    if (v.size() > 2 && v.compare(v.size() - 2, 2, "KB") == 0) unit = 1024;
-    else if (v.size() > 2 && v.compare(v.size() - 2, 2, "MB") == 0) unit = 1024 * 1024;
-    if (unit > 1) digits = trim(v.substr(0, v.size() - 2));
-    else if (v.size() > 1 && v.back() == 'B') digits = trim(v.substr(0, v.size() - 1));
-    bool ok = !digits.empty() && digits.size() < 9 && digits.find_first_not_of("0123456789") == String::npos;
-    std::size_t n = ok ? static_cast<std::size_t>(std::stoul(digits)) * unit : 0;
-    if (n < 1024 || n > 16 * 1024 * 1024) {
-        throw fail("IllegalArgumentException", "Invalid value '" + v + "' for '" + key + "' (expected 1KB to 16MB)");
+// Spring's DataSize: "500MB", "2GB", or a number of bytes; -1. -2: none of these.
+inline std::int64_t data_size(const String &value) {
+    String v = upper(trim(value));
+    if (v == "-1") return -1;
+    std::size_t digits = 0;
+    while (digits < v.size() && v[digits] >= '0' && v[digits] <= '9') digits++;
+    String unit = trim(v.substr(digits));
+    int shift = unit.empty() || unit == "B" ? 0 : unit == "KB" ? 10 : unit == "MB" ? 20 : unit == "GB" ? 30 : unit == "TB" ? 40 : -1;
+    if (shift < 0 || digits == 0 || digits > 15) return -2;
+    std::int64_t n = std::stoll(v.substr(0, digits));
+    return n > (std::numeric_limits<std::int64_t>::max() >> shift) ? -2 : n << shift;
+}
+
+// A size setting; -1, no limit, only where `unlimited` allows it.
+inline std::int64_t size_setting(const State &s, const String &key, std::int64_t def, bool unlimited = true) {
+    Nullable<String> v = s.property(key);
+    if (v.is_null()) return def;
+    std::int64_t n = data_size(v.unchecked());
+    if (n == -2 || (n == -1 && !unlimited)) {
+        throw fail("IllegalArgumentException", "Invalid value '" + v.unchecked() + "' for '" + key +
+                                                   "' (expected a data size such as 512KB, 10MB or 2GB" +
+                                                   (unlimited ? ", or -1 for no limit)" : ")"));
     }
     return n;
+}
+
+// server.max-http-request-header-size
+inline std::size_t header_size(const State &s) {
+    const String key = "server.max-http-request-header-size";
+    std::int64_t n = size_setting(s, key, 8 * 1024, false);
+    if (n < 1024 || n > 16 * 1024 * 1024) {
+        throw fail("IllegalArgumentException",
+                   "Invalid value '" + s.property_or(key, "") + "' for '" + key + "' (expected 1KB to 16MB)");
+    }
+    return static_cast<std::size_t>(n);
+}
+
+// The settings for request bodies and uploads.
+inline web::detail::UploadLimits upload_limits(const State &s) {
+    web::detail::UploadLimits l;
+    l.max_file = size_setting(s, "coil.servlet.multipart.max-file-size", l.max_file);
+    l.max_request = size_setting(s, "coil.servlet.multipart.max-request-size", l.max_request);
+    l.threshold = size_setting(s, "coil.servlet.multipart.file-size-threshold", l.threshold, false);
+    l.location = s.property_or("coil.servlet.multipart.location", "");
+    l.max_form = size_setting(s, "server.tomcat.max-http-form-post-size", l.max_form);
+    l.max_swallow = size_setting(s, "server.tomcat.max-swallow-size", l.max_swallow);
+    l.max_part_header = size_setting(s, "server.tomcat.max-part-header-size", l.max_part_header);
+    const String parts = "server.tomcat.max-part-count";
+    Nullable<Int> count;
+    convert(s.property_or(parts, "50"), count);
+    if (count.is_null() || count.unchecked() < -1) {
+        throw fail("IllegalArgumentException", "Invalid value for '" + parts + "': " + rt::str(count));
+    }
+    l.max_parts = count.unchecked();
+    const String timeout = "server.tomcat.connection-timeout";
+    Nullable<String> wait = s.property(timeout);
+    if (!wait.is_null()) l.timeout_ms = parse_interval(wait.unchecked()).count();
+    if (l.timeout_ms <= 0) throw fail("IllegalArgumentException", "Invalid value for '" + timeout + "': it must be positive");
+    return l;
 }
 
 // server.error.include-message, server.error.include-binding-errors
@@ -545,6 +598,8 @@ public:
     // the @Scheduled methods.
     void refresh();
     bool has_routes() const { return has_routes_; }
+    // Routes that only after_refresh() adds (coil.web.socket's).
+    void serves() { has_routes_ = true; }
     detail::State &state() { return s_; }
     // Runs once every bean exists, with the routes and @Scheduled methods.
     void after_refresh(std::function<void()> f) { binders_.push_back(std::move(f)); }
@@ -752,7 +807,7 @@ void Context::schedule(const char *name, ScheduleText when, void (*fn)(T &)) {
             throw detail::fail("IllegalStateException",
                                String("Encountered invalid @Scheduled method '") + name + "': " + e.what());
         }
-        s_.scheduler.add(std::move(t));
+        s_.scheduler->add(std::move(t));
     });
 }
 
@@ -1037,7 +1092,7 @@ inline ApplicationContext start(const std::vector<String> &argv) {
         bool web = ctx.has_routes() && type == "servlet";
         Nullable<Int> port = Int(8080);
         static const Logger server_log("coil.web.server.CoilWebServer");
-        if (web) {
+        auto prepare_web = [&] {
             convert(s->property_or("server.port", "8080"), port);
             if (port.is_null() || port.unchecked() < 0 || port.unchecked() > 65535) {
                 throw fail("IllegalArgumentException", "Invalid value for 'server.port': " + rt::str(port));
@@ -1045,26 +1100,34 @@ inline ApplicationContext start(const std::vector<String> &argv) {
             s->errors.message = error_include(*s, "server.error.include-message");
             s->errors.binding_errors = error_include(*s, "server.error.include-binding-errors");
             server_log.info("Coil web server initialized with port {} (http)", port);
-        }
+        };
+        if (web) prepare_web();
         auto scheduler_threads = static_cast<std::size_t>(positive(*s, "coil.task.scheduling.pool.size", 1));
         try {
             ctx.refresh();
+            // Static folders without controllers: known once the beans are.
+            if (!web && type == "servlet" && s->errors.resources) {
+                web = true;
+                prepare_web();
+            }
             if (web) {
                 s->server = std::make_unique<web::Server>(s->routes, s->handler, s->errors);
                 s->server->header_limit(header_size(*s));
+                s->server->upload_limits(upload_limits(*s));
                 s->server->bind(s->property_or("server.address", ""), port.unchecked());
                 s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
                 s->server->start(static_cast<std::size_t>(positive(*s, "server.threads.max", 200)));
                 server_log.info("Coil web server started on port {} (http) with context path '/'", s->server->port());
             }
         } catch (const std::exception &) {
+            stop_tasks(*s);
             destroy_beans(*s);
             throw;
         }
         s->keep_alive = flag(*s, "coil.main.keep-alive", false);
-        s->holds_process = s->keep_alive || s->server || !s->scheduler.empty();
+        s->holds_process = s->keep_alive || s->server || !s->scheduler->empty();
         s->active = true;
-        s->scheduler.start(scheduler_threads);
+        s->scheduler->start(scheduler_threads);
         if (s->holds_process) r.keep_alive_open++;
         r.contexts.push_back(s);
         if (startup_info) {

@@ -1,0 +1,8 @@
+name = "static_server"
+
+[server]
+port = 0
+threads.max = 1
+
+[coil.main]
+banner-mode = "off"

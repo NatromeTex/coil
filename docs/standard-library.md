@@ -11,8 +11,12 @@ behaviour. This page lists what exists. `coil.boot` is described in
 | no import needed | `String`, `Int`, `Double`, `Float`, `Boolean`, `Char`, `Object`, `Class`, `Runnable`, `Comparable` |
 | `coil` | `Logger`, `Getter`, `Setter`, `AccessLevel` |
 | `coil.util` | `List`, `Set`, `Map`, `Collection`, `Iterable`, `Comparator`, `Math`, `Objects`, `Optional`, `Random`, `UUID`, `Date`, `DateTime`, `Instant`, `Duration` |
+| `coil.json` | `ObjectMapper`, `ObjectWriter`, `TypeReference`, `JsonNode`, `ObjectNode`, `ArrayNode`; the [annotations](web.md#annotations) |
 | `coil.security` | `PasswordEncoder`, `BCryptPasswordEncoder`, `Pbkdf2PasswordEncoder`, `SCryptPasswordEncoder`, `Argon2PasswordEncoder`, `DelegatingPasswordEncoder`, `NoOpPasswordEncoder`, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators`, `StringKeyGenerator`, `DigestUtils`, `HmacUtils`, `SecureRandom`, `Base64`, `Hex` |
 | `coil.security.jwt` | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `JwtEncoderParameters`, `Jwt`, `MacAlgorithm`, `SignatureAlgorithm`; `JwtValidators`, `JWKSet`, `JwtDecoders` and [what goes with them](#more-checks); for resource servers `JwtAuthenticationToken`, `JwtAuthenticationConverter`, `JwtGrantedAuthoritiesConverter` |
+| `coil.io` | `Path`, `Files`, `InputStream`, `OutputStream`, `BufferedReader`, `Resource`, `FileSystemResource` |
+| `coil.lang` | [`ProcessBuilder`, `Process`](#processes); the exception classes |
+| `coil.util.concurrent` | [`Semaphore`, `Permit`](#semaphores) |
 | `coil.util.function` | `Function`, `BiFunction`, `Supplier`, `Consumer`, `BiConsumer`, `Predicate` |
 
 Values of the builtin, collection, date and helper types also have `toString()`,
@@ -182,6 +186,240 @@ A web handler that returns an empty `Optional` answers `null`.
 
 `Random` is not suitable for passwords or tokens: use [`SecureRandom`](#security). With the same
 seed it gives the same numbers as Java's.
+
+## JSON
+
+`coil.json.ObjectMapper` is Jackson's, for any program, with or without a web server. It converts
+values as [responses and request bodies](web.md#json) do, with the same annotations.
+
+```java
+// src/demo/Main.cl
+entry demo.Main;
+
+import coil.Logger;
+import coil.json.JsonNode;
+import coil.json.ObjectMapper;
+import coil.json.ObjectNode;
+import coil.json.TypeReference;
+import coil.util.List;
+import coil.util.Map;
+
+record Movie(String title, Int year) {}
+
+@Logger
+public class Main {
+    static void main() throws JsonProcessingException {
+        ObjectMapper mapper = new ObjectMapper();
+
+        String json = mapper.writeValueAsString(new Movie("Heat", 1995));
+        Movie movie = mapper.readValue(json, Movie.class);
+        List<Movie> movies = mapper.readValue("[" + json + "]", new TypeReference<List<Movie>>() {});
+        Map<String, String> names = mapper.readValue("{\"en\":\"Heat\"}",
+                new TypeReference<Map<String, String>>() {});
+        log.info("{} {} {}", movie.title(), movies.size(), names.get("en"));
+
+        // Without a class.
+        ObjectNode message = mapper.createObjectNode();
+        message.put("type", "state");
+        message.put("seq", 1);
+        JsonNode received = mapper.readTree(message.toString());
+        log.info("{} {}", received.path("type").asText(), received.path("missing").asInt(-1));
+    }
+}
+```
+
+In a component, `@Autowired ObjectMapper mapper;` or a constructor parameter gets one, without a
+`@Bean` method.
+
+| | Methods |
+| --- | --- |
+| `ObjectMapper` | `writeValueAsString(x)`, `readValue(text, X.class)`, `readValue(text, typeReference)`, `readTree(text)`, `valueToTree(x)`, `treeToValue(node, X.class)`, `createObjectNode()`, `createArrayNode()`, `writerWithDefaultPrettyPrinter()` |
+| `JsonNode` | `get(name)`, `get(index)`, `path(name)`, `path(index)`, `has(name)`, `has(index)`, `size()`, `isEmpty()`, `fieldNames()`, `elements()`, `toString()`, `toPrettyString()` |
+| Its kind | `isObject()`, `isArray()`, `isTextual()`, `isNumber()`, `isBoolean()`, `isNull()`, `isMissingNode()` |
+| Its value | `asText([default])`, `asInt([default])`, `asDouble([default])`, `asBoolean([default])` |
+| `ObjectNode` | `put(name, value)`, `set(name, node)`, `putNull(name)`, `remove(name)` |
+| `ArrayNode` | `add(value or node)`, `addNull()`, `remove(index)` |
+
+- **Generic types** are named with `new TypeReference<List<Movie>>() {}`. `X.class` is for the others.
+- `get` returns `null` for what isn't there. `path` returns a missing node instead, so calls can be
+  chained: `node.path("a").path("b").asInt()`. `fieldNames()` and `elements()` are `List`s.
+- **Nodes are values,** like other objects. `set` and `add` put in a copy, and changing a copy
+  leaves the original as it was. `put`, `set` and `add` return nothing, so they can't be chained.
+- **Failures** throw `JsonProcessingException`, a checked `IOException`, whose message says what
+  was wrong and at which line and column. Documents nested more than 512 deep are refused.
+
+## Files and streams
+
+`coil.io` follows `java.io` and `java.nio.file`.
+
+```java
+// src/demo/Main.cl
+entry demo.Main;
+
+import coil.Logger;
+import coil.io.BufferedReader;
+import coil.io.Files;
+import coil.io.OutputStream;
+import coil.io.Path;
+import coil.lang.IOException;
+
+@Logger
+public class Main {
+    public static void main() throws IOException {
+        Path dir = Files.createDirectories(Path.of("data", "notes"));
+        Path file = dir.resolve("today.txt");
+
+        try (OutputStream out = Files.newOutputStream(file)) {
+            out.write("first\n");
+            out.write("second\n");
+        }
+        try (BufferedReader reader = new BufferedReader(Files.newInputStream(file))) {
+            String line = reader.readLine();
+            while (line != null) {
+                log.info("{}", line);
+                line = reader.readLine();
+            }
+        }
+        log.info("{} bytes in {}", Files.size(file), Files.list(dir));
+    }
+}
+```
+
+| Class | Members |
+| --- | --- |
+| `Path` | `Path.of(first, more...)`, `resolve(name or path)`, `getParent()`, `getFileName()`, `toAbsolutePath()`, `normalize()`, `startsWith(path)`, `toString()`, `equals`, `hashCode()`, `compareTo(p)` |
+| `Files` | `exists`, `isDirectory`, `isRegularFile`, `size`, `getLastModifiedTime`; `readString`, `readAllLines`, `writeString`; `newInputStream`, `newOutputStream`; `createDirectory`, `createDirectories`, `delete`, `deleteIfExists`, `move`, `copy`; `list`, `walk` |
+| `InputStream` | `read()` (`-1` at the end), `transferTo(out)`, `close()` |
+| `OutputStream` | `write(Int)` (one byte), `write(String)` (as UTF-8), `flush()`, `close()` |
+| `BufferedReader` | `new BufferedReader(in)`, `readLine()` (`null` at the end), `readAllAsString()`, `close()` |
+| `Resource` | `exists()`, `contentLength()`, `lastModified()`, `getFilename()`, `getInputStream()` |
+| `FileSystemResource` | `new FileSystemResource(name or path)` |
+
+- **Streams and readers are not copied.** Unlike [other objects](coming-from-spring.md#objects-are-values),
+  every variable that holds one refers to the same stream. Close them with
+  [`try` with resources](language.md#try-with-resources).
+- There are **no byte arrays**. Move binary data with `transferTo` and `Files.copy`.
+- A `Path` separates names with `/` on every system, and Windows accepts it.
+- `Files.move(from, to)` **replaces** the target, like Java's `REPLACE_EXISTING`.
+  `Files.copy(from, to)` and `Files.copy(in, to)` fail if the target exists.
+- `list` and `walk` return a sorted `List<Path>`. `walk` includes the directory it starts at, and
+  doesn't follow links to directories.
+- Failures throw `IOException`. Its subclasses in `coil.lang` are `NoSuchFileException`,
+  `FileAlreadyExistsException`, `DirectoryNotEmptyException`, `NotDirectoryException` and
+  `FileSystemException`, for example when access is denied.
+
+## Processes
+
+`ProcessBuilder` and `Process` of `coil.lang` run other programs, as Java's do. A program is
+started directly, **never through a shell**, so no argument is read as a command.
+
+```java
+// src/demo/Probe.cl
+module demo;
+
+import coil.io.Path;
+import coil.lang.IOException;
+import coil.lang.InterruptedException;
+import coil.lang.Process;
+import coil.lang.ProcessBuilder;
+
+public class Probe {
+    public static String describe(Path video) throws IOException, InterruptedException {
+        ProcessBuilder command = new ProcessBuilder("ffprobe", "-v", "error", "-of", "json",
+            "-show_format", "-show_streams", video.toString());
+        command.redirectError(ProcessBuilder.Redirect.DISCARD);
+        try (Process p = command.start()) {
+            String json = p.inputReader().readAllAsString();
+            p.waitFor();
+            return json;
+        }
+    }
+}
+```
+
+| `ProcessBuilder` | |
+| --- | --- |
+| `new ProcessBuilder(program, arguments...)`, or with a `List<String>` | The command. `command(...)` replaces it, `command()` returns it |
+| `directory(path)` | The working directory. By default this program's |
+| `putEnvironment(name, value)`, `removeEnvironment(name)`, `clearEnvironment()` | Changes to the environment, which starts as this program's. In place of Java's `environment()` map |
+| `redirectErrorStream(true)` | Error output goes to the same stream as the other output |
+| `redirectOutput(to)`, `redirectError(to)` | `ProcessBuilder.Redirect.PIPE` (the default), `INHERIT` (this program's own output) or `DISCARD` |
+| `start()` | Throws `IOException`, `Cannot run program "x": ...`, if it can't be started |
+
+A `ProcessBuilder` is a value, like [other objects](coming-from-spring.md#objects-are-values).
+Its setters change it and return a **copy** to chain on. So
+`new ProcessBuilder("x").directory(dir).start()` works, but in a statement of its own, such as
+`command.directory(dir).redirectErrorStream(true);`, only the first call changes `command`. Call
+the setters one at a time there.
+
+| `Process` | |
+| --- | --- |
+| `inputReader()`, `getInputStream()` | What the program writes: as a [`BufferedReader` or an `InputStream`](#files-and-streams) |
+| `errorReader()`, `getErrorStream()` | Its error output |
+| `getOutputStream()` | Its input. `close()` it to end the input |
+| `waitFor()` | Waits for the end, returns the exit code |
+| `waitFor(duration)` | Waits that long at most; `false` if it is still running |
+| `exitValue()`, `isAlive()`, `pid()` | `exitValue()` throws `IllegalThreadStateException` while it runs |
+| `destroy()`, `destroyForcibly()` | Asks it to end (`SIGTERM`), or kills it. Windows can only kill |
+| `close()` | Ends it if it is still running: `SIGTERM`, then `SIGKILL` after 2 seconds. Closes its streams |
+
+- **A `Process` is not copied**: every variable that holds one means the same process.
+- **Use `try` with resources.** Coil has no `finally`, and `close()` is what makes sure that a
+  program ends when an exception leaves the block.
+- A `Process` that you drop without `close()` goes on running.
+- **Read what it writes, or discard it.** As in Java, a program that writes more than a pipe
+  holds (some 64 KB) waits until it is read. If you read only its output, use
+  `redirectError(ProcessBuilder.Redirect.DISCARD)` or `redirectErrorStream(true)`.
+- A child gets only its three standard streams, not this program's files or connections.
+- The exit code of a program that a signal ended is 128 plus the signal's number, on Linux and
+  macOS. On Windows, a destroyed program's is 1.
+- Ctrl+C in a terminal reaches child processes too, as with Java.
+- The program is looked for on this program's `PATH`, also when you change the child's.
+- **Windows batch files (`.bat`, `.cmd`) are refused** with an `IOException`. Windows runs them
+  with `cmd.exe`, which would read parts of their arguments as commands. Start `cmd.exe` yourself
+  if you need that, and never with text from a client.
+
+## Semaphores
+
+`Semaphore` of `coil.util.concurrent` limits how many threads do something at once, such as how
+many videos are converted at the same time. It works as Java's: `new Semaphore(permits)` or
+`new Semaphore(permits, true)` for a fair one, `acquire()`, `acquire(n)`, `tryAcquire()`,
+`tryAcquire(n)`, `tryAcquire(duration)`, `release()`, `release(n)`, `availablePermits()`,
+`getQueueLength()`, `hasQueuedThreads()` and `isFair()`. `acquire` and `tryAcquire(duration)`
+throw `InterruptedException`.
+
+Java releases a permit in `finally`. Coil has none, so it **adds** `Permit`, which
+[`try` with resources](language.md#try-with-resources) releases:
+
+| Method | Returns |
+| --- | --- |
+| `acquirePermit()` | A `Permit`, after waiting for one |
+| `tryAcquirePermit()`, `tryAcquirePermit(duration)` | A `Permit`, or `null` if none is free (in time) |
+
+```java
+// src/demo/Converter.cl
+module demo;
+
+import coil.lang.InterruptedException;
+import coil.util.concurrent.Permit;
+import coil.util.concurrent.Semaphore;
+
+public class Converter {
+    private final Semaphore slots = new Semaphore(2);
+
+    public Boolean convert() throws InterruptedException {
+        try (Permit permit = slots.tryAcquirePermit()) {
+            if (permit == null) return false; // too busy
+            // ... the work ...
+            return true;
+        }
+    }
+}
+```
+
+Closing a `Permit` twice releases it once. `Semaphore`s and `Permit`s are not copied, and a
+component that holds one is not [locked](web.md#threads) for calls on it, so other requests go on
+while one waits.
 
 ## Security
 

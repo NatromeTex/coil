@@ -1,0 +1,63 @@
+ INFO t.Main : a/b/c.txt a/b c.txt
+ INFO t.Main : null null
+ INFO t.Main : / /x/y
+ INFO t.Main : /root/z
+ INFO t.Main : k
+ INFO t.Main : true
+ INFO t.Main : ../../b /a
+ INFO t.Main : true false false
+ INFO t.Main : true -1
+ INFO t.Main : c.txt false
+ INFO t.Main : [a, a/c, b] 1 true
+ INFO t.Main : files_test_tmp/a.txt
+ INFO t.Main : [one, two, three, , four] 20
+ INFO t.Main : true false true
+ INFO t.Main : true false
+ INFO t.Main : true
+ INFO t.Main : short
+ INFO t.Main : false short
+ INFO t.Main : 5
+ INFO t.Main : short
+ INFO t.Main : [files_test_tmp/a.txt, files_test_tmp/empty, files_test_tmp/sub]
+ INFO t.Main : [files_test_tmp, files_test_tmp/a.txt, files_test_tmp/empty, files_test_tmp/sub, files_test_tmp/sub/deep, files_test_tmp/sub/streamed]
+ INFO t.Main : [files_test_tmp/a.txt]
+ INFO t.Main : true false
+ INFO t.Main : NoSuchFileException: files_test_tmp/gone
+ INFO t.Main : NoSuchFileException: files_test_tmp/gone
+ INFO t.Main : NoSuchFileException: files_test_tmp/gone
+ INFO t.Main : NoSuchFileException: files_test_tmp/gone
+ INFO t.Main : files_test_tmp/gone/x
+ INFO t.Main : FileAlreadyExistsException: files_test_tmp/sub
+ INFO t.Main : FileAlreadyExistsException: files_test_tmp/a.txt
+ INFO t.Main : FileAlreadyExistsException: files_test_tmp/sub
+ INFO t.Main : FileAlreadyExistsException: files_test_tmp/a.txt
+ INFO t.Main : DirectoryNotEmptyException: files_test_tmp/sub
+ INFO t.Main : DirectoryNotEmptyException: files_test_tmp/sub
+ INFO t.Main : NoSuchFileException: files_test_tmp/gone true
+ INFO t.Main : NotDirectoryException: files_test_tmp/a.txt
+ INFO t.Main : reading a directory fails
+ INFO t.Main : true true
+ INFO t.Main : 65 66 67
+ INFO t.Main : 15
+ INFO t.Main : -1 true
+ INFO t.Main : é
+from a sink
+
+ INFO t.Main : IOException: Stream closed
+ INFO t.Main : closing
+ INFO t.Main : [a]
+ INFO t.Main : [bb]
+ INFO t.Main : []
+ INFO t.Main : [last]
+ INFO t.Main : a
+ INFO t.Main : bb
+last
+ INFO t.Main : IOException: Stream closed
+ INFO t.Main : true 300000
+ INFO t.Main : true a.txt 5
+ INFO t.Main : short
+ INFO t.Main : false nothing
+ INFO t.Main : not found
+ INFO t.Main : false
+--- stderr
+--- exit 0

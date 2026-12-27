@@ -133,6 +133,8 @@ public:
 
 template <>
 struct is_poly<lang::Runnable> : std::true_type {};
+template <>
+struct is_poly<lang::AutoCloseable> : std::true_type {};
 template <class T>
 struct is_poly<lang::Comparable<T>> : std::true_type {};
 template <class T>

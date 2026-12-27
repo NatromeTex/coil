@@ -1,0 +1,515 @@
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 114
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 133
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="résumé final.txt"
+
+line 1
+line 2 is in a temporary file
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 118
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename=""
+Content-Type: application/octet-stream
+
+
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 81
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="other"; filename="x"
+
+x
+--XyZ--
+###
+RAW
+POST /own HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 114
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /implicit HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 234
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ
+Content-Disposition: form-data; name="note"
+
+a note
+--XyZ
+Content-Disposition: form-data; name="count"
+
+3
+--XyZ--
+###
+RAW
+POST /implicit HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 186
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="other"; filename="b"
+
+2
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /many HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 231
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="one"
+
+1
+--XyZ
+Content-Disposition: form-data; name="file"
+
+a field, not a file
+--XyZ
+Content-Disposition: form-data; name="file"; filename="two"
+
+22
+--XyZ--
+###
+RAW
+POST /many HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 79
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="x"; filename="one"
+
+1
+--XyZ--
+###
+RAW
+POST /maybe HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 9
+Connection: close
+
+--XyZ--
+###
+POST /maybe
+Content-Type: text/plain
+
+not multipart
+###
+POST /one
+Content-Type: text/plain
+
+not multipart
+###
+RAW
+POST /meta HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 309
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="meta"
+Content-Type: application/json
+
+{"title": "Ran", "year": 1985}
+--XyZ
+Content-Disposition: form-data; name="plain"
+
+{"left": "as it is"}
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /meta HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 239
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="meta"
+
+{"year": 1}
+--XyZ
+Content-Disposition: form-data; name="plain"
+
+p
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /meta HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 237
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="meta"
+
+{"year": 
+--XyZ
+Content-Disposition: form-data; name="plain"
+
+p
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /meta HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 172
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="plain"
+
+p
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /meta HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 301
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="meta"; filename="blob"
+Content-Type: application/json
+
+{"title": "from a file"}
+--XyZ
+Content-Disposition: form-data; name="plain"
+
+p
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /checked HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 67
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="meta"
+
+{}
+--XyZ--
+###
+RAW
+POST /save HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 88
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="s.txt"
+
+saved
+--XyZ--
+###
+RAW
+POST /save HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 110
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="s.txt"
+
+saved from a temporary file
+--XyZ--
+###
+RAW
+POST /nowhere HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 114
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /keep HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 104
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="k.txt"
+
+gone with its request
+--XyZ--
+###
+GET /kept
+###
+RAW
+POST /request?a=query HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 280
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="a"
+
+field
+--XyZ
+Content-Disposition: form-data; name="b"
+
+1
+--XyZ
+Content-Disposition: form-data; name="b"
+
+2
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+POST /request
+Content-Type: application/x-www-form-urlencoded
+
+a=1&b=2
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 282
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="big"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 371
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="note"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 5409
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ
+Content-Disposition: form-data; name="file"; filename="f"
+
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+--XyZ--
+###
+RAW
+POST /one HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 105
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+###
+RAW
+POST /nope HTTP/1.1
+Host: localhost
+Content-Type: multipart/form-data; boundary=XyZ
+Content-Length: 114
+Connection: close
+
+--XyZ
+Content-Disposition: form-data; name="file"; filename="a.txt"
+Content-Type: text/plain
+
+hello
+--XyZ--

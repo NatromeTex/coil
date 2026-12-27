@@ -1,0 +1,8 @@
+name = "process_server"
+
+[server]
+port = 0
+threads.max = 3
+
+[coil.main]
+banner-mode = "off"

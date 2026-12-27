@@ -1,0 +1,17 @@
+ INFO t.Runner : ann: hi,signed
+ INFO t.Runner : done true failed false lines [hi, later]
+ INFO t.Runner : get: IllegalStateException: boom / cause boom
+ INFO t.Runner : cause is an IllegalStateException
+ INFO t.Runner : join: IllegalStateException: boom
+ INFO t.Runner : failed true
+ INFO t.Runner : null future: null
+ INFO t.Runner : d: signed c: signed b: signed a: signed
+ INFO t.Runner : chain 5
+ INFO t.Runner : count 5
+ INFO t.Runner : then: ready
+ INFO t.Runner : own true
+ERROR coil.aop.interceptor.SimpleAsyncUncaughtExceptionHandler : Unexpected exception occurred invoking async method: t.Mailer.broken: IllegalArgumentException: no such address
+ INFO t.Mailer : sent 6 before closing
+ INFO t.Runner : the executor does not accept tasks: the application is closing
+--- stderr
+--- exit 0

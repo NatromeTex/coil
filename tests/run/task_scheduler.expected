@@ -1,0 +1,12 @@
+ INFO t.Timers : once
+ INFO t.Timers : cancel true again false done true cancelled true
+ERROR coil.scheduling.TaskScheduler : Unexpected error occurred in scheduled task: IllegalStateException: the first run fails
+ INFO t.Timers : rate done false stopped true done true
+ INFO t.Timers : delay done false stopped true done true
+ INFO t.Timers : cron done false stopped true done true
+ INFO t.Driver : fired 2000
+ INFO t.Driver : raced 200
+ INFO t.Driver : counted 500 500
+ INFO t.Timers : the scheduler does not accept tasks: the application is closing
+--- stderr
+--- exit 0

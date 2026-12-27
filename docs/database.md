@@ -114,7 +114,7 @@ public class Customer {
 | Annotation | Meaning |
 | --- | --- |
 | `@Entity` | The class has a table. `@Entity(name = "...")` changes its name |
-| `@Table(name = "...")` | The table's name, if it isn't the class's |
+| `@Table(name = "...")` | The table's name, if it isn't the class's. Also takes [`uniqueConstraints` and `indexes`](#unique-constraints-and-indexes) |
 | `@Id` | The primary key. Every entity has exactly one |
 | `@GeneratedValue` | The database numbers the rows. Only for an `Int` `@Id`. `strategy` can be `GenerationType.IDENTITY` or `AUTO`, which do the same |
 | `@Column(name, nullable, unique, length)` | Details of a column. All are optional. `length` is for `String`s, and is 255 by default |
@@ -151,6 +151,70 @@ Names become lower case with underscores, also those you give in annotations: `O
 
 Fields can also hold [embedded objects](#embedded-objects) and refer to [other
 entities](#relations). Mark a field of any other type `@Transient`, or store it as JSON.
+
+### Unique constraints and indexes
+
+`unique = true` covers one column. For several together, and for indexes, `@Table` takes
+`uniqueConstraints` and `indexes`, as in JPA:
+
+```java
+// src/shop/Chat.cl
+module shop;
+
+import coil.data.Entity;
+import coil.data.GeneratedValue;
+import coil.data.Id;
+import coil.data.Index;
+import coil.data.JoinColumn;
+import coil.data.ManyToOne;
+import coil.data.Table;
+import coil.data.UniqueConstraint;
+import coil.util.DateTime;
+
+@Entity
+@Table(name = "chats",
+       uniqueConstraints = @UniqueConstraint(columnNames = {"user_a_id", "user_b_id"}),
+       indexes = {@Index(columnList = "created_at"),
+                  @Index(name = "ix_chats_recent", columnList = "user_a_id, created_at DESC")})
+public class Chat {
+    @Id
+    @GeneratedValue
+    private Int id;
+
+    @ManyToOne
+    @JoinColumn(name = "user_a_id") // without it, the column of userA is usera_id
+    private Customer userA;
+
+    @ManyToOne
+    @JoinColumn(name = "user_b_id")
+    private Customer userB;
+
+    private DateTime createdAt;
+}
+```
+
+Give several of either in braces. Their arguments:
+
+| Annotation | Arguments |
+| --- | --- |
+| `@UniqueConstraint` | `columnNames`, and `name` |
+| `@Index` | `columnList`, in which each column can be followed by `ASC` or `DESC`, and `name` and `unique` |
+
+- They name **columns**, not fields: `created_at`, not `createdAt`. That includes the columns of
+  relations, of [embedded objects](#embedded-objects) and of superclasses.
+- Without a `name`, Coil makes one from the table and columns, such as `UK5f0c...` or `IDX81ab...`.
+  A name can have up to 63 characters, and all tables of the database share them.
+- A constraint with a `null` in one of its columns doesn't stop duplicates, as the database decides.
+- With [`InheritanceType.JOINED`](#entities-that-extend-others), a constraint of a subclass goes to
+  the table that has the columns, which must all be in one. With `SINGLE_TABLE`, the topmost class
+  can name the columns of its subclasses. With `TABLE_PER_CLASS`, declare them on each class that
+  has a table.
+- `@JoinTable` takes `uniqueConstraints` too.
+- A duplicate throws [`DataIntegrityViolationException`](#errors).
+- MySQL keys hold 3072 bytes, which is 768 characters. Give long `String` columns in them a
+  smaller `length`, or the application doesn't start.
+
+Mistakes, such as a column that the table doesn't have, are compile errors.
 
 ### Embedded objects
 
@@ -371,7 +435,7 @@ These arguments are optional:
 - `@JoinColumn(name, nullable, unique)` next to `@ManyToOne` or `@OneToOne` changes the column.
 - `@JoinTable(name = "...", joinColumns = @JoinColumn(name = "..."), inverseJoinColumns =
   @JoinColumn(name = "..."))` next to `@ManyToMany` changes the table. `joinColumns` is this
-  entity's column.
+  entity's column. It also takes `uniqueConstraints`.
 
 The database checks that the entities exist (foreign keys). Deleting one that others still refer to
 throws `DataIntegrityViolationException`.
@@ -457,11 +521,17 @@ what happens then:
 
 | Value | Meaning |
 | --- | --- |
-| `update` | Create missing tables, and add missing columns to tables that exist |
+| `update` | Create missing tables, and add missing columns, unique constraints and indexes to tables that exist |
 | `validate` | Change nothing. Don't start if a table or column is missing |
 | `none` | Don't look |
 
-- Nothing is ever dropped or changed. Tables and columns that no entity has are ignored.
+- Nothing is ever dropped or changed. Tables, columns and indexes that no entity has are ignored.
+- A constraint or index is there if the table has one with its name, or with the same columns in
+  the same order and the same uniqueness. So changing the columns of a named one has no effect.
+- If rows that exist already are duplicates, a new unique constraint can't be added, and the
+  application doesn't start. The message names the table and columns.
+- SQLite can't add a constraint to a table, so Coil makes unique constraints as unique indexes there.
+- `validate` doesn't look at constraints and indexes, as Hibernate's doesn't.
 - Coil doesn't notice that a column has another type or length than its field, or that a field
   was renamed, which adds a new column. Change such tables yourself.
 - A new field with `nullable = false` can't be added to a table that has rows, as they would have
@@ -784,7 +854,7 @@ Database errors are `DataAccessException`s, which are `RuntimeException`s and ne
 
 | Exception | When |
 | --- | --- |
-| `DataIntegrityViolationException` | A duplicate in a `unique` column, a missing value, a text that is too long |
+| `DataIntegrityViolationException` | A duplicate in a `unique` column or constraint, a missing value, a text that is too long |
 | `IncorrectResultSizeDataAccessException` | One result was expected, and there are several |
 | `EmptyResultDataAccessException` | A `JdbcTemplate` found no row where one was expected |
 | `ObjectOptimisticLockingFailureException` | `save` found that the row is gone |

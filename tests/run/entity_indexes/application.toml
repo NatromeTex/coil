@@ -1,0 +1,10 @@
+[database]
+# Shared by the program's applications for as long as one has it open.
+url = "jdbc:sqlite:file:coil_indexes?mode=memory&cache=shared"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false
+
+[logging.level]
+"coil.data.BurnBabyBurn" = "WARN"

@@ -1,0 +1,60 @@
+ INFO t.Main : {"title":"Heat \"1995\"","year":1995,"tags":["crime","drama"],"released":"1995-12-15","genre":"CRIME"}
+ INFO t.Main : {
+  "title" : "Heat \"1995\"",
+  "year" : 1995,
+  "tags" : [ "crime", "drama" ],
+  "released" : "1995-12-15",
+  "genre" : "CRIME"
+}
+ INFO t.Main : Heat "1995" 1995 1995-12-15 CRIME
+ INFO t.Main : Point[x=3, y=4]
+ INFO t.Main : {"color":"red","radius":2.5}
+ INFO t.Main : null "a\tb" [{"x":3,"y":4},{"x":3,"y":4}]
+ INFO t.Main : null
+ INFO t.Main : 7x
+ INFO t.Main : 123e4567-e89b-12d3-a456-426614174000
+ INFO t.Main : 2 Ran null
+ INFO t.Main : {a=true, b=2}
+ INFO t.Main : 1 {"items":[{"title":null,"year":1,"tags":null,"released":null,"genre":null}]}
+ INFO t.Main : {"type":"join","n":4,"d":1.5,"ok":true,"no":null,"list":[1,"2",{}]}
+ INFO t.Main : 6 [type, n, d, ok, no, list]
+ INFO t.Main : join 4 1.5 true
+ INFO t.Main : null
+ INFO t.Main : true true null dflt 9
+ INFO t.Main : true [] 5 x
+ INFO t.Main : 2 null 7 [1, "2", {}]
+ INFO t.Main : true true true true true
+ INFO t.Main : true
+ INFO t.Main : {
+  "type" : "join",
+  "n" : 4,
+  "d" : 1.5,
+  "ok" : true,
+  "no" : null,
+  "list" : [ 1, "2", { } ]
+}
+ INFO t.Main : [ ]true
+ INFO t.Main : a [1] {"kind":"a","data":{"x":[1]}}
+ INFO t.Main : Point[x=1, y=2]
+ INFO t.Main : 2
+ INFO t.Main : {"type":"other","seq":2,"at":2.5,"paused":false,"by":null,"peers":["ann",2,true,null,{}]}
+ INFO t.Main : {"type":"state","seq":2,"at":2.5,"by":null,"peers":["ann",2,true,null,{}]}
+ INFO t.Main : {"type":"state","seq":2,"at":2.5,"paused":false,"by":null,"peers":["ann",2,true,null,{}]}
+ INFO t.Main : [2,true,null,{}]
+ INFO t.Main : {"type":"other","seq":2,"at":2.5,"paused":false,"by":null,"peers":["ann",2,true,null,{}]}
+ INFO t.Main : No content to map due to end-of-input
+ INFO t.Main : Unexpected character: was expecting double-quote to start field name at [line: 1, column: 2]
+ INFO t.Main : Unrecognized token: was expecting (JSON String, Number, Array, Object or token 'null', 'true' or 'false') at [line: 1, column: 10]
+ INFO t.Main : Unexpected character: was expecting comma to separate Array entries at [line: 1, column: 5]
+ INFO t.Main : Unexpected character ('e'): expected end-of-input at [line: 1, column: 15]
+ INFO t.Main : Cannot deserialize value of type `Int` from String "soon": not a valid `Int` value (through reference chain: t.Movie["year"]) at [line: 2, column: 11]
+ INFO t.Main : Cannot deserialize value of type `coil.util.List` from Number value (through reference chain: t.Movie["tags"]) at [line: 1, column: 10]
+ INFO t.Main : Cannot deserialize value of type `t.Movie` from String "text" at [line: 1, column: 1]
+ INFO t.Main : Unexpected character: was expecting comma to separate Object entries at [line: 1, column: 14]
+ INFO t.Main : Unexpected end-of-input: was expecting closing quote for a string value at [line: 1, column: 14]
+ INFO t.Main : JsonProcessingException: Document nesting depth exceeds the maximum allowed (512) at [line: 1, column: 514]
+ INFO t.Main : Cannot construct instance of `t.Point`, problem: x is negative at [line: 1, column: 1]
+ INFO t.Main : true
+ INFO t.Main : IllegalArgumentException: argument "content" is null
+--- stderr
+--- exit 0

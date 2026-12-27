@@ -142,13 +142,19 @@ local without an initializer starts as `null`, not `0`.
 | `@RequestMapping` | `@RouteMapping` | |
 | `@GetMapping`, `@PostMapping`, ... | `@Get`, `@Post`, `@Put`, `@Delete`, `@Patch` | |
 | `HttpServletRequest` | `coil.http.Request` | |
+| `ObjectMapper`, `JsonNode`, `ObjectNode`, `ArrayNode`, `TypeReference`, `JsonProcessingException` | The same names in [`coil.json`](standard-library.md#json); the exception needs no import | No modules or settings. `fieldNames()` and `elements()` are `List`s, `put`, `set` and `add` return nothing, and nodes are copied, not shared |
+| `@GetMapping("/poster/{id}.avif")`, `{id:[0-9]+}` | [The same](web.md#routes), without regular expressions | |
 | `ResponseEntity`, `@RequestParam`, `@PathVariable`, `@RequestHeader`, `@RequestBody` | The same names | Builders differ: `ResponseEntity.notFound()` needs no `.build()` |
-| `@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@Column`, `@Transient` | The same names in `coil.data` | See [Databases](database.md) |
+| `MultipartFile`, `@RequestPart`, `spring.servlet.multipart.*` | [The same names](web.md#file-uploads) in `coil.web`, `coil.servlet.multipart.*` | No `getBytes()` or `getResource()`. `transferTo` takes a `Path` |
+| `@Entity`, `@Table`, `@Id`, `@GeneratedValue`, `@Column`, `@Transient`, `@UniqueConstraint`, `@Index` | The same names in `coil.data` | See [Databases](database.md) |
 | `JpaRepository`, `CrudRepository`, `Page`, `Pageable`, `PageRequest`, `Sort` | The same names in `coil.data` | Queries from method names are checked when you compile |
 | `@Query`, `@Modifying`, `@Param`, `@Transactional` | The same names in `coil.data` | SQL only, with `nativeQuery = true`. `@Transactional` has only `readOnly` |
 | `spring.datasource.*`, `spring.jpa.hibernate.ddl-auto` | `database.*` | `ddl-auto` is `update` by default, and never drops anything |
 | HikariCP, `spring.datasource.hikari.*` | [BurnBabyBurn](database.md#the-connection-pool), `database.pool.*` | |
 | `@Scheduled`, `spring.task.scheduling.pool.size` | [`@Scheduled`](applications.md#scheduled-methods) in `coil.boot`, `coil.task.scheduling.pool.size` | |
+| `RestClient`, `RestClient.Builder` | The same names in [`coil.web`](web.md#calling-other-services) | `toBodilessEntity()` is a `ResponseEntity<Object>`. No `exchange`, interceptors or `RestTemplate` |
+| `@Async`, `CompletableFuture` | [`@Async`](applications.md#asynchronous-methods) in `coil.boot`, `coil.util.concurrent` | No `@EnableAsync`, and no chaining but `thenAccept` |
+| `TaskScheduler`, `CronTrigger`, `ScheduledFuture` | [The same names](applications.md#timers) in `coil.boot` and `coil.util.concurrent` | |
 | `PasswordEncoder` and its encoders, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators` | The same names in [`coil.security`](standard-library.md#security) | No ldap, MD4, MD5 or SHA encoders. The stored passwords and encrypted texts are Spring Security's |
 | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC (HS256, HS384, HS512), where `withSecretKey` takes the secret as a `String`, and RSA, EC and ML-DSA keys with [`withKeyPair` and `withPublicKey`](standard-library.md#with-a-key-pair) |
 | `KeyPairGenerator`, `KeyFactory`, `Signature`, `KEM` | The same names in [`coil.security`](standard-library.md#key-pairs-signatures-and-key-exchange) | RSA, ECDSA, ML-DSA and ML-KEM. Keys and signatures are Base64 `String`s, not `byte[]` |
@@ -157,7 +163,13 @@ local without an initializer starts as `null`, not `0`.
 | `@EnableMethodSecurity`, `@PreAuthorize`, `@Secured`, `@RolesAllowed`, `@AuthenticationPrincipal` | The same names in `coil.security` | `@PreAuthorize` has a [part of SpEL](security.md#method-security) |
 | `spring.security.user.*`, `server.servlet.session.timeout` | `coil.security.user.*`, the same | |
 | `@CrossOrigin`, `CorsConfiguration`, `CorsConfigurationSource`, `UrlBasedCorsConfigurationSource`, `WebMvcConfigurer`, `CorsRegistry` | The same names in [`coil.web`](web.md#cors) | `methods` takes `HttpMethod` constants. `http.cors()` is in [`coil.security`](security.md#cors) |
+| `WebSocketConfigurer`, `WebSocketHandlerRegistry`, `TextWebSocketHandler`, `WebSocketSession`, `TextMessage`, `CloseStatus`, `HandshakeInterceptor`, `ConcurrentWebSocketSessionDecorator` | The same names in [`coil.web.socket`](web.md#websockets) | No `@EnableWebSocket`. `getAttributes()` is a shared object, not a `Map`, and `beforeHandshake` gets the same. `handleMessage` takes a `TextMessage` |
 | `HttpServletResponse`, `Filter`, `FilterChain`, `OncePerRequestFilter`, `HttpMethod` | `Response`, `Filter`, `FilterChain`, `HttpMethod` in `coil.http`; `OncePerRequestFilter` in `coil.web` | See [Filters](security.md#filters) |
+| `java.io`, `java.nio.file.Path` and `Files` | `InputStream`, `OutputStream`, `BufferedReader`, `Path`, `Files` in [`coil.io`](standard-library.md#files-and-streams) | No byte arrays, `Reader` or `Writer` |
+| `ProcessBuilder`, `Process` | The same names in [`coil.lang`](standard-library.md#processes) | `putEnvironment` in place of the `environment()` map; no `ProcessHandle`; batch files are refused |
+| `Semaphore` | [`coil.util.concurrent`](standard-library.md#semaphores) | Adds `acquirePermit()`, as there is no `finally` |
+| `WebMvcConfigurer.addResourceHandlers` | [The same](web.md#static-folders) | `file:` locations and `setCachePeriod` only |
+| `Resource`, `FileSystemResource`, `StreamingResponseBody` | [`coil.io`](web.md#files) and [`coil.web`](web.md#streaming) | Several ranges in one request get the whole file |
 | Lombok's `@Getter`, `@Setter`, `@Slf4j` | `@Getter`, `@Setter`, `@Logger` | |
 
 ### Behaves differently
@@ -182,9 +194,12 @@ local without an initializer starts as `null`, not `0`.
 - Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
 - Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
 - Advice for some controllers only, validation groups, your own constraints, an injectable `Validator`
+- Byte arrays, `ClassPathResource`, `ResourceLoader`
+- Static content from `classpath:` (such as `src/main/resources/static`), `setCacheControl`, resource chains
 - HTTPS, context paths
+- STOMP and `@MessageMapping`, SockJS, binary WebSocket messages, partial messages, a WebSocket client
 - `@PreFilter` and `@PostFilter`, OAuth2 clients other than the login
 - Lazy loading, composite keys
 - JPQL, `@Version`, `NamedParameterJdbcTemplate`
-- `@Async`, AOP, testing support
+- AOP, testing support
 - `zone` and `timeUnit` of `@Scheduled`

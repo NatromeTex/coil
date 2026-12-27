@@ -1,0 +1,8 @@
+name = "files_server"
+
+[server]
+port = 0
+threads.max = 2
+
+[coil.main]
+banner-mode = "off"

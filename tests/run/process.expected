@@ -1,0 +1,38 @@
+ INFO t.Main : one two
+ INFO t.Main : true
+ INFO t.Main : wrong
+ INFO t.Main : 3 3 false
+ INFO t.Main : true true
+ INFO t.Main : true
+ INFO t.Main : a|b|c|
+ INFO t.Main : done|
+ INFO t.Main : |
+inherited
+ INFO t.Main : |
+ INFO t.Main : first
+ INFO t.Main : second 0
+ INFO t.Main : found it
+ INFO t.Main : 3000000
+ INFO t.Main : 3000000
+ INFO t.Main : [][yes]|
+ INFO t.Main : [two words][yes]|
+ INFO t.Main : [two words][unset]|
+ INFO t.Main : [only][unset]|
+ INFO t.Main : Invalid environment variable name: "A=B"
+ INFO t.Main : [cat, x] [echo] null
+ INFO t.Main : false DISCARD
+ INFO t.Main : true true
+ INFO t.Main : true
+ INFO t.Main : Cannot run program "sh": invalid null character in command
+ INFO t.Main : false true
+ INFO t.Main : process has not exited
+ INFO t.Main : true true
+ INFO t.Main : true false
+ INFO t.Main : false true
+ INFO t.Main : ready
+ INFO t.Main : false
+ INFO t.Main : Stream closed
+ INFO t.Main : Broken pipe
+ INFO t.Main : held
+--- stderr
+--- exit 0

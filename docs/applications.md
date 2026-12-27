@@ -5,6 +5,9 @@ components, connects them and gives them their settings. For HTTP, see [Web](web
 
 - [Starting an application](#starting-an-application)
 - [Components](#components)
+- [Scheduled methods](#scheduled-methods)
+- [Timers](#timers)
+- [Asynchronous methods](#asynchronous-methods)
 - [Configuration](#configuration)
 - [Logging](#logging)
 
@@ -389,6 +392,133 @@ expression comes from a setting.
 - They keep the program running, as a web server does. When the application closes, it waits for
   those that are running.
 
+## Timers
+
+`coil.boot.TaskScheduler` runs a `Runnable` later or again and again, at times that the program
+chooses while it runs. A component can have one injected.
+
+```java
+// src/shop/Reservations.cl
+module shop;
+
+import coil.boot.Autowired;
+import coil.boot.Component;
+import coil.boot.CronTrigger;
+import coil.boot.PostConstruct;
+import coil.boot.TaskScheduler;
+import coil.util.Duration;
+import coil.util.Instant;
+import coil.util.Map;
+import coil.util.concurrent.ScheduledFuture;
+
+@Component
+public class Reservations {
+    @Autowired
+    private TaskScheduler scheduler;
+
+    private Map<String, ScheduledFuture> expiring = new Map<>();
+    private Map<String, Int> held = new Map<>();
+
+    @PostConstruct
+    void start() {
+        scheduler.scheduleWithFixedDelay(() -> held.clear(), Duration.ofHours(24));
+        scheduler.schedule(() -> held.clear(), new CronTrigger("0 0 3 * * *"));
+    }
+
+    public void hold(String item) {
+        held.put(item, held.getOrDefault(item, 0) + 1);
+        expiring.put(item, scheduler.schedule(() -> held.remove(item), Instant.now().plusSeconds(600)));
+    }
+
+    public Boolean confirm(String item) {
+        ScheduledFuture timer = expiring.remove(item);
+        return timer != null && timer.cancel(false);
+    }
+}
+```
+
+- `schedule(task, instant)` runs once, `schedule(task, new CronTrigger(expression))` at the
+  times of a cron expression. `scheduleAtFixedRate(task, duration)` and
+  `scheduleWithFixedDelay(task, duration)` repeat, and both take a first `Instant` before the
+  duration.
+- `ScheduledFuture` has `cancel(Boolean)`, `isDone()` and `isCancelled()`. `cancel` returns
+  `true` if it kept the task from running again; a task that runs now finishes. Copies of a
+  future are the same timer, so it can be kept in a field or a `Map`.
+- The tasks share the threads of [`@Scheduled` methods](#scheduled-methods):
+  `coil.task.scheduling.pool.size`, one by default.
+- A lambda that reads or changes its component's fields takes the component's lock while it
+  runs, as the component's methods do, so it waits for a method that is running to end.
+- A lambda that uses `this` must be scheduled by a component, and not from its constructor.
+  Anywhere else, copy what it needs into local variables.
+- An exception is logged, and a repeating task runs again.
+- Waiting timers don't keep a program running. When the application closes, they are dropped,
+  and tasks that are running finish first.
+
+## Asynchronous methods
+
+`@Async` on a component's method runs it on another thread. The caller goes on at once. There
+is nothing to switch on: Coil has no `@EnableAsync`.
+
+```java
+// src/shop/Mail.cl
+module shop;
+
+import coil.Logger;
+import coil.boot.Async;
+import coil.boot.Autowired;
+import coil.boot.Component;
+import coil.util.Duration;
+import coil.util.concurrent.CompletableFuture;
+
+@Component
+@Logger
+public class Mail {
+    @Async
+    public void send(String to) {
+        log.info("sending to {}", to);
+    }
+
+    @Async
+    public CompletableFuture<String> render(String template) {
+        return CompletableFuture.completedFuture("<p>" + template + "</p>");
+    }
+}
+
+@Component
+@Logger
+public class Orders {
+    @Autowired
+    private Mail mail;
+
+    public void place(String customer) throws InterruptedException, ExecutionException, TimeoutException {
+        CompletableFuture<String> page = mail.render("thanks");
+        mail.send(customer);
+        log.info("{}", page.get(Duration.ofSeconds(5)));
+    }
+}
+```
+
+- The method returns `void` or `CompletableFuture<T>`. It can't be static, and can't be a
+  handler or a lifecycle method. It can have `@Transactional` or `@Scheduled` too.
+- The arguments are copied, as everywhere in Coil: what the method does to them doesn't reach
+  the caller.
+- A call from within the same class is asynchronous too. In Spring it isn't.
+- The method takes its component's lock when it runs, if the component has one. A thread that
+  waits for a future lends the locks that it holds to the task, so waiting while holding one
+  doesn't deadlock.
+- The caller's transaction and security context are not carried over, as in Spring.
+- `CompletableFuture<T>` has `completedFuture(x)`, `get()`, `get(Duration)`, `join()`,
+  `isDone()`, `isCompletedExceptionally()` and `thenAccept(x -> ...)`, which runs on the thread
+  that completes the future. When the method throws, `get()` throws a checked
+  `ExecutionException` and `join()` a `CompletionException`, both with the exception as the
+  cause. An exception from a `void` method is logged.
+- Up to `coil.task.execution.pool.max-size` methods run at once, 8 by default. The others wait
+  in a queue, which has no limit unless `coil.task.execution.pool.queue-capacity` gives one; a
+  full queue throws `TaskRejectedException`.
+- When the application closes, new calls are refused, and those that run or wait finish first,
+  for up to 30 seconds (`coil.task.execution.shutdown.await-termination-period`).
+- An object that you made with `new` runs its `@Async` methods at once, as in Spring.
+
 ## Configuration
 
 Settings come from three places. The first that has a key wins:
@@ -481,6 +611,12 @@ An element of an array is `shop.regions[0]`.
 | `server.error.include-message` | `never` | Whether [error responses](web.md#errors) have a `message`: `never`, `always` or `on_param` |
 | `server.error.include-binding-errors` | `never` | The same for the `errors` of [validation](web.md#validation) |
 | `server.threads.max` | `200` | How many requests are handled [at the same time](web.md#threads) |
+| `coil.servlet.multipart.*` | | [Upload limits](web.md#limits) and temporary files |
+| `server.tomcat.max-http-form-post-size` | `2MB` | Limit for a body that isn't multipart, and for the fields of one that is |
+| `server.tomcat.max-part-count`, `max-part-header-size` | `50`, `512B` | Limits for [multipart](web.md#limits) requests |
+| `server.tomcat.max-swallow-size` | `2MB` | How much of a refused body is read and dropped |
+| `server.tomcat.connection-timeout` | `60s` | How long a body that a request thread reads may stall |
+| `server.servlet.context-parameters.org.apache.tomcat.websocket.textBufferSize` | `8192` | Largest [WebSocket](web.md#websockets) message, in bytes |
 | `logging.level.root` | `INFO` | Lowest level to log |
 | `logging.level.<package or class>` | root's | The same, for part of the program. See [Logging](#logging) |
 | `database.*` | no database | See [Databases](database.md#connecting) |
@@ -488,7 +624,10 @@ An element of an array is `shop.regions[0]`.
 | `coil.main.banner-mode` | `console` | `console`, `log` or `off` |
 | `coil.main.log-startup-info` | `true` | Log the `Starting` and `Started` lines |
 | `coil.main.keep-alive` | `false` | Keep running without a web server |
-| `coil.task.scheduling.pool.size` | `1` | Threads for [`@Scheduled` methods](#scheduled-methods) |
+| `coil.task.scheduling.pool.size` | `1` | Threads for [`@Scheduled` methods](#scheduled-methods) and [timers](#timers) |
+| `coil.task.execution.pool.max-size` | `8` | Threads for [`@Async` methods](#asynchronous-methods) |
+| `coil.task.execution.pool.queue-capacity` | no limit | How many `@Async` calls can wait for a thread |
+| `coil.task.execution.shutdown.await-termination-period` | `30s` | How long closing waits for `@Async` methods |
 | `coil.main.web-application-type` | `servlet` | `none` starts no web server |
 | `coil.security.user.name`, `.password`, `.roles` | `user`, generated | The [generated user](security.md#turning-it-on) |
 | `server.servlet.session.timeout` | `30m` | How long an idle [login session](security.md#sessions) lasts |

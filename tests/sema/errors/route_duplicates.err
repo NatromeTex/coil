@@ -1,0 +1,7 @@
+tests/sema/errors/route_duplicates/src/t/Routes.cl:12:5: error: ambiguous mapping: 'GET /a/{name}.avif' of 't.Routes.two' is already mapped by 't.Routes.one'
+   12 |     @Get("/a/{name}.avif")
+      |     ^~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/route_duplicates/src/t/Routes.cl:18:5: error: ambiguous mapping: 'GET /a/{y}-{x}' of 't.Routes.four' is already mapped by 't.Routes.three'
+   18 |     @Get("/a/{y}-{x}")
+      |     ^~~~~~~~~~~~~~~~~~
+coil: 2 errors

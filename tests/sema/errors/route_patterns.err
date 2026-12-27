@@ -1,0 +1,25 @@
+tests/sema/errors/route_patterns/src/t/Routes.cl:9:5: error: unsupported path pattern '/a/{x}{y}': variables '{x}' and '{y}' need text between them
+    9 |     @Get("/a/{x}{y}")
+      |     ^~~~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:12:5: error: unsupported path pattern '/b/{n:\d+}': regular expressions in path variables, such as {n:...}, are not supported
+   12 |     @Get("/b/{n:\\d+}")
+      |     ^~~~~~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:15:5: error: path '/c/{x}.{x}' declares variable 'x' twice
+   15 |     @Get("/c/{x}.{x}")
+      |     ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:18:5: error: unsupported path pattern '/d/{x.json': use literal segments and {name} variables
+   18 |     @Get("/d/{x.json")
+      |     ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:21:5: error: unsupported path pattern '/e/x}-{y}': use literal segments and {name} variables
+   21 |     @Get("/e/x}-{y}")
+      |     ^~~~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:24:5: error: unsupported path pattern '/f/*.ts': use literal segments and {name} variables
+   24 |     @Get("/f/*.ts")
+      |     ^~~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:27:5: error: unsupported path pattern '/g/v{}': use literal segments and {name} variables
+   27 |     @Get("/g/v{}")
+      |     ^~~~~~~~~~~~~~
+tests/sema/errors/route_patterns/src/t/Routes.cl:31:20: error: @PathVariable 'name' is not a variable of path '/h/{id}.avif'
+   31 |     String missing(@PathVariable String name) { return name; }
+      |                    ^~~~~~~~~~~~~
+coil: 8 errors

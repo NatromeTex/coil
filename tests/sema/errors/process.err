@@ -1,0 +1,31 @@
+tests/sema/errors/process/src/t/Main.cl:15:59: error: unhandled exception 'IOException', thrown by 'start()'; catch it, or declare it with 'throws' on the method
+   15 |     Process running() { return new ProcessBuilder("true").start(); }
+      |                                                           ^~~~~
+tests/sema/errors/process/src/t/Main.cl:22:25: error: 'Process' cannot be instantiated; use its static factory methods
+   22 |         Process p = new Process();
+      |                         ^~~~~~~
+tests/sema/errors/process/src/t/Main.cl:23:29: error: 'Permit' cannot be instantiated; use its static factory methods
+   23 |         Permit permit = new Permit();
+      |                             ^~~~~~
+tests/sema/errors/process/src/t/Main.cl:24:47: error: argument 1 of 'ProcessBuilder(String...)': cannot convert 'Int' to 'String'
+   24 |         ProcessBuilder b = new ProcessBuilder(1, 2);
+      |                                               ^
+tests/sema/errors/process/src/t/Main.cl:24:50: error: argument 2 of 'ProcessBuilder(String...)': cannot convert 'Int' to 'String'
+   24 |         ProcessBuilder b = new ProcessBuilder(1, 2);
+      |                                                  ^
+tests/sema/errors/process/src/t/Main.cl:25:11: error: 'ProcessBuilder' has no method 'environment'
+   25 |         b.environment().put("A", "b");
+      |           ^~~~~~~~~~~
+tests/sema/errors/process/src/t/Main.cl:26:25: error: argument 1 of 'redirectError(ProcessBuilder.Redirect)': cannot convert 'String' to 'ProcessBuilder.Redirect'
+   26 |         b.redirectError("discard");
+      |                         ^~~~~~~~~
+tests/sema/errors/process/src/t/Main.cl:21:15: error: unhandled exception 'InterruptedException', thrown by 'acquire()'; catch it, or declare it with 'throws' on the method
+   21 |         slots.acquire();
+      |               ^~~~~~~
+tests/sema/errors/process/src/t/Main.cl:15:13: error: a handler method cannot return 'Process'; return a Resource (such as a FileSystemResource) or a StreamingResponseBody
+   15 |     Process running() { return new ProcessBuilder("true").start(); }
+      |             ^~~~~~~
+tests/sema/errors/process/src/t/Main.cl:18:15: error: a handler method cannot return 'Semaphore'; return a Resource (such as a FileSystemResource) or a StreamingResponseBody
+   18 |     Semaphore free() { return slots; }
+      |               ^~~~
+coil: 10 errors

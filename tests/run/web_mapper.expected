@@ -1,0 +1,68 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ INFO t.App : main returned
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Unexpected end-of-input: expected a value at [line: 1, column: 6]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Cannot deserialize value of type `coil.json.ObjectNode` from Array value (token `JsonToken.START_ARRAY`)]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### POST /rooms
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 23
+Connection: close
+
+{"name":"den","size":4}
+
+### POST /rooms
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 103
+Connection: close
+
+bad JSON: Unexpected character: was expecting double-quote to start field name at [line: 1, column: 15]
+
+### POST /echo
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 18
+Connection: close
+
+{"a":[3],"b":"é"}
+
+### POST /echo
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/echo"}
+
+### POST /type
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+join
+
+### POST /type
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 95
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","path":"/type"}
+
+### GET /state
+HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 47
+Connection: close
+
+{"type":"state","room":{"name":"den","size":2}}
+
+--- stderr
+--- exit 143

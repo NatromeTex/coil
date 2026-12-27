@@ -1,0 +1,11 @@
+name = "web_uploads_security"
+
+[server]
+port = 0
+error.include-message = "always"
+
+[coil.servlet.multipart]
+max-file-size = "1KB"
+
+[coil.main]
+banner-mode = "off"

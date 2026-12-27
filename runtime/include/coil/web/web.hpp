@@ -11,15 +11,23 @@
 #include <coil/boot/convert.hpp>
 
 #include <algorithm>
+#include <unordered_map>
+#ifdef __linux__
+#include <sys/epoll.h>
+#endif
 #include <cerrno>
 #include <charconv>
 #include <cstring>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 
 #include <coil/net/socket.hpp>
+#include <coil/web/media_types.hpp>
+#include <coil/web/multipart.hpp>
 #include <coil/web/workers.hpp>
 
 namespace coil {
@@ -33,6 +41,7 @@ public:
     static inline const Nullable<Int> CREATED = Int(201);
     static inline const Nullable<Int> ACCEPTED = Int(202);
     static inline const Nullable<Int> NO_CONTENT = Int(204);
+    static inline const Nullable<Int> PARTIAL_CONTENT = Int(206);
     static inline const Nullable<Int> MOVED_PERMANENTLY = Int(301);
     static inline const Nullable<Int> FOUND = Int(302);
     static inline const Nullable<Int> SEE_OTHER = Int(303);
@@ -49,6 +58,7 @@ public:
     static inline const Nullable<Int> GONE = Int(410);
     static inline const Nullable<Int> PAYLOAD_TOO_LARGE = Int(413);
     static inline const Nullable<Int> UNSUPPORTED_MEDIA_TYPE = Int(415);
+    static inline const Nullable<Int> REQUESTED_RANGE_NOT_SATISFIABLE = Int(416);
     static inline const Nullable<Int> IM_A_TEAPOT = Int(418);
     static inline const Nullable<Int> UNPROCESSABLE_ENTITY = Int(422);
     static inline const Nullable<Int> TOO_MANY_REQUESTS = Int(429);
@@ -66,6 +76,7 @@ inline const char *reason_phrase(Int code) {
     case 201: return "Created";
     case 202: return "Accepted";
     case 204: return "No Content";
+    case 206: return "Partial Content";
     case 301: return "Moved Permanently";
     case 302: return "Found";
     case 303: return "See Other";
@@ -78,13 +89,16 @@ inline const char *reason_phrase(Int code) {
     case 404: return "Not Found";
     case 405: return "Method Not Allowed";
     case 406: return "Not Acceptable";
+    case 408: return "Request Timeout";
     case 409: return "Conflict";
     case 410: return "Gone";
     case 411: return "Length Required";
     case 413: return "Payload Too Large";
     case 415: return "Unsupported Media Type";
+    case 416: return "Requested Range Not Satisfiable";
     case 418: return "I'm a teapot";
     case 422: return "Unprocessable Entity";
+    case 426: return "Upgrade Required";
     case 429: return "Too Many Requests";
     case 431: return "Request Header Fields Too Large";
     case 500: return "Internal Server Error";
@@ -140,6 +154,68 @@ struct RequestData {
     std::uint64_t number = 0;
     std::vector<std::pair<String, Any>> attributes; // Request.setAttribute
 
+    // A body that the server hasn't read yet: a multipart one or a large one,
+    // which the filters run without.
+    std::shared_ptr<web::detail::BodySource> unread;
+    std::shared_ptr<const web::detail::UploadLimits> limits;
+    bool multipart = false;
+    std::vector<std::shared_ptr<web::detail::Upload>> uploads; // the parts of a multipart body
+    std::exception_ptr body_error;                             // why it couldn't be read
+
+    // Reads the body, if that is still to do. Throws RequestError or BodyAborted.
+    void load() {
+        if (body_error) std::rethrow_exception(body_error);
+        if (!unread) return;
+        std::shared_ptr<web::detail::BodySource> source = std::move(unread);
+        unread.reset();
+        try {
+            if (multipart) {
+                web::detail::MultipartParser(*source, *limits, *header("Content-Type")).parse(uploads, params);
+                return;
+            }
+            char buf[16 * 1024];
+            while (std::size_t n = source->read(buf, sizeof buf)) {
+                body.append(buf, n);
+                if (web::detail::over(body.size(), limits->max_form)) {
+                    throw web::detail::RequestError(413, "HttpMessageNotReadableException", "Request body is too large");
+                }
+            }
+
+            add_form_params();
+        } catch (const web::detail::RequestError &) {
+            body_error = std::current_exception();
+            throw;
+        } catch (const web::detail::BodyAborted &) {
+            body_error = std::current_exception();
+            throw;
+        } catch (const std::bad_alloc &) {
+            throw;
+        } catch (const std::exception &e) { // the temporary files
+            auto error = web::detail::RequestError(500, "MultipartException",
+                                                   "Failed to parse multipart servlet request: " + String(e.what()));
+            body_error = std::make_exception_ptr(error);
+            throw error;
+        }
+    }
+    // For getParameter() and the like, which answer without a body that fails;
+    // the dispatcher reports why.
+    void try_load() {
+        try {
+            load();
+        } catch (const std::exception &) {
+        } catch (const web::detail::BodyAborted &) {
+        }
+    }
+    // The request has ended: its temporary files go.
+    void release() {
+        unread.reset();
+        for (const auto &u : uploads) u->release();
+    }
+    void add_form_params() {
+        const String *type = header("Content-Type");
+        if (type && boot::detail::lower(*type).find("application/x-www-form-urlencoded") == 0) add_params(body);
+    }
+
     const Any *attribute(const String &name) const {
         for (const auto &a : attributes) {
             if (a.first == name) return &a.second;
@@ -185,6 +261,30 @@ inline Nullable<util::List<String>> strings(const std::vector<String> &v) {
     return l;
 }
 
+// IMF-fixdate, as in "Sun, 06 Nov 1994 08:49:37 GMT".
+inline String http_date(std::time_t t) {
+    std::tm tm{};
+    rt::utc_time(t, tm);
+    static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                                         "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    char buf[64];
+    std::snprintf(buf, sizeof buf, "%s, %02d %s %04d %02d:%02d:%02d GMT", days[tm.tm_wday], tm.tm_mday,
+                  months[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
+    return buf;
+}
+
+// The seconds since 1970 of an IMF-fixdate.
+inline std::optional<Int> parse_http_date(const String &text) {
+    static const char months[] = "JanFebMarAprMayJunJulAugSepOctNovDec";
+    char month[4] = "";
+    int d = 0, y = 0, h = 0, m = 0, sec = 0;
+    if (std::sscanf(text.c_str(), "%*[^,], %d %3s %d %d:%d:%d GMT", &d, month, &y, &h, &m, &sec) != 6) return std::nullopt;
+    const char *at = std::strstr(months, month);
+    if (!at || std::strlen(month) != 3 || (at - months) % 3 || d < 1 || d > 31 || y < 1601 || y > 9999) return std::nullopt;
+    return rt::tm::epoch_day(y, (at - months) / 3 + 1, d) * 86400 + h * 3600 + m * 60 + sec;
+}
+
 namespace net = ::coil::net;
 
 } // namespace detail
@@ -201,14 +301,17 @@ public:
     Nullable<String> getRequestURI() { return d_->path; }
     Nullable<String> getQueryString() { return d_->has_query ? Nullable<String>(d_->query) : Nullable<String>(); }
     Nullable<String> getParameter(const Nullable<String> &name) {
+        d_->try_load();
         auto v = d_->param_values(rt::need(name, "getParameter() name is null"));
         return v.empty() ? Nullable<String>() : Nullable<String>(v[0]);
     }
     Nullable<util::List<String>> getParameterValues(const Nullable<String> &name) {
+        d_->try_load();
         auto v = d_->param_values(rt::need(name, "getParameterValues() name is null"));
         return v.empty() ? Nullable<util::List<String>>() : detail::strings(v);
     }
     Nullable<util::List<String>> getParameterNames() {
+        d_->try_load();
         std::vector<String> names;
         for (const auto &p : d_->params) {
             if (std::find(names.begin(), names.end(), p.first) == names.end()) names.push_back(p.first);
@@ -230,10 +333,16 @@ public:
     Nullable<String> getContentType() { return getHeader(String("Content-Type")); }
     Nullable<Int> getContentLength() {
         const String *v = d_->header("Content-Length");
-        return v ? static_cast<Int>(d_->body.size()) : Int(-1);
+        if (!v) return Int(-1);
+        if (!d_->unread && !d_->multipart) return static_cast<Int>(d_->body.size());
+        return static_cast<Int>(std::strtoll(v->c_str(), nullptr, 10)); // not read
     }
     Nullable<String> getRemoteAddr() { return d_->remote; }
-    Nullable<String> getBody() { return d_->body; }
+    // "" for a multipart body, whose parts are all that is kept of it.
+    Nullable<String> getBody() {
+        if (!d_->multipart) d_->try_load();
+        return d_->body;
+    }
     Nullable<String> getServletPath() { return d_->path; }
     Nullable<Any> getAttribute(const Nullable<String> &name) {
         const Any *a = d_->attribute(rt::need(name, "getAttribute() name is null"));
@@ -284,6 +393,11 @@ public:
     static Nullable<ResponseEntity> badRequest() { return ResponseEntity(Int(400)); }
     static Nullable<ResponseEntity> internalServerError() { return ResponseEntity(Int(500)); }
 
+    // The answer that RestClient lends to its exception (rt::pending_details).
+    static Nullable<ResponseEntity> pending() {
+        const auto *p = static_cast<const ResponseEntity *>(rt::pending_details());
+        return p ? *p : ResponseEntity();
+    }
     Nullable<Int> getStatusCode() { return status_; }
     Nullable<T> getBody() { return body_; }
     Nullable<Boolean> hasBody() { return !body_.is_null(); }
@@ -297,6 +411,15 @@ public:
         ResponseEntity r = *this;
         r.headers_.emplace_back(rt::need(name, "header() name is null"), rt::need(value, "header() value is null"));
         return r;
+    }
+    Nullable<ResponseEntity> eTag(const Nullable<String> &tag) {
+        String t = rt::need(tag, "eTag() value is null");
+        if (t.compare(0, 1, "\"") != 0 && t.compare(0, 3, "W/\"") != 0) t = "\"" + t + "\"";
+        return with("ETag", t);
+    }
+    Nullable<ResponseEntity> lastModified(const Nullable<util::Instant> &when) {
+        util::Instant i = rt::need(when, "lastModified() value is null");
+        return with("Last-Modified", detail::http_date(static_cast<std::time_t>(i.getEpochSecond().unchecked())));
     }
     Nullable<ResponseEntity> body(const Nullable<T> &b) {
         ResponseEntity r = *this;
@@ -328,6 +451,13 @@ public:
     const std::vector<std::pair<String, String>> &coil_headers() const { return headers_; }
 
 private:
+    ResponseEntity with(const char *name, const String &value) const {
+        ResponseEntity r = *this;
+        auto &h = r.headers_;
+        h.erase(std::remove_if(h.begin(), h.end(), [&](const auto &p) { return detail::iequals(p.first, name); }), h.end());
+        h.emplace_back(name, value);
+        return r;
+    }
     static Int check(const Nullable<Int> &status) {
         Int s = rt::need(status, "status code is null");
         if (s < 100 || s > 999) throw Panic("IllegalArgumentException: Status code '" + rt::str(s) + "' should be a three-digit positive integer");
@@ -544,6 +674,7 @@ namespace web {
 struct JsonError : Panic {
     explicit JsonError(const String &msg) : Panic(msg) {}
     std::vector<String> chain; // outermost first: t.Person["address"]
+    std::size_t at = String::npos; // where the value that didn't fit starts
 
     String message() const {
         String m = what();
@@ -559,6 +690,7 @@ public:
     enum Kind { NUL, BOOL, NUMBER, STRING, ARRAY, OBJECT };
     Kind kind = NUL;
     bool boolean = false;
+    std::size_t at = String::npos; // offset in the document
     String text; // NUMBER: the literal; STRING: the decoded string
     std::vector<JsonValue> items;
     std::vector<std::pair<String, JsonValue>> members;
@@ -607,6 +739,7 @@ private:
         ws();
         if (i_ >= s_.size()) fail("Unexpected end-of-input: expected a value");
         JsonValue v;
+        v.at = i_;
         char c = s_[i_];
         if (c == '{') {
             v.kind = JsonValue::OBJECT;
@@ -804,10 +937,13 @@ const char *json_type(const T *) {
     return "Object";
 }
 
+// A value as messages quote it: never a whole document (Jackson's 256).
+inline String shown(const String &text) { return text.size() <= 256 ? text : text.substr(0, 256) + "..."; }
+
 [[noreturn]] inline void json_mismatch(const char *type, const JsonValue &v) {
     String token = v.kind == JsonValue::ARRAY    ? "Array value (token `JsonToken.START_ARRAY`)"
                    : v.kind == JsonValue::OBJECT ? "Object value (token `JsonToken.START_OBJECT`)"
-                   : v.kind == JsonValue::STRING ? "String \"" + v.text + "\""
+                   : v.kind == JsonValue::STRING ? "String \"" + shown(v.text) + "\""
                                                  : String(v.kind_name()) + " value";
     throw JsonError(String("Cannot deserialize value of type `") + type + "` from " + token);
 }
@@ -822,7 +958,7 @@ void json_scalar(const JsonValue &v, Nullable<T> &out) {
         if (v.kind == JsonValue::NUMBER && text.find_first_of(".eE") != String::npos) {
             double d = std::strtod(text.c_str(), nullptr);
             if (!(d >= -9.2233720368547758e18 && d < 9.2233720368547758e18)) {
-                throw JsonError("Numeric value (" + text + ") out of range of `Int`");
+                throw JsonError("Numeric value (" + shown(text) + ") out of range of `Int`");
             }
             out = static_cast<Int>(d);
             return;
@@ -838,7 +974,7 @@ void json_scalar(const JsonValue &v, Nullable<T> &out) {
                 out = t == "true";
                 return;
             }
-            throw JsonError("Cannot deserialize value of type `Boolean` from String \"" + text +
+            throw JsonError("Cannot deserialize value of type `Boolean` from String \"" + shown(text) +
                             "\": only \"true\" or \"false\" recognized");
         }
     }
@@ -846,7 +982,7 @@ void json_scalar(const JsonValue &v, Nullable<T> &out) {
         boot::detail::convert(text, out);
     } catch (const Panic &) {
         throw JsonError(String("Cannot deserialize value of type `") + json_type((T *)nullptr) + "` from " +
-                        (v.kind == JsonValue::STRING ? "String \"" + text + "\"" : String(v.kind_name()) + " value " + text) +
+                        (v.kind == JsonValue::STRING ? "String \"" + shown(text) + "\"" : String(v.kind_name()) + " value " + shown(text)) +
                         ": not a valid `" + json_type((T *)nullptr) + "` value");
     }
 }
@@ -878,7 +1014,7 @@ void json_text_value(const JsonValue &v, Nullable<T> &out) {
             if constexpr (std::is_same_v<T, util::UUID>) out = T::fromString(v.text);
             else out = T::parse(v.text);
         } catch (const Panic &e) {
-            throw JsonError(String("Cannot deserialize value of type `") + type + "` from String \"" + v.text +
+            throw JsonError(String("Cannot deserialize value of type `") + type + "` from String \"" + shown(v.text) +
                             "\": " + e.what());
         }
         return;
@@ -924,6 +1060,11 @@ template <class T, class = void>
 struct has_json_new : std::false_type {};
 template <class T>
 struct has_json_new<T, std::void_t<decltype(T::coil_json_new())>> : std::true_type {};
+// coil.json's JsonNode, ObjectNode and ArrayNode (<coil/json/mapper.hpp>): the value itself.
+template <class T, class = void>
+struct is_json_tree : std::false_type {};
+template <class T>
+struct is_json_tree<T, std::void_t<decltype(T::coil_tree(std::declval<const JsonValue &>()))>> : std::true_type {};
 } // namespace detail
 
 template <class T>
@@ -1018,6 +1159,8 @@ void read_into(const JsonValue &v, Nullable<T> &out) {
         detail::json_text_value(v, out);
     } else if constexpr (std::is_same_v<T, Any>) {
         read_any(v, out);
+    } else if constexpr (detail::is_json_tree<T>::value) {
+        out = T::coil_tree(v);
     } else if constexpr (detail::is_enum<T>::value) {
         // An enum: the name of one of its constants.
         if (v.kind != JsonValue::STRING) detail::json_mismatch(detail::json_type((T *)nullptr), v);
@@ -1029,7 +1172,7 @@ void read_into(const JsonValue &v, Nullable<T> &out) {
             }
         }
         throw JsonError(String("Cannot deserialize value of type `") + detail::json_type((T *)nullptr) +
-                        "` from String \"" + v.text + "\": not one of the values accepted for Enum class");
+                        "` from String \"" + detail::shown(v.text) + "\": not one of the values accepted for Enum class");
     } else if constexpr (detail::has_json_read<T>::value) {
         if (v.kind != JsonValue::OBJECT) detail::json_mismatch(detail::json_type((T *)nullptr), v);
         if constexpr (detail::has_json_new<T>::value) {
@@ -1047,11 +1190,18 @@ void read_into(const JsonValue &v, Nullable<T> &out) {
 
 template <class T>
 void read(const JsonValue &v, Nullable<T> &out) {
-    if (v.kind == JsonValue::NUL) {
-        out = null;
-        return;
+    if constexpr (!detail::is_json_tree<T>::value) { // a tree keeps a JSON null
+        if (v.kind == JsonValue::NUL) {
+            out = null;
+            return;
+        }
     }
-    read_into(v, out);
+    try {
+        read_into(v, out);
+    } catch (JsonError &e) {
+        if (e.at == String::npos) e.at = v.at;
+        throw;
+    }
 }
 
 // A property of a generated coil_json_read(): a field or a setter's argument.
@@ -1066,16 +1216,89 @@ void read_property(const JsonValue &v, Nullable<T> &out, const char *cls, const 
 }
 // ---- Handling a request ---------------------------------------------------------
 
-// A request that a handler cannot be called for (400): Spring's
-// DefaultHandlerExceptionResolver logs "Resolved [<type>: <message>]".
-struct BadRequest : Panic {
-    BadRequest(const String &type, const String &msg) : Panic(type + ": " + msg) {}
+// A request that a handler cannot be called for (400, unless said otherwise):
+// Spring's DefaultHandlerExceptionResolver logs "Resolved [<type>: <message>]".
+struct BadRequest : detail::RequestError {
+    BadRequest(const String &type, const String &msg, Int status_ = 400) : RequestError(status_, type, msg) {}
     // Arguments that aren't valid.
     BadRequest(const String &type, const String &msg, validation::Errors e)
-        : Panic(type + ": " + msg), errors(std::make_shared<const validation::Errors>(std::move(e))) {}
+        : RequestError(400, type, msg), errors(std::make_shared<const validation::Errors>(std::move(e))) {}
     std::shared_ptr<const validation::Errors> errors;
     const void *details() const override { return errors.get(); }
 };
+
+// Spring's StreamingResponseBody: writes a response body on the worker's
+// thread, after the filters. A lambda can be one.
+class StreamingResponseBody : public virtual Poly {
+public:
+    virtual void writeTo(Nullable<io::OutputStream> out) = 0;
+    StreamingResponseBody *coil_clone() const override = 0;
+};
+
+} // namespace web
+
+template <>
+struct is_poly<web::StreamingResponseBody> : std::true_type {};
+
+namespace web {
+
+template <class L>
+class StreamingResponseBody_coil_fn final : public rt::LambdaBase<StreamingResponseBody> {
+public:
+    StreamingResponseBody_coil_fn(const char *owner, L f) : rt::LambdaBase<StreamingResponseBody>(owner), f_(std::move(f)) {}
+    void writeTo(Nullable<io::OutputStream> out) override { f_(std::move(out)); }
+    StreamingResponseBody_coil_fn *coil_clone() const override { return new StreamingResponseBody_coil_fn(*this); }
+
+private:
+    L f_;
+};
+template <class L>
+StreamingResponseBody_coil_fn<L> StreamingResponseBody_coil_lambda(const char *owner, L f) {
+    return StreamingResponseBody_coil_fn<L>(owner, std::move(f));
+}
+
+struct Response;
+
+// A body that is sent once the handler has returned: a Resource's content, or
+// what a StreamingResponseBody writes.
+struct Payload {
+    std::shared_ptr<io::detail::File> file; // a FileSystemResource's: sent by the server thread
+    std::shared_ptr<io::Source> source;     // another Resource's: copied by the worker
+    std::uint64_t length = 0;               // of those two
+    std::function<void(Nullable<io::OutputStream>)> stream;
+    std::vector<std::pair<String, String>> entity_headers; // left out of an error response
+    // The error response for an exception from `stream`; call it inside catch (...).
+    std::function<void(Response &)> failed;
+};
+
+namespace detail {
+
+// What the server offers a connection that has switched protocols. It outlives
+// the server when a session is kept after it.
+class Upgraded;
+class UpgradeHost {
+public:
+    virtual ~UpgradeHost() = default;
+    virtual void changed(std::shared_ptr<Upgraded> connection) = 0; // any thread: update() it
+    virtual bool run(std::function<void()> job) = 0;                // on a worker; false: not run
+};
+
+// A connection after "101 Switching Protocols" (<coil/web/websocket.hpp>). The
+// server thread calls these; the object owns the socket from start() on.
+class Upgraded : public std::enable_shared_from_this<Upgraded> {
+public:
+    virtual ~Upgraded() = default;
+    virtual void start(net::socket_t fd, String input, std::shared_ptr<UpgradeHost> host) = 0;
+    // Reads, writes and checks timeouts: what to poll the socket for next, or
+    // -1 once it is closed.
+    virtual int update(short revents, std::chrono::steady_clock::time_point now) = 0;
+    virtual void going_away() = 0; // the server is stopping
+    virtual void abort() = 0;      // close now
+    net::socket_t fd = net::invalid;
+    std::ptrdiff_t index = -1, slot = -1; // the server's: among all, and in the poll set
+};
+
+} // namespace detail
 
 struct Response {
     Int status = 200;
@@ -1083,6 +1306,8 @@ struct Response {
     String content_type;                            // "" when there is no body
     String body;
     bool has_body = false;
+    std::shared_ptr<Payload> payload; // in place of `body`
+    std::shared_ptr<detail::Upgraded> upgrade; // with status 101
 };
 
 namespace detail {
@@ -1371,6 +1596,7 @@ public:
 
     template <class T>
     Nullable<T> param(const char *name, const char *type, bool required, const char *def) {
+        req_->try_load();
         std::vector<String> values = req_->param_values(name);
         if (values.empty()) {
             if (def) return convert<T>(name, type, def);
@@ -1403,6 +1629,7 @@ public:
 
     // ?page=1&size=20&sort=name,desc (Spring Data's PageableHandlerMethodArgumentResolver).
     Nullable<data::Sort> sort_param(Nullable<data::Sort> fallback) {
+        req_->try_load();
         data::Sort all;
         for (const String &one : req_->param_values("sort")) {
             std::vector<String> parts(1);
@@ -1435,6 +1662,7 @@ public:
             Int n = def;
             return !v.is_null() && whole(v.unchecked(), n) && n > 0 ? n : def;
         };
+        req_->try_load();
         if (size < 1) size = setting("coil.data.web.pageable.default-page-size", 20);
         Int max = setting("coil.data.web.pageable.max-page-size", 2000), n = 0;
         Nullable<String> one = property("coil.data.web.pageable.one-indexed-parameters");
@@ -1447,7 +1675,58 @@ public:
         return data::PageRequest::of(page, size, sort_param(sort));
     }
 
+    // @RequestParam MultipartFile, @RequestPart: the parts of a multipart body.
+    Nullable<MultipartFile> part_file(const char *name, bool required) {
+        for (const auto &u : req_->uploads) {
+            if (u->is_file && u->name == name) return MultipartFile(u);
+        }
+        missing_part(name, required);
+        return null;
+    }
+    Nullable<util::List<MultipartFile>> part_files(const char *name, bool required) {
+        util::List<MultipartFile> files;
+        bool any = false;
+        for (const auto &u : req_->uploads) {
+            if (!u->is_file || u->name != name) continue;
+            files.add(Nullable<MultipartFile>(MultipartFile(u)));
+            any = true;
+        }
+        if (any) return files;
+        missing_part(name, required);
+        return null;
+    }
+    // A part as text: a form field's value, or a file's content.
+    Nullable<String> part_text(const char *name, bool required) {
+        for (const auto &u : req_->uploads) {
+            if (u->name != name) continue;
+            if (u->size > 0 && detail::over(u->size, req_->limits->max_form)) detail::too_large();
+            String text(static_cast<std::size_t>(u->size), '\0');
+            std::size_t at = 0;
+            while (at < text.size()) {
+                std::size_t n = u->read_at(at, &text[at], text.size() - at);
+                if (!n) break;
+                at += n;
+            }
+            return text;
+        }
+        missing_part(name, required);
+        return null;
+    }
+    // @RequestPart of any other type: the part as JSON.
+    template <class T>
+    Nullable<T> part_json(const char *name, bool required) {
+        Nullable<String> text = part_text(name, required);
+        if (text.is_null()) return null;
+        Nullable<T> out;
+        if (!text.unchecked().empty()) read_json(text.unchecked(), out);
+        if (out.is_null() && required) {
+            throw BadRequest("HttpMessageNotReadableException", "Required request body is missing");
+        }
+        return out;
+    }
+
     Nullable<String> body(bool required) {
+        req_->try_load();
         if (req_->body.empty()) {
             if (required) throw BadRequest("HttpMessageNotReadableException", "Required request body is missing");
             return null;
@@ -1461,12 +1740,7 @@ public:
         Nullable<String> text = body(required);
         if (text.is_null()) return null;
         Nullable<T> out;
-        try {
-            JsonValue v = JsonParser(text.unchecked()).parse();
-            read(v, out);
-        } catch (const JsonError &e) {
-            throw BadRequest("HttpMessageNotReadableException", String("JSON parse error: ") + e.message());
-        }
+        read_json(text.unchecked(), out);
         if (out.is_null() && required) {
             throw BadRequest("HttpMessageNotReadableException", "Required request body is missing");
         }
@@ -1521,16 +1795,18 @@ public:
         if (r.is_null()) return;
         const auto &e = r.unchecked();
         response.status = e.coil_status();
-        String type;
+        std::vector<std::pair<String, String>> own;
         for (const auto &h : e.coil_headers()) {
             if (http::detail::iequals(h.first, "Content-Type")) {
-                type = h.second;
+                entity_type_ = h.second;
             } else {
-                response.headers.push_back(h);
+                own.push_back(h);
             }
         }
+        response.headers.insert(response.headers.end(), own.begin(), own.end());
         body_of(e.coil_body());
-        if (!type.empty() && response.has_body) response.content_type = type;
+        if (response.payload) response.payload->entity_headers = std::move(own);
+        else if (!entity_type_.empty() && response.has_body) response.content_type = entity_type_;
     }
 
     template <class T>
@@ -1541,6 +1817,22 @@ public:
     Response response;
 
 private:
+    template <class T>
+    static void read_json(const String &text, Nullable<T> &out) {
+        try {
+            JsonValue v = JsonParser(text).parse();
+            read(v, out);
+        } catch (const JsonError &e) {
+            throw BadRequest("HttpMessageNotReadableException", String("JSON parse error: ") + e.message());
+        }
+    }
+
+    void missing_part(const char *name, bool required) const {
+        if (!required) return;
+        if (!req_->multipart) throw BadRequest("MultipartException", "Current request is not a multipart request", 500);
+        throw BadRequest("MissingServletRequestPartException", String("Required part '") + name + "' is not present.");
+    }
+
     template <class T>
     Nullable<T> convert(const char *name, const char *type, const String &text) {
         Nullable<T> out;
@@ -1566,13 +1858,60 @@ private:
     // Text if the Object is a String, as in Spring.
     void body_of(const Nullable<Any> &v) {
         if (v.is_null()) return;
-        if (const String *s = v.unchecked().view().as<String>()) text(*s);
-        else json_of(v.unchecked());
+        ObjView held = v.unchecked().view();
+        if (const String *s = held.as<String>()) {
+            text(*s);
+        } else if (const io::Resource *r = held.as<io::Resource>()) {
+            resource(const_cast<io::Resource &>(*r));
+        } else if (held.as<StreamingResponseBody>()) {
+            auto keep = std::make_shared<Any>(v.unchecked());
+            stream([keep](Nullable<io::OutputStream> out) {
+                const_cast<StreamingResponseBody &>(*keep->view().as<StreamingResponseBody>()).writeTo(std::move(out));
+            });
+        } else {
+            json_of(v.unchecked());
+        }
     }
 
     template <class T>
     void body_of(const Nullable<T> &v) {
-        if (!v.is_null()) json_of(v.unchecked());
+        if (v.is_null()) return;
+        if constexpr (std::is_base_of_v<io::Resource, T>) {
+            resource(const_cast<T &>(v.unchecked()));
+        } else if constexpr (std::is_base_of_v<StreamingResponseBody, T>) {
+            auto keep = std::make_shared<Nullable<T>>(v);
+            stream([keep](Nullable<io::OutputStream> out) { keep->get("body").writeTo(std::move(out)); });
+        } else {
+            json_of(v.unchecked());
+        }
+    }
+
+    // What is wrong with the resource is thrown here, before anything is sent.
+    void resource(io::Resource &resource) {
+        auto p = std::make_shared<Payload>();
+        if (auto *file = dynamic_cast<io::FileSystemResource *>(&resource)) {
+            p->file = file->coil_open();
+            p->length = p->file->size();
+        } else {
+            Int length = rt::need(resource.contentLength(), "contentLength() is null");
+            if (length < 0) throw Panic("IllegalStateException: contentLength() of a Resource must not be negative");
+            p->length = static_cast<std::uint64_t>(length);
+            Nullable<io::InputStream> in = resource.getInputStream();
+            p->source = in.get("getInputStream()").coil_source();
+        }
+        Nullable<String> name = resource.getFilename();
+        payload(std::move(p), name.is_null() ? "application/octet-stream" : media_type_for(name.unchecked()));
+    }
+    void stream(std::function<void(Nullable<io::OutputStream>)> writer) {
+        auto p = std::make_shared<Payload>();
+        p->stream = std::move(writer);
+        payload(std::move(p), "");
+    }
+    void payload(std::shared_ptr<Payload> p, const char *type) {
+        response.has_body = true;
+        response.body.clear();
+        response.content_type = produces_ ? String(produces_) : !entity_type_.empty() ? entity_type_ : String(type);
+        response.payload = std::move(p);
     }
 
     template <class T>
@@ -1588,6 +1927,7 @@ private:
     std::vector<std::pair<String, String>> vars_;
     const char *produces_;
     validation::BindingResult binding_;
+    String entity_type_; // a ResponseEntity's Content-Type header
 };
 
 // An exception that left a handler, and its causes: outermost first.
@@ -1623,6 +1963,8 @@ struct ErrorHandling {
     enum Include { Never, Always, OnParam };
     std::vector<ErrorHandler> advice;
     Include message = Never, binding_errors = Never;
+    // WebMvcConfigurer.addResourceHandlers, here as dispatch() has this.
+    std::shared_ptr<const ResourceHandlers> resources;
 
     static bool includes(Include i, const http::detail::RequestData &req, const char *param) {
         if (i != OnParam) return i == Always;
@@ -1642,6 +1984,11 @@ struct Route {
     std::function<void(Exchange &)> invoke;
     std::shared_ptr<const cors::Rules> cors; // @CrossOrigin, if any
     ErrorHandler errors;                     // its controller's @ExceptionHandler methods, if any
+    // For specificity, as Spring's PathPattern comparator has it: the length
+    // with each variable counted as one character, and the pattern that way.
+    std::size_t length = 0;
+    String shape;
+    bool websocket = false; // a WebSocket handshake: a path pattern, without CORS
 };
 
 inline std::vector<String> split_path(const String &path) {
@@ -1660,8 +2007,14 @@ inline Route make_route(const char *method, const String &pattern, const char *p
                         std::function<void(Exchange &)> invoke, std::shared_ptr<const cors::Rules> cors = nullptr,
                         ErrorHandler errors = nullptr) {
     Route r{method,           pattern,         split_path(pattern), 0, produces, handler, std::move(invoke),
-            std::move(cors), std::move(errors)};
-    for (const String &s : r.segments) r.variables += !s.empty() && s[0] == '{';
+            std::move(cors), std::move(errors), 0, String()};
+    for (std::size_t i = 0; i < pattern.size(); i++) {
+        r.shape += pattern[i];
+        if (pattern[i] != '{') continue;
+        r.variables++;
+        i = pattern.find('}', i);
+    }
+    r.length = r.shape.size();
     return r;
 }
 
@@ -1715,23 +2068,70 @@ inline void error_response(Response &r, Int status, const String &path, const St
     r.content_type = "application/json";
 }
 
+// One segment against literal text and {name} variables, each of one or more
+// characters (sema has checked that text separates them). As Spring's greedy
+// regex would, each takes as much as it can: the literals are searched from the
+// right, which never has to go back over a choice.
+inline bool match_segment(const String &pat, const String &text, std::vector<std::pair<String, String>> &vars) {
+    std::size_t open = pat.find('{'), close = pat.rfind('}');
+    if (open == String::npos) return pat == text;
+    std::size_t tail = pat.size() - close - 1;
+    if (text.size() <= open + tail || text.compare(0, open, pat, 0, open) != 0 ||
+        text.compare(text.size() - tail, tail, pat, close + 1, tail) != 0) {
+        return false;
+    }
+    std::size_t end = text.size() - tail, first = vars.size();
+    for (;;) {
+        std::size_t brace = pat.rfind('{', close);
+        String name = pat.substr(brace + 1, close - brace - 1);
+        if (brace == open) {
+            vars.emplace_back(std::move(name), text.substr(open, end - open));
+            break;
+        }
+        std::size_t before = pat.rfind('}', brace), len = brace - before - 1;
+        // Room for a character of each of the two variables around the literal.
+        if (end < open + 2 + len) return false;
+        std::size_t at = text.rfind(pat.substr(before + 1, len), end - 1 - len);
+        if (at == String::npos || at <= open) return false;
+        vars.emplace_back(std::move(name), text.substr(at + len, end - at - len));
+        end = at;
+        close = before;
+    }
+    std::reverse(vars.begin() + static_cast<std::ptrdiff_t>(first), vars.end());
+    return true;
+}
+
 inline bool match(const Route &route, const std::vector<String> &segs, std::vector<std::pair<String, String>> &vars) {
+    if (route.websocket) {
+        String path;
+        for (const String &s : segs) path += "/" + s;
+        vars.clear();
+        return path_matches(route.pattern, path);
+    }
     if (route.segments.size() != segs.size()) return false;
     vars.clear();
     for (std::size_t i = 0; i < segs.size(); i++) {
         const String &p = route.segments[i];
-        if (!p.empty() && p[0] == '{') {
-            if (segs[i].empty()) return false;
-            vars.emplace_back(p.substr(1, p.size() - 2), http::detail::url_decode(segs[i], false));
-        } else if (p != http::detail::url_decode(segs[i], false)) {
-            return false;
-        }
+        String text = http::detail::url_decode(segs[i], false);
+        // A variable never holds a '/', even one sent as %2F.
+        if (p.find('{') != String::npos && text.find('/') != String::npos) return false;
+        if (!match_segment(p, text, vars)) return false;
     }
     return true;
 }
 
 inline bool allows(const Route &r, const String &method) {
     return !r.method || method == r.method || (method == "HEAD" && String(r.method) == "GET");
+}
+
+// Fewer variables, then the longer pattern, then an explicit method (Spring's
+// order). The last comparison keeps declaration order out of it: of two equal
+// patterns, the one with literal text earlier wins.
+inline bool more_specific(const Route &a, const Route &b) {
+    if (a.variables != b.variables) return a.variables < b.variables;
+    if (a.length != b.length) return a.length > b.length;
+    if (!a.method != !b.method) return a.method != nullptr;
+    return a.shape < b.shape;
 }
 
 } // namespace detail
@@ -1808,9 +2208,8 @@ inline Lookup lookup(const std::vector<Route> &routes, const http::detail::Reque
         l.path_found = true;
         l.on_path.push_back(&r);
         if (!detail::allows(r, method)) continue;
-        // More specific first: fewer variables, then an explicit method.
         const Route *b = l.best;
-        if (!b || r.variables < b->variables || (r.variables == b->variables && r.method && !b->method)) {
+        if (!b || detail::more_specific(r, *b)) {
             l.best = &r;
             l.vars = vars;
         }
@@ -1828,6 +2227,48 @@ inline std::optional<cors::Rules> cors_config(const Lookup &l, const cors::Mappi
     if (g) return *g;
     if (h) return *h;
     return std::nullopt;
+}
+
+// Spring's ResourceHttpRequestHandler: the file of a static folder, which the
+// server thread sends. False if there is none; `resp` then stays as it is.
+inline bool static_resource(const ResourceHandlers::Found &found, const http::detail::RequestData &req, Response &resp) {
+    std::shared_ptr<io::detail::File> file;
+    std::uint64_t length = 0;
+    String path;
+    Int modified = 0;
+    for (const String &location : found.mapping->locations) {
+        path = resources::find_file(location, found.rest);
+        if (path.empty()) continue;
+        try {
+            modified = io::detail::info(path).seconds;
+            file = std::make_shared<io::detail::File>(path, io::detail::File::Read);
+            length = file->size();
+            break;
+        } catch (const std::exception &) { // one that can't be read is not there
+            file = nullptr;
+        }
+    }
+    if (!file) return false;
+    bool head_or_get = req.method == "GET" || req.method == "HEAD";
+    if (req.method == "OPTIONS") {
+        resp.headers.emplace_back("Allow", "GET,HEAD,OPTIONS");
+        return true;
+    }
+    if (!head_or_get) {
+        resp.headers.emplace_back("Allow", "GET,HEAD");
+        return true;
+    }
+    resp.headers.emplace_back("Last-Modified", http::detail::http_date(static_cast<std::time_t>(modified)));
+    if (const std::optional<Int> &cache = found.mapping->cache_period) {
+        if (*cache > 0) resp.headers.emplace_back("Cache-Control", "max-age=" + rt::str(*cache));
+        else if (*cache == 0) resp.headers.emplace_back("Cache-Control", "no-store");
+    }
+    resp.has_body = true;
+    resp.content_type = media_type_for(path);
+    resp.payload = std::make_shared<Payload>();
+    resp.payload->file = std::move(file);
+    resp.payload->length = length;
+    return true;
 }
 
 // Spring's DispatcherServlet: picks the handler, runs it, and turns failures
@@ -1852,8 +2293,13 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
     const Route *best = l.best;
     bool path_found = l.path_found;
     std::vector<const Route *> &on_path = l.on_path;
+    // A static folder, where no controller has the path.
+    ResourceHandlers::Found resource;
+    if (!path_found && eh.resources) resource = eh.resources->find(req->path);
     // AbstractHandlerMapping: CORS for a handler that has a configuration, and every preflight.
-    if (path_found && (cors::is_preflight(*req) || (best && (best->cors || global)))) {
+    // Not for WebSocket handshakes, whose origin the handshake checks.
+    if ((path_found && !(best && best->websocket) && (cors::is_preflight(*req) || (best && (best->cors || global)))) ||
+        (resource.mapping && (cors::is_preflight(*req) || global))) {
         std::optional<cors::Rules> config = cors_config(l, global, *req);
         try {
             if (config) cors::validate_credentials(*config);
@@ -1865,6 +2311,29 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
         if (!cors::process(config ? &*config : nullptr, *req, resp, before) || cors::is_preflight(*req)) return resp;
     }
     if (!best) {
+        if (resource.mapping) {
+            cors::Headers kept = resp.headers;
+            if (!static_resource(resource, *req, resp)) {
+                // Spring's NoResourceFoundException.
+                String text = "No static resource " + req->path.substr(req->path.find_first_not_of('/') == String::npos
+                                                                          ? req->path.size()
+                                                                          : req->path.find_first_not_of('/')) + ".";
+                if (!advised("NoResourceFoundException", text)) {
+                    detail::resolver_log().warn("Resolved [NoResourceFoundException: {}]", text);
+                    detail::error_response(resp, 404, req->path, message ? &text : nullptr);
+                }
+                resp.headers.insert(resp.headers.begin(), kept.begin(), kept.end());
+            } else if (!resp.payload && req->method != "OPTIONS") {
+                String text = "Request method '" + req->method + "' is not supported";
+                if (!advised("HttpRequestMethodNotSupportedException", text)) {
+                    detail::resolver_log().warn("Resolved [HttpRequestMethodNotSupportedException: {}]", text);
+                    detail::error_response(resp, 405, req->path, message ? &text : nullptr);
+                }
+                resp.headers.insert(resp.headers.begin(), kept.begin(), kept.end());
+                resp.headers.emplace_back("Allow", "GET,HEAD");
+            }
+            return resp;
+        }
         if (!path_found) {
             if (advised("NoHandlerFoundException", "No endpoint " + req->method + " " + req->path + ".")) return resp;
             detail::resolver_log().warn("Resolved [NoHandlerFoundException: No endpoint {} {}.]", req->method, req->path);
@@ -1894,9 +2363,42 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
     Exchange x(req, l.vars, best->produces);
     x.include_message = message;
     cors::Headers cors_headers = std::move(resp.headers); // set before the handler runs, so kept on errors too
+    // Spring's checkMultipart: the body, now that there is a handler for it.
+    // Its errors are for the advice classes, as no handler method is at fault.
+    try {
+        req->load();
+    } catch (const detail::RequestError &e) {
+        if (!resolve_error(nullptr, eh, x, resp, false)) {
+            detail::resolver_log().warn("Resolved [{}]", String(e.what()));
+            String text = e.what();
+            text = text.substr(std::min(text.size(), text.find(": ") + 2));
+            detail::error_response(resp, e.status, req->path, message ? &text : nullptr);
+        }
+        resp.headers.insert(resp.headers.begin(), cors_headers.begin(), cors_headers.end());
+        return resp;
+    } catch (const detail::BodyAborted &e) {
+        detail::error_response(resp, e.status, req->path);
+        return resp;
+    }
     try {
         best->invoke(x);
         resp = std::move(x.response);
+        if (resp.payload && resp.payload->stream) {
+            resp.payload->failed = [best, &eh, req, message](Response &out) {
+                Exchange failed(req, {}, nullptr);
+                failed.include_message = message;
+                if (resolve_error(best, eh, failed, out, true)) return;
+                try {
+                    throw;
+                } catch (const std::exception &e) {
+                    String text = e.what();
+                    detail::dispatcher_log().error("Request processing failed: {} [{} {}]", text, req->method, req->path);
+                    std::size_t colon = text.find(": ");
+                    text = colon == String::npos ? String() : text.substr(colon + 2);
+                    detail::error_response(out, 500, req->path, message ? &text : nullptr);
+                }
+            };
+        }
     } catch (const BadRequest &e) {
         if (!resolve_error(best, eh, x, resp, false)) {
             detail::resolver_log().warn("Resolved [{}]", String(e.what()));
@@ -1908,7 +2410,12 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
                 text = text.substr(std::min(text.size(), text.find(": ") + 2));
             }
             bool errors = e.errors && ErrorHandling::includes(eh.binding_errors, *req, "errors");
-            detail::error_response(resp, 400, req->path, message ? &text : nullptr, errors ? e.errors.get() : nullptr);
+            detail::error_response(resp, e.status, req->path, message ? &text : nullptr, errors ? e.errors.get() : nullptr);
+        }
+    } catch (const detail::RequestError &e) { // a part that is too large to read
+        if (!resolve_error(best, eh, x, resp, false)) {
+            detail::resolver_log().warn("Resolved [{}]", String(e.what()));
+            detail::error_response(resp, e.status, req->path);
         }
     } catch (const std::exception &e) {
         if (resolve_error(best, eh, x, resp, true)) {
@@ -1924,6 +2431,113 @@ inline Response dispatch(const std::vector<Route> &routes, const std::shared_ptr
     resp.headers.insert(resp.headers.begin(), cors_headers.begin(), cors_headers.end());
     return resp;
 }
+
+// ---- Ranges and conditional requests ------------------------------------------
+
+namespace detail {
+
+inline const String *response_header(const Response &r, const char *name) {
+    for (const auto &h : r.headers) {
+        if (http::detail::iequals(h.first, name)) return &h.second;
+    }
+    return nullptr;
+}
+
+// If-None-Match's list against an ETag, comparing weakly.
+inline bool etag_listed(const String &list, const String &tag) {
+    auto opaque = [](const String &t) { return t.compare(0, 2, "W/") == 0 ? t.substr(2) : t; };
+    for (std::size_t i = 0; i <= list.size();) {
+        std::size_t comma = std::min(list.find(',', i), list.size());
+        String one = boot::detail::trim(list.substr(i, comma - i));
+        if (one == "*" || (!one.empty() && opaque(one) == opaque(tag))) return true;
+        i = comma + 1;
+    }
+    return false;
+}
+
+inline bool range_number(const String &text, std::uint64_t &out) {
+    auto r = std::from_chars(text.data(), text.data() + text.size(), out);
+    return !text.empty() && r.ec == std::errc() && r.ptr == text.data() + text.size();
+}
+
+// The satisfiable ranges of a Range header within `size` bytes, first and last
+// position of each. False where Spring answers 416: one that isn't well formed,
+// or starts past the end.
+inline bool parse_ranges(const String &value, std::uint64_t size,
+                         std::vector<std::pair<std::uint64_t, std::uint64_t>> &out) {
+    if (value.compare(0, 6, "bytes=") != 0) return false;
+    for (std::size_t i = 6; i < value.size();) {
+        std::size_t comma = std::min(value.find(',', i), value.size());
+        String one = boot::detail::trim(value.substr(i, comma - i));
+        i = comma + 1;
+        if (one.empty()) continue;
+        std::size_t dash = one.find('-');
+        if (dash == String::npos) return false;
+        std::uint64_t first = 0, last = size ? size - 1 : 0, n = 0;
+        if (dash == 0) { // the last n bytes
+            if (!range_number(one.substr(1), n)) return false;
+            first = n < size ? size - n : 0;
+            if (n == 0) return false;
+        } else {
+            if (!range_number(one.substr(0, dash), first)) return false;
+            if (dash + 1 < one.size()) {
+                if (!range_number(one.substr(dash + 1), n) || n < first) return false;
+                last = std::min(last, n);
+            }
+        }
+        if (first >= size) return false;
+        out.emplace_back(first, last);
+    }
+    return true;
+}
+
+// Spring's checkNotModified, then its handling of Range for a Resource: may
+// turn a 200 into a 304, 206 or 416. `from` and `length`: what to send.
+inline void negotiate(const http::detail::RequestData &req, Response &r, std::uint64_t &from, std::uint64_t &length) {
+    bool resource = !r.payload->stream;
+    if (resource && !response_header(r, "Accept-Ranges")) r.headers.emplace_back("Accept-Ranges", "bytes");
+    if (r.status != 200) return;
+    const String *etag = response_header(r, "ETag"), *modified = response_header(r, "Last-Modified");
+    if (req.method == "GET" || req.method == "HEAD") {
+        bool fresh = false;
+        if (const String *match = req.header("If-None-Match")) {
+            fresh = etag && etag_listed(*match, *etag);
+        } else if (const String *since = req.header("If-Modified-Since")) {
+            if (modified) {
+                std::optional<Int> a = http::detail::parse_http_date(*modified), b = http::detail::parse_http_date(*since);
+                fresh = a && b && *a <= *b;
+            }
+        }
+        if (fresh) {
+            r.status = 304;
+            return;
+        }
+    }
+    const String *range = req.header("Range");
+    if (!resource || !range) return;
+    if (const String *given = req.header("If-Range")) {
+        // A range of another version would be of no use: the whole of this one.
+        bool tag = given->compare(0, 1, "\"") == 0 || given->compare(0, 2, "W/") == 0;
+        const String *mine = tag ? etag : modified;
+        if (!mine || *mine != *given || given->compare(0, 2, "W/") == 0) return;
+    }
+    std::vector<std::pair<std::uint64_t, std::uint64_t>> ranges;
+    String size = rt::str(Int(length));
+    if (!parse_ranges(*range, length, ranges)) {
+        r.status = 416;
+        r.content_type.clear();
+        r.headers.emplace_back("Content-Range", "bytes */" + size);
+        length = 0;
+        return;
+    }
+    if (ranges.size() != 1) return; // several at once: the whole content
+    r.status = 206;
+    from = ranges[0].first;
+    length = ranges[0].second - from + 1;
+    r.headers.emplace_back("Content-Range", "bytes " + rt::str(Int(from)) + "-" + rt::str(Int(ranges[0].second)) + "/" + size);
+}
+
+} // namespace detail
 
 // ---- The HTTP/1.1 server --------------------------------------------------------
 
@@ -2014,8 +2628,16 @@ public:
     // Starts answering on the port that bind() took.
     // server.max-http-request-header-size: call it before start().
     void header_limit(std::size_t octets) { max_header = octets; }
+    // The settings for request bodies: call it before start().
+    void upload_limits(const detail::UploadLimits &limits) {
+        limits_ = std::make_shared<const detail::UploadLimits>(limits);
+    }
     void start(std::size_t max_threads) {
+        // Reading a body keeps a worker: half of them at most, so that slow
+        // uploads can't stop the requests without one.
+        upload_slots_ = static_cast<int>(std::max<std::size_t>(1, max_threads / 2));
         workers_ = std::make_unique<Workers>(max_threads);
+        host_ = std::make_shared<Host>(this, workers_.get(), wake_[1]);
         thread_ = std::thread([this] { loop(); });
     }
 
@@ -2034,8 +2656,9 @@ public:
         stopping_ = true;
         net::wake(wake_[1]);
         thread_.join();
-        bool complete = active_ <= own_request_;
+        bool complete = active_ + host_->jobs <= own_request_ && !cut_off_;
         workers_->finish(own);
+        host_->end();
         if (!log) return;
         if (complete) shutdown_log.info("Graceful shutdown complete");
         else shutdown_log.warn("Graceful shutdown aborted with one or more requests still active");
@@ -2044,23 +2667,309 @@ public:
 private:
     static Panic fail(const String &msg) { return Panic("WebServerException: " + msg); }
 
+    // What a connection has still to send, in order: `bytes`, then `left` more
+    // from a file. The server thread sends it as the client accepts it.
+    // WebSocket and SSE output can queue here too.
+    struct Outgoing {
+        String bytes;
+        std::size_t sent = 0; // of `bytes`
+        std::shared_ptr<io::detail::File> file;
+        std::uint64_t left = 0;
+    };
+
     // The server thread reads requests. While a worker handles one (busy), the
-    // connection is the worker's.
+    // connection is the worker's. A body that filters run without (a multipart
+    // or a large one) is read by the worker.
     struct Conn {
         net::socket_t fd;
         String in;
         String remote;
         bool sent_continue = false;
+        std::shared_ptr<http::detail::RequestData> req; // whose body is being collected
+        detail::BodyDecoder body;                        // of that one, or of what to discard
+        std::shared_ptr<detail::Upgraded> upgrade; // set by the worker after a 101
+        bool discard = false;   // the response is sent, but not all of the body has come
+        bool unread = false;    // closing with input still coming: do it gently
+        bool lingering = false; // the sending side is shut: what still comes is dropped
+        std::uint64_t discarded = 0;
+        std::chrono::steady_clock::time_point linger_until, linger_end;
         bool eof = false;  // the peer has closed its side
         bool busy = false;
         bool keep = true;  // set by the worker: false closes the connection
-        std::chrono::steady_clock::time_point last;
+        std::deque<Outgoing> out;
+        std::chrono::steady_clock::time_point last; // when bytes last came or went
     };
     using ConnPtr = std::shared_ptr<Conn>;
+    using UpgradedPtr = std::shared_ptr<detail::Upgraded>;
+
+    // What upgraded connections ask of the server thread and the workers.
+    // What the upgraded connections are polled for. They may be many and idle,
+    // and poll() looks at every descriptor at each wake-up: Linux keeps them in
+    // an epoll set, which is polled as one descriptor.
+    class Watched {
+    public:
+        Watched() {
+#ifdef __linux__
+            epoll_ = ::epoll_create1(EPOLL_CLOEXEC);
+#endif
+        }
+        ~Watched() {
+#ifdef __linux__
+            if (epoll_ >= 0) ::close(epoll_);
+#endif
+        }
+        Watched(const Watched &) = delete;
+        Watched &operator=(const Watched &) = delete;
+
+        // events: what to wait for; 0 or less: nothing.
+        void set(const UpgradedPtr &u, int events) {
+#ifdef __linux__
+            if (epoll_ >= 0) {
+                epoll_event e{};
+                if (events <= 0) {
+                    if (u->slot < 0) return;
+                    int fd = static_cast<int>(u->slot);
+                    ::epoll_ctl(epoll_, EPOLL_CTL_DEL, fd, &e); // fails if closed: then it has gone
+                    by_fd_.erase(fd);
+                    u->slot = -1;
+                    return;
+                }
+                e.events = (events & POLLIN ? std::uint32_t(EPOLLIN) : 0) |
+                           (events & POLLOUT ? std::uint32_t(EPOLLOUT) : 0);
+                e.data.fd = static_cast<int>(u->fd);
+                if (::epoll_ctl(epoll_, u->slot < 0 ? EPOLL_CTL_ADD : EPOLL_CTL_MOD, e.data.fd, &e) == 0) {
+                    by_fd_[e.data.fd] = u;
+                    u->slot = e.data.fd;
+                }
+                return;
+            }
+#endif
+            if (events <= 0) {
+                if (u->slot < 0) return;
+                auto i = static_cast<std::size_t>(u->slot);
+                list_[i] = std::move(list_.back());
+                fds_[i] = fds_.back();
+                list_.pop_back();
+                fds_.pop_back();
+                if (i < list_.size()) list_[i]->slot = static_cast<std::ptrdiff_t>(i);
+                u->slot = -1;
+            } else if (u->slot < 0) {
+                u->slot = static_cast<std::ptrdiff_t>(list_.size());
+                list_.push_back(u);
+                fds_.push_back(pollfd{u->fd, static_cast<short>(events), 0});
+            } else {
+                fds_[static_cast<std::size_t>(u->slot)].events = static_cast<short>(events);
+            }
+        }
+
+        // Adds the entries to a poll's, and afterwards says which have news.
+        void add_to(std::vector<pollfd> &fds) {
+            at_ = fds.size();
+#ifdef __linux__
+            if (epoll_ >= 0) {
+                fds.push_back({epoll_, POLLIN, 0});
+                return;
+            }
+#endif
+            fds.insert(fds.end(), fds_.begin(), fds_.end());
+        }
+        void ready(const std::vector<pollfd> &fds, std::vector<std::pair<UpgradedPtr, short>> &out) const {
+#ifdef __linux__
+            if (epoll_ >= 0) {
+                if (!fds[at_].revents) return;
+                epoll_event events[256]; // the rest come with the next poll
+                int n = ::epoll_wait(epoll_, events, 256, 0);
+                for (int i = 0; i < n; i++) {
+                    auto found = by_fd_.find(events[i].data.fd);
+                    if (found == by_fd_.end()) continue;
+                    std::uint32_t got = events[i].events;
+                    int r = (got & EPOLLIN ? POLLIN : 0) | (got & EPOLLOUT ? POLLOUT : 0) |
+                            (got & EPOLLHUP ? POLLHUP : 0) | (got & EPOLLERR ? POLLERR : 0);
+                    out.emplace_back(found->second, static_cast<short>(r));
+                }
+                return;
+            }
+#endif
+            for (std::size_t k = 0; k < list_.size(); k++) {
+                auto got = fds[at_ + k].revents;
+                if (got) out.emplace_back(list_[k], got);
+            }
+        }
+
+    private:
+        std::vector<UpgradedPtr> list_; // fds_[i] is list_[i]'s
+        std::vector<pollfd> fds_;
+        std::size_t at_ = 0;
+#ifdef __linux__
+        int epoll_ = -1;
+        std::unordered_map<int, UpgradedPtr> by_fd_;
+#endif
+    };
+
+    class Host final : public detail::UpgradeHost, public std::enable_shared_from_this<Host> {
+    public:
+        Host(const Server *server, Workers *workers, net::socket_t wake)
+            : server_(server), workers_(workers), wake_(wake) {}
+
+        void changed(UpgradedPtr u) override {
+            std::lock_guard<std::mutex> lk(m_);
+            if (!server_) return;
+            dirty_.push_back(std::move(u));
+            if (dirty_.size() == 1) net::wake(wake_);
+        }
+        bool run(std::function<void()> job) override {
+            std::lock_guard<std::mutex> lk(m_);
+            if (!workers_) return false;
+            jobs++;
+            auto self = shared_from_this();
+            try {
+                workers_->submit([self, job, server = server_] {
+                    handling() = server;
+                    job();
+                    handling() = nullptr;
+                    self->done();
+                });
+            } catch (const std::exception &) { // no thread to be had
+                jobs--;
+                return false;
+            }
+            return true;
+        }
+        std::vector<UpgradedPtr> take() {
+            std::lock_guard<std::mutex> lk(m_);
+            std::vector<UpgradedPtr> out;
+            out.swap(dirty_);
+            return out;
+        }
+        // The server thread has ended: the workers stay for jobs still to come.
+        void detach() {
+            std::lock_guard<std::mutex> lk(m_);
+            server_ = nullptr;
+            dirty_.clear();
+        }
+        void end() { // the Workers go
+            std::lock_guard<std::mutex> lk(m_);
+            workers_ = nullptr;
+        }
+        std::atomic<int> jobs{0};
+
+    private:
+        void done() {
+            std::lock_guard<std::mutex> lk(m_);
+            jobs--;
+            if (server_ && server_->stopping_) net::wake(wake_);
+        }
+        std::mutex m_;
+        const Server *server_;
+        Workers *workers_;
+        net::socket_t wake_;
+        std::vector<UpgradedPtr> dirty_;
+    };
 
     std::size_t max_header = 8 * 1024;
-    static constexpr std::size_t max_body = 2 * 1024 * 1024;
+    static constexpr std::size_t buffered_body = 64 * 1024; // what the server thread reads before a worker has the rest
+    static constexpr int queued_seconds = 60;               // how long an upload waits for a worker
     static constexpr int keep_alive_seconds = 60;
+    static constexpr int send_timeout_seconds = 60; // a client that accepts nothing for this long is dropped
+    static constexpr std::size_t stream_buffer = 8 * 1024;
+
+    // The rest of a body, read by the worker that has the connection.
+    class Incoming final : public detail::BodySource {
+    public:
+        Incoming(Server &server, ConnPtr conn, const detail::BodyDecoder &body, std::int64_t length, bool expects)
+            : server_(server), conn_(std::move(conn)), body_(body), length_(length), expects_(expects) {}
+        ~Incoming() override { release_slot(); }
+
+        std::size_t read(char *buf, std::size_t n) override {
+            Conn &c = *conn_;
+            auto now = std::chrono::steady_clock::now();
+            if (start_ == std::chrono::steady_clock::time_point()) start_ = heard_ = now;
+            for (;;) {
+                if (body_.done()) {
+                    release_slot();
+                    return 0;
+                }
+                if (!c.in.empty()) {
+                    std::size_t used = 0, got = 0;
+                    if (!body_.feed(c.in.data(), c.in.size(), used, buf, n, got)) {
+                        broken_ = true;
+                        detail::bad_multipart();
+                    }
+                    c.in.erase(0, used);
+                    received_ += used;
+                    if (got) return got;
+                    continue;
+                }
+                if (expects_) { // only now is the body wanted
+                    expects_ = false;
+                    if (!send_all(c.fd, "HTTP/1.1 100 Continue\r\n\r\n")) abort(400);
+                }
+                char chunk[16 * 1024];
+                auto got = net::recv(c.fd, chunk, sizeof chunk);
+                now = std::chrono::steady_clock::now();
+                if (got > 0) {
+                    c.in.append(chunk, static_cast<std::size_t>(got));
+                    heard_ = now;
+                } else if (got == 0) {
+                    c.eof = true;
+                    abort(400);
+                } else if (!net::would_block(net::last_error())) {
+                    abort(400);
+                } else {
+                    pollfd p{c.fd, POLLIN, 0};
+                    net::poll(&p, 1, 200);
+                    now = std::chrono::steady_clock::now();
+                }
+                // Stalled, slower than 1 KB a second after the first minute, or
+                // in the way of a shutdown.
+                auto seconds = std::chrono::duration_cast<std::chrono::seconds>(now - start_).count();
+                if (now - heard_ > std::chrono::milliseconds(server_.limits_->timeout_ms) ||
+                    (seconds > 60 && received_ < static_cast<std::uint64_t>(seconds - 60) * 1024)) {
+                    abort(408);
+                }
+                if (server_.stopping_ && now > server_.stop_by_) abort(503);
+            }
+        }
+        std::int64_t length() const override { return length_; }
+
+        bool done() const { return body_.done(); }
+        const detail::BodyDecoder &decoder() const { return body_; }
+        // Whether what is left can be read and dropped, to keep the connection.
+        bool can_swallow() const {
+            std::int64_t max = server_.limits_->max_swallow;
+            // A client that waits for "100 Continue" may or may not send the body now.
+            return !broken_ && !expects_ && !detail::over(body_.remaining(), max);
+        }
+        void take_slot() { slot_ = true; }
+        void release_slot() {
+            if (!slot_) return;
+            slot_ = false;
+            server_.uploading_--;
+            net::wake(server_.wake_[1]);
+        }
+
+    private:
+        [[noreturn]] void abort(Int status) {
+            broken_ = true;
+            throw detail::BodyAborted{status};
+        }
+
+        Server &server_;
+        ConnPtr conn_;
+        detail::BodyDecoder body_;
+        std::int64_t length_;
+        bool expects_, broken_ = false, slot_ = false;
+        std::uint64_t received_ = 0;
+        std::chrono::steady_clock::time_point start_{}, heard_{};
+    };
+
+    struct Job {
+        ConnPtr conn;
+        std::shared_ptr<http::detail::RequestData> req;
+        std::shared_ptr<Incoming> incoming;
+        bool close;
+        std::chrono::steady_clock::time_point since;
+    };
 
     // The server whose request the calling thread handles.
     static const Server *&handling() {
@@ -2075,10 +2984,37 @@ private:
 
     void loop() {
         std::vector<ConnPtr> conns;
+        std::vector<UpgradedPtr> sockets; // the upgraded connections
+        Watched watched;                  // those that wait for their client
+        auto update = [&](UpgradedPtr u, short got, std::chrono::steady_clock::time_point now) {
+            if (u->index < 0) return;
+            int events = u->update(got, now);
+            watched.set(u, events);
+            if (events >= 0) return;
+            auto i = static_cast<std::size_t>(u->index);
+            sockets[i] = std::move(sockets.back());
+            sockets.pop_back();
+            if (i < sockets.size()) sockets[i]->index = static_cast<std::ptrdiff_t>(i);
+            u->index = -1;
+        };
+        bool going_away = false;
+        std::chrono::steady_clock::time_point swept{};
         auto drop = [&](std::size_t &i) {
             net::close(conns[i]->fd);
             conns.erase(conns.begin() + static_cast<std::ptrdiff_t>(i));
             i--;
+        };
+        // Closes a connection; one that may still be sending a body lingers.
+        auto close_conn = [&](std::size_t &i) {
+            Conn &c = *conns[i];
+            if (!c.unread || c.lingering || stopping_) return drop(i);
+            net::shutdown_send(c.fd);
+            c.lingering = true;
+            c.discarded = 0;
+            c.in.clear();
+            auto now = std::chrono::steady_clock::now();
+            c.linger_until = now + std::chrono::seconds(30);
+            c.linger_end = now + std::chrono::seconds(5);
         };
         for (;;) {
             std::vector<ConnPtr> returned;
@@ -2087,52 +3023,224 @@ private:
                 returned.swap(returned_);
             }
             for (const ConnPtr &c : returned) c->busy = false;
+            for (const ConnPtr &c : returned) {
+                if (!c->upgrade) continue;
+                UpgradedPtr u = std::move(c->upgrade);
+                conns.erase(std::find(conns.begin(), conns.end(), c));
+                u->index = static_cast<std::ptrdiff_t>(sockets.size());
+                sockets.push_back(u);
+                u->start(c->fd, std::move(c->in), host_);
+                if (going_away) u->going_away();
+                update(u, 0, std::chrono::steady_clock::now());
+                c->fd = net::invalid;
+            }
+            returned.erase(std::remove_if(returned.begin(), returned.end(),
+                                          [](const ConnPtr &c) { return c->fd == net::invalid; }),
+                           returned.end());
+            start_waiting();
             for (std::size_t i = 0; i < conns.size(); i++) {
                 Conn &c = *conns[i];
-                if (c.busy) continue;
+                if (c.busy || !c.out.empty()) continue;
+                if (c.lingering && !stopping_) continue;
                 bool back = std::find(returned.begin(), returned.end(), conns[i]) != returned.end();
-                if (stopping_ || (back && (!c.keep || !serve(conns[i]) || (c.eof && !c.busy)))) drop(i);
+                if (stopping_ || (back && (!c.keep || !serve(conns[i]) || (c.eof && !c.busy)))) close_conn(i);
             }
+            auto time = std::chrono::steady_clock::now();
+            for (UpgradedPtr &u : host_->take()) update(u, 0, time);
+            bool sweep = time - swept >= std::chrono::seconds(1); // for their timeouts
+            if (stopping_ && !going_away) {
+                going_away = sweep = true;
+                for (const UpgradedPtr &u : sockets) u->going_away();
+            }
+            if (sweep) {
+                swept = time;
+                for (const UpgradedPtr &u : std::vector<UpgradedPtr>(sockets)) update(u, 0, time);
+            }
+
             if (stopping_) {
                 close_listener();
-                if (active_ <= own_request_ || std::chrono::steady_clock::now() > stop_by_) break;
+                bool sending = std::any_of(conns.begin(), conns.end(),
+                                           [](const ConnPtr &c) { return !c->busy && !c->out.empty(); });
+                bool late = std::chrono::steady_clock::now() > stop_by_;
+                std::lock_guard<std::mutex> lk(m_);
+                bool idle = active_ + host_->jobs <= own_request_ && sockets.empty();
+                if (late || (idle && returned_.empty() && !sending)) {
+                    cut_off_ = sending || !sockets.empty();
+                    break;
+                }
             }
 
             std::vector<pollfd> fds;
             std::vector<ConnPtr> polled;
             fds.push_back({wake_[0], POLLIN, 0});
-            if (!stopping_) fds.push_back({listen_fd_, POLLIN, 0});
+            bool listening = !stopping_;
+            if (listening) fds.push_back({listen_fd_, POLLIN, 0});
             std::size_t first = fds.size();
             for (const ConnPtr &c : conns) {
                 if (c->busy) continue;
-                fds.push_back({c->fd, POLLIN, 0});
+                int events = c->out.empty() ? POLLIN : POLLOUT;
+                // A body to discard is read while the answer goes out, or a
+                // client that sends it all first would never read the answer.
+                if (c->discard) events |= POLLIN;
+                if (c->lingering && detail::over(c->discarded, limits_->max_swallow)) events = 0;
+                fds.push_back({c->fd, static_cast<short>(events), 0});
                 polled.push_back(c);
             }
-            int n = net::poll(fds.data(), fds.size(), 1000);
+            watched.add_to(fds);
+            int n = net::poll(fds.data(), fds.size(), stopping_ ? 200 : 1000);
             if (n < 0) continue;
             if (fds[0].revents & POLLIN) net::drain(wake_[0]);
-            if (stopping_) continue;
-            if (fds[1].revents & POLLIN) accept_all(conns);
+            std::vector<std::pair<UpgradedPtr, short>> ready;
+            watched.ready(fds, ready);
+            if (listening && !stopping_ && (fds[1].revents & POLLIN)) accept_all(conns);
             auto now = std::chrono::steady_clock::now();
             for (std::size_t k = 0; k < polled.size(); k++) {
                 Conn &c = *polled[k];
+                auto got = fds[first + k].revents;
                 bool open = true;
-                if (fds[first + k].revents & (POLLIN | POLLHUP | POLLERR)) {
+                if (c.lingering) {
+                    open = read_lingering(c, got != 0, now);
+                } else if (!c.out.empty()) {
+                    if (c.discard && (got & POLLIN)) open = read_some(c) && discard(c);
+                    // One piece for each connection in turn.
+                    if (open && (got & (POLLOUT | POLLHUP | POLLERR))) {
+                        open = send_piece(c) && (!c.out.empty() || sent(polled[k]));
+                    } else if (now - c.last > std::chrono::seconds(send_timeout_seconds)) {
+                        open = false;
+                    }
+                } else if (stopping_) {
+                    continue;
+                } else if (got & (POLLIN | POLLHUP | POLLERR)) {
                     open = read_some(c) && serve(polled[k]) && (!c.eof || c.busy);
                 } else if (now - c.last > std::chrono::seconds(keep_alive_seconds)) {
                     open = false;
                 }
                 if (open) continue;
                 std::size_t i = static_cast<std::size_t>(std::find(conns.begin(), conns.end(), polled[k]) - conns.begin());
-                drop(i);
+                if (c.lingering) drop(i);
+                else close_conn(i);
             }
+            for (const auto &r : ready) update(r.first, r.second, now);
         }
+        for (const UpgradedPtr &u : sockets) u->abort();
+        host_->detach();
+        for (const Job &job : waiting_) net::close(job.conn->fd);
+        for (const Job &job : waiting_) conns.erase(std::remove(conns.begin(), conns.end(), job.conn), conns.end());
+        waiting_.clear();
         std::lock_guard<std::mutex> lk(m_);
         ended_ = true; // workers that are still busy close their connections
+        for (const ConnPtr &c : conns) {
+            if (!c->busy) net::close(c->fd); // a transfer that took too long
+        }
         for (const ConnPtr &c : returned_) net::close(c->fd);
         returned_.clear();
         net::close(wake_[0]);
         net::close(wake_[1]);
+    }
+
+    // The queue has been sent: what comes next. False: close the connection.
+    bool sent(const ConnPtr &c) {
+        return c->keep && !stopping_ && serve(c) && (!c->eof || c->busy);
+    }
+
+    // Reads and drops what a lingering connection still sends: up to
+    // max-swallow-size, then it gets a moment to read the response. False: done.
+    bool read_lingering(Conn &c, bool readable, std::chrono::steady_clock::time_point now) const {
+        if (!readable) return now <= c.linger_end;
+        if (detail::over(c.discarded, limits_->max_swallow)) return false;
+        char buf[16384];
+        for (int i = 0; i < 16; i++) {
+            auto n = net::recv(c.fd, buf, sizeof buf);
+            if (n == 0 || (n < 0 && !net::would_block(net::last_error()))) return false;
+            if (n < 0) break;
+            c.discarded += static_cast<std::uint64_t>(n);
+            if (detail::over(c.discarded, limits_->max_swallow)) break;
+        }
+        auto more = std::chrono::seconds(detail::over(c.discarded, limits_->max_swallow) ? 2 : 5);
+        c.linger_end = std::min(now + more, c.linger_until);
+        return now <= c.linger_until;
+    }
+
+    // Drops what c.in holds of a body that isn't wanted. False: close.
+    bool discard(Conn &c) const {
+        char buf[16384];
+        std::size_t used = 0, got = 0;
+        while (c.discard && !c.in.empty()) {
+            if (!c.body.feed(c.in.data(), c.in.size(), used, buf, sizeof buf, got)) return false;
+            c.in.erase(0, used);
+            c.discarded += got;
+            if (c.body.done()) {
+                c.discard = false;
+            } else if (detail::over(c.discarded, limits_->max_swallow)) {
+                c.unread = true;
+                return false;
+            }
+        }
+        return true;
+    }
+
+    // Gives uploads that wait to workers, as others finish theirs.
+    void start_waiting() {
+        while (!waiting_.empty()) {
+            Job &job = waiting_.front();
+            bool late = std::chrono::steady_clock::now() - job.since > std::chrono::seconds(queued_seconds);
+            if (!stopping_ && !late && uploading_ >= upload_slots_) return;
+            Job next = std::move(job);
+            waiting_.pop_front();
+            if (stopping_ || late) {
+                refuse(next.conn, 503);
+            } else {
+                uploading_++;
+                next.incoming->take_slot();
+                if (!start_job(next)) refuse(next.conn, 503);
+            }
+        }
+    }
+    // Answers a connection that was to go to a worker.
+    void refuse(const ConnPtr &c, Int status) {
+        reject(*c, status);
+        c->busy = false;
+        c->keep = false;
+        std::lock_guard<std::mutex> lk(m_);
+        returned_.push_back(c);
+        net::wake(wake_[1]);
+    }
+
+    // Reads the next piece of a file into `o.bytes`. False: it has shrunk.
+    static bool fill(Outgoing &o) {
+        if (!o.left) return true;
+        std::size_t at = o.bytes.size();
+        std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(io::detail::chunk, o.left));
+        o.bytes.resize(at + want);
+        std::size_t got = o.file->read(&o.bytes[at], want);
+        o.bytes.resize(at + got);
+        o.left -= got;
+        return got > 0;
+    }
+
+    // Sends what the socket takes of the front of the queue. False: give up.
+    static bool send_piece(Conn &c) {
+        Outgoing &o = c.out.front();
+        if (o.sent == o.bytes.size()) {
+            o.bytes.clear();
+            o.sent = 0;
+            try {
+                if (!fill(o)) return false;
+            } catch (const std::exception &) {
+                return false;
+            }
+        }
+        if (o.sent < o.bytes.size()) {
+            auto n = net::send(c.fd, o.bytes.data() + o.sent, o.bytes.size() - o.sent);
+            if (n > 0) {
+                o.sent += static_cast<std::size_t>(n);
+                c.last = std::chrono::steady_clock::now();
+            } else if (n == 0 || !net::would_block(net::last_error())) {
+                return false;
+            }
+        }
+        if (o.sent == o.bytes.size() && !o.left) c.out.pop_front();
+        return true;
     }
 
     void accept_all(std::vector<ConnPtr> &conns) {
@@ -2168,7 +3276,7 @@ private:
             if (n > 0) {
                 c.in.append(buf, static_cast<std::size_t>(n));
                 c.last = std::chrono::steady_clock::now();
-                if (c.in.size() > max_header + max_body + 64 * 1024) return true; // serve() rejects it
+                if (c.in.size() > max_header + buffered_body) return true; // serve() takes it first
                 continue;
             }
             if (n == 0) {
@@ -2200,73 +3308,151 @@ private:
     // connection.
     bool serve(const ConnPtr &conn) {
         Conn &c = *conn;
-        if (c.in.empty()) return true;
-        std::size_t end = c.in.find("\r\n\r\n");
-        if (end == String::npos) {
-            if (c.in.size() > max_header) return reject(c, 400);
-            return true;
+        if (c.discard && !discard(c)) return false;
+        if (c.discard || (c.in.empty() && !c.req)) return true;
+        if (!c.req) {
+            std::size_t end = c.in.find("\r\n\r\n");
+            if (end == String::npos) {
+                if (c.in.size() > max_header) return reject(c, 400);
+                return true;
+            }
+            if (end > max_header) return reject(c, 400);
+            auto req = std::make_shared<http::detail::RequestData>();
+            req->remote = c.remote;
+            req->limits = limits_;
+            if (!parse_head(c.in.substr(0, end), *req)) return reject(c, 400);
+            c.in.erase(0, end + 4);
+            // Ambiguous framing is how requests are smuggled past a proxy.
+            const String *te = nullptr, *cl = nullptr;
+            for (const auto &h : req->headers) {
+                if (http::detail::iequals(h.first, "Transfer-Encoding")) {
+                    if (te) return reject(c, 400);
+                    te = &h.second;
+                } else if (http::detail::iequals(h.first, "Content-Length")) {
+                    if (cl && *cl != h.second) return reject(c, 400);
+                    cl = &h.second;
+                }
+            }
+            if (te && cl) return reject(c, 400);
+            if (te && !http::detail::iequals(boot::detail::trim(*te), "chunked")) return reject(c, 501);
+            std::uint64_t n = 0;
+            if (cl) {
+                String t = boot::detail::trim(*cl);
+                if (t.empty() || t.find_first_not_of("0123456789") != String::npos || t.size() > 18) return reject(c, 400);
+                n = std::stoull(t);
+            }
+            const String *type = req->header("Content-Type");
+            req->multipart = type && boot::detail::lower(*type).find("multipart/form-data") == 0;
+            c.body = te ? detail::BodyDecoder::chunked() : detail::BodyDecoder::sized(n);
+            if (c.body.done()) return submit(conn, std::move(req), false);
+            if (req->multipart) return submit(conn, std::move(req), true);
+            if (detail::over(n, limits_->max_form)) return reject(c, 413);
+            if (n > buffered_body) return submit(conn, std::move(req), true);
+            c.req = std::move(req);
         }
-        if (end > max_header) return reject(c, 400);
-        auto req = std::make_shared<http::detail::RequestData>();
-        req->remote = c.remote;
-        if (!parse_head(c.in.substr(0, end), *req)) return reject(c, 400);
-        std::size_t pos = end + 4;
-        const String *te = req->header("Transfer-Encoding");
-        const String *cl = req->header("Content-Length");
-        if (te && !http::detail::iequals(boot::detail::trim(*te), "chunked")) return reject(c, 501);
-        if (te) {
-            int r = dechunk(c.in, pos, req->body);
-            if (r < 0) return reject(c, r == -2 ? 413 : 400);
-            if (r == 0) return expect_more(c, *req);
-        } else if (cl) {
-            String t = boot::detail::trim(*cl);
-            if (t.empty() || t.find_first_not_of("0123456789") != String::npos || t.size() > 12) return reject(c, 400);
-            std::size_t n = static_cast<std::size_t>(std::stoull(t));
-            if (n > max_body) return reject(c, 413);
-            if (c.in.size() - pos < n) return expect_more(c, *req);
-            req->body = c.in.substr(pos, n);
-            pos += n;
+        // A small body is read here, without a worker.
+        http::detail::RequestData &req = *c.req;
+        char buf[16384];
+        std::size_t used = 0, got = 0;
+        while (!c.in.empty() && !c.body.done() && req.body.size() <= buffered_body) {
+            if (!c.body.feed(c.in.data(), c.in.size(), used, buf, sizeof buf, got)) return reject(c, 400);
+            c.in.erase(0, used);
+            req.body.append(buf, got);
+            if (detail::over(c.body.announced(), limits_->max_form)) return reject(c, 413);
         }
-        c.in.erase(0, pos);
+        if (c.body.done()) return submit(conn, std::move(c.req), false);
+        if (req.body.size() > buffered_body) return submit(conn, std::move(c.req), true); // many chunks
+        return expect_more(c, req);
+    }
+
+    // Gives a request to a worker; `lazy`: with the rest of its body to read.
+    bool submit(const ConnPtr &conn, std::shared_ptr<http::detail::RequestData> req, bool lazy) {
+        Conn &c = *conn;
+        c.req.reset();
+        bool expects = !c.sent_continue && wants_continue(*req);
         c.sent_continue = false;
         req->number = ++requests_;
-        const String *ctype = req->header("Content-Type");
-        if (ctype && boot::detail::lower(*ctype).find("application/x-www-form-urlencoded") == 0) {
-            req->add_params(req->body);
-        }
         bool close = req->version == "HTTP/1.0";
         if (const String *connection = req->header("Connection")) {
             String v = boot::detail::lower(*connection);
             if (v.find("close") != String::npos) close = true;
             if (v.find("keep-alive") != String::npos) close = false;
         }
+        Job job{conn, req, nullptr, close, std::chrono::steady_clock::now()};
+        if (lazy) {
+            std::int64_t length = c.body.is_chunked() ? -1 : static_cast<std::int64_t>(c.body.remaining());
+            job.incoming = std::make_shared<Incoming>(*this, conn, c.body, length, expects);
+            req->unread = job.incoming;
+        } else {
+            req->add_form_params();
+        }
         c.busy = true;
+        // All here already: reading it keeps no worker waiting.
+        bool waits = lazy && (c.body.is_chunked() || c.in.size() < c.body.remaining());
+        if (waits) {
+            if (uploading_ >= upload_slots_ || !waiting_.empty()) {
+                waiting_.push_back(std::move(job));
+                return true;
+            }
+            uploading_++;
+            job.incoming->take_slot();
+        }
+        if (start_job(job)) return true;
+        c.busy = false;
+        return reject(c, 503);
+    }
+
+    bool start_job(const Job &job) {
         active_++;
         try {
-            workers_->submit([this, conn, req, close] { handle(conn, req, close); });
+            workers_->submit([this, job] { handle(job.conn, job.req, job.incoming, job.close); });
         } catch (const std::exception &) { // no thread to be had
-            c.busy = false;
             active_--;
-            return reject(c, 503);
+            return false;
         }
         return true;
     }
 
     // On a worker's thread.
-    void handle(const ConnPtr &conn, const std::shared_ptr<http::detail::RequestData> &req, bool close) {
+    void handle(const ConnPtr &conn, const std::shared_ptr<http::detail::RequestData> &req,
+                const std::shared_ptr<Incoming> &incoming, bool close) {
         handling() = this;
         try {
             Response resp = handler_ ? handler_(req) : dispatch(routes_, req, errors_);
-            close = close || stopping_;
-            conn->keep = send_all(conn->fd, render(resp, req->method == "HEAD", close)) && !close;
+            // A body that nobody read: discard a little of it, or close.
+            if (incoming && !incoming->done() && !incoming->can_swallow()) close = true;
+            conn->keep = deliver(*conn, *req, resp, close || stopping_);
+            resp.upgrade.reset();
+        } catch (const std::exception &e) {
+            detail::dispatcher_log().error("Failed to send the response: {} [{} {}]", String(e.what()), req->method, req->path);
+            conn->keep = false;
+            conn->out.clear();
         } catch (...) { // no memory
             conn->keep = false;
+            conn->out.clear();
         }
         handling() = nullptr;
+        req->release(); // the temporary files: the catches above let nothing past
+        if (incoming) {
+            if (!incoming->done()) {
+                conn->discard = conn->keep;
+                conn->unread = !conn->keep;
+                conn->body = incoming->decoder();
+                conn->discarded = 0;
+            }
+            incoming->release_slot();
+        }
         conn->last = std::chrono::steady_clock::now();
-        std::lock_guard<std::mutex> lk(m_);
+        std::unique_lock<std::mutex> lk(m_);
         active_--;
         if (ended_) {
+            lk.unlock();
+            // The server thread has gone (this request stopped it): send what
+            // was queued for it from here.
+            while (!conn->out.empty()) {
+                pollfd p{conn->fd, POLLOUT, 0};
+                if (net::poll(&p, 1, 10000) <= 0 || !send_piece(*conn)) break;
+            }
             net::close(conn->fd);
             return;
         }
@@ -2274,9 +3460,211 @@ private:
         net::wake(wake_[1]);
     }
 
-    bool expect_more(Conn &c, const http::detail::RequestData &req) {
+    // Sends a response, or queues it for the server thread. False: close the
+    // connection after it.
+    bool deliver(Conn &c, const http::detail::RequestData &req, Response &resp, bool close) {
+        bool head = req.method == "HEAD";
+        if (resp.upgrade && resp.status == 101) {
+            if (close) { // stopping
+                Response refused;
+                refused.status = 503;
+                return send_all(c.fd, render(refused, false, true)) && false;
+            }
+            String out = "HTTP/1.1 101 Switching Protocols\r\n";
+            for (const auto &h : resp.headers) out += header_text(h.first) + ": " + header_text(h.second) + "\r\n";
+            out += "Date: " + http::detail::http_date(std::time(nullptr)) + "\r\n\r\n";
+            if (!send_all(c.fd, out)) return false;
+            c.upgrade = resp.upgrade;
+            return true;
+        }
+        if (!resp.payload) return send_all(c.fd, render(resp, head, close)) && !close;
+        std::shared_ptr<Payload> p = resp.payload;
+        std::uint64_t from = 0, length = p->length;
+        detail::negotiate(req, resp, from, length);
+        bool body = !head && resp.status >= 200 && resp.status != 204 && resp.status != 304 && resp.status != 416;
+        if (p->stream) {
+            if (body) return stream(c, req, resp, *p, close);
+            std::optional<std::uint64_t> none;
+            if (resp.status == 416) none = 0;
+            return send_all(c.fd, render_head(resp, none, false, close)) && !close;
+        }
+        String out = render_head(resp, length, false, close);
+        if (!body) return send_all(c.fd, out) && !close;
+        net::set_opt(c.fd, IPPROTO_TCP, TCP_NODELAY, 1); // the last piece mustn't wait for more
+        if (p->file) {
+            p->file->seek(from);
+            Outgoing o;
+            o.bytes = std::move(out);
+            o.file = p->file;
+            o.left = length;
+            if (!fill(o)) return false; // the headers go with the first piece
+            c.out.push_back(std::move(o));
+            return !close;
+        }
+        if (!send_all(c.fd, out)) return false;
+        std::vector<char> buf(io::detail::chunk);
+        while (from > 0 || length > 0) {
+            std::uint64_t want = from > 0 ? from : length;
+            std::size_t n = p->source->read(buf.data(), static_cast<std::size_t>(std::min<std::uint64_t>(buf.size(), want)));
+            if (n == 0) return false; // shorter than its contentLength()
+            if (from > 0) {
+                from -= n;
+                continue;
+            }
+            if (!send_all(c.fd, String(buf.data(), n))) return false;
+            length -= n;
+        }
+        return !close;
+    }
+
+    // Runs a StreamingResponseBody. False: close the connection.
+    bool stream(Conn &c, const http::detail::RequestData &req, Response &resp, const Payload &p, bool close) {
+        bool chunked = req.version != "HTTP/1.0"; // else the end of the connection ends the body
+        net::set_opt(c.fd, IPPROTO_TCP, TCP_NODELAY, 1);
+        auto sink = std::make_shared<BodySink>(*this, c.fd, resp, chunked, close);
+        try {
+            p.stream(Nullable<io::OutputStream>(io::OutputStream(sink)));
+            bool committed = sink->committed();
+            return sink->finish() && !close && (chunked || !committed);
+        } catch (const std::exception &e) {
+            bool committed = sink->committed(), gone = sink->broken();
+            sink->abandon();
+            if (gone) return false; // the client has: not an error
+            if (!committed) {
+                Response error;
+                if (p.failed) p.failed(error);
+                else detail::error_response(error, 500, req.path);
+                std::vector<std::pair<String, String>> kept; // the filters' headers
+                for (const auto &h : resp.headers) {
+                    if (std::find(p.entity_headers.begin(), p.entity_headers.end(), h) == p.entity_headers.end()) {
+                        kept.push_back(h);
+                    }
+                }
+                error.headers.insert(error.headers.begin(), kept.begin(), kept.end());
+                if (error.payload) error.payload->failed = nullptr; // no second try
+                return deliver(c, req, error, close);
+            }
+            detail::dispatcher_log().error("Request processing failed: {} [{} {}]", String(e.what()), req.method, req.path);
+            if (!chunked) { // reset, so that the client can tell the body is cut short
+                linger now{};
+                now.l_onoff = 1;
+                ::setsockopt(c.fd, SOL_SOCKET, SO_LINGER, reinterpret_cast<const char *>(&now), sizeof now);
+            }
+            return false;
+        }
+    }
+
+    // StreamingResponseBody's OutputStream. Nothing is sent before the buffer
+    // is first full or flushed, so that an exception until then can still be
+    // answered properly.
+    class BodySink final : public io::Sink {
+    public:
+        BodySink(const Server &server, net::socket_t fd, Response head, bool chunked, bool close)
+            : server_(server), fd_(fd), head_(std::move(head)), chunked_(chunked), close_(close) {}
+
+        void write(const char *data, std::size_t n) override {
+            std::lock_guard<std::mutex> lk(m_);
+            check();
+            buffer_.append(data, n);
+            if (buffer_.size() >= stream_buffer) send_buffer();
+        }
+        void flush() override {
+            std::lock_guard<std::mutex> lk(m_);
+            check();
+            send_buffer();
+        }
+
+        bool committed() {
+            std::lock_guard<std::mutex> lk(m_);
+            return committed_;
+        }
+        bool broken() {
+            std::lock_guard<std::mutex> lk(m_);
+            return broken_;
+        }
+        // Ends the response; false if it couldn't be sent.
+        bool finish() {
+            std::lock_guard<std::mutex> lk(m_);
+            done_ = true;
+            if (broken_) return false;
+            if (!committed_) return send(render_head(head_, buffer_.size(), false, close_) + buffer_);
+            String out = framed();
+            if (chunked_) out += "0\r\n\r\n";
+            return send(out);
+        }
+        void abandon() {
+            std::lock_guard<std::mutex> lk(m_);
+            done_ = true;
+            buffer_.clear();
+        }
+
+    private:
+        void check() {
+            if (done_) io::fail("IOException", "Stream closed");
+            if (broken_) io::fail("IOException", "Broken pipe");
+        }
+        // The buffer as it goes out: a chunk, or as it is.
+        String framed() {
+            String out;
+            if (!buffer_.empty() && chunked_) {
+                char size[20];
+                std::snprintf(size, sizeof size, "%zx\r\n", buffer_.size());
+                out = size + buffer_ + "\r\n";
+            } else {
+                out = buffer_;
+            }
+            buffer_.clear();
+            return out;
+        }
+        void send_buffer() {
+            String out;
+            if (!committed_) out = render_head(head_, std::nullopt, chunked_, close_ || !chunked_);
+            committed_ = true;
+            out += framed();
+            if (!send(out)) {
+                broken_ = true;
+                io::fail("IOException", "Broken pipe");
+            }
+        }
+        bool send(const String &data) {
+            std::size_t off = 0;
+            int idle = 0;
+            while (off < data.size()) {
+                // A body without end mustn't outlast the shutdown.
+                if (server_.stopping_ && std::chrono::steady_clock::now() > server_.stop_by_) return false;
+                auto n = net::send(fd_, data.data() + off, data.size() - off);
+                if (n > 0) {
+                    off += static_cast<std::size_t>(n);
+                    idle = 0;
+                } else if (n < 0 && net::would_block(net::last_error())) {
+                    pollfd p{fd_, POLLOUT, 0};
+                    int ready = net::poll(&p, 1, 1000);
+                    if (ready < 0 && !net::would_block(net::last_error())) return false;
+                    if (ready == 0 && ++idle >= send_timeout_seconds) return false;
+                } else {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        const Server &server_;
+        net::socket_t fd_;
+        Response head_;
+        bool chunked_, close_;
+        std::mutex m_;
+        String buffer_;
+        bool committed_ = false, broken_ = false, done_ = false;
+    };
+
+    static bool wants_continue(const http::detail::RequestData &req) {
         const String *expect = req.header("Expect");
-        if (expect && !c.sent_continue && http::detail::iequals(boot::detail::trim(*expect), "100-continue")) {
+        return expect && req.version != "HTTP/1.0" &&
+               http::detail::iequals(boot::detail::trim(*expect), "100-continue");
+    }
+
+    bool expect_more(Conn &c, const http::detail::RequestData &req) {
+        if (!c.sent_continue && wants_continue(req)) {
             c.sent_continue = true;
             return send_all(c.fd, "HTTP/1.1 100 Continue\r\n\r\n");
         }
@@ -2287,6 +3675,8 @@ private:
         Response r;
         r.status = status;
         send_all(c.fd, render(r, false, true));
+        c.req.reset();
+        c.unread = true; // the client may still be sending
         return false;
     }
 
@@ -2327,69 +3717,43 @@ private:
         return true;
     }
 
-    // Decodes a chunked body starting at `pos`. 1: complete (pos moves past
-    // it), 0: incomplete, -1: malformed, -2: too large.
-    static int dechunk(const String &in, std::size_t &pos, String &body) {
-        std::size_t p = pos;
-        String out;
-        for (;;) {
-            std::size_t eol = in.find("\r\n", p);
-            if (eol == String::npos) return 0;
-            String size_text = in.substr(p, eol - p);
-            std::size_t semi = size_text.find(';');
-            size_text = boot::detail::trim(size_text.substr(0, semi));
-            if (size_text.empty() || size_text.size() > 8 || size_text.find_first_not_of("0123456789abcdefABCDEF") != String::npos) {
-                return -1;
-            }
-            std::size_t n = std::stoul(size_text, nullptr, 16);
-            p = eol + 2;
-            if (n == 0) {
-                // trailers, up to an empty line
-                for (;;) {
-                    std::size_t e = in.find("\r\n", p);
-                    if (e == String::npos) return 0;
-                    bool empty = e == p;
-                    p = e + 2;
-                    if (empty) break;
-                }
-                body = std::move(out);
-                pos = p;
-                return 1;
-            }
-            if (out.size() + n > max_body) return -2;
-            if (in.size() < p + n + 2) return 0;
-            out.append(in, p, n);
-            if (in.compare(p + n, 2, "\r\n") != 0) return -1;
-            p += n + 2;
+    // Control characters become spaces, as in Tomcat: a line break in a value
+    // (a file name, say) mustn't start another header.
+    static String header_text(String text) {
+        for (char &c : text) {
+            if ((static_cast<unsigned char>(c) < 32 && c != '\t') || c == 127) c = ' ';
         }
+        return text;
     }
 
-    static String http_date() {
-        std::time_t now = std::time(nullptr);
-        std::tm tm{};
-        rt::utc_time(now, tm);
-        static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-        static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun",
-                                             "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-        char buf[64];
-        std::snprintf(buf, sizeof buf, "%s, %02d %s %04d %02d:%02d:%02d GMT", days[tm.tm_wday], tm.tm_mday,
-                      months[tm.tm_mon], tm.tm_year + 1900, tm.tm_hour, tm.tm_min, tm.tm_sec);
-        return buf;
-    }
-
-    static String render(const Response &r, bool head, bool close) {
+    // `length` unknown: chunked, or ended by closing the connection.
+    static String render_head(const Response &r, std::optional<std::uint64_t> length, bool chunked, bool close) {
         String out = "HTTP/1.1 " + rt::str(r.status) + " " + http::reason_phrase(r.status) + "\r\n";
-        for (const auto &h : r.headers) out += h.first + ": " + h.second + "\r\n";
+        for (const auto &h : r.headers) {
+            // The server frames the body itself.
+            if (r.payload && (http::detail::iequals(h.first, "Content-Length") ||
+                              http::detail::iequals(h.first, "Transfer-Encoding"))) {
+                continue;
+            }
+            out += header_text(h.first) + ": " + header_text(h.second) + "\r\n";
+        }
         bool no_body = r.status == 204 || r.status == 304 || (r.status >= 100 && r.status < 200);
-        if (r.has_body && !no_body && !r.content_type.empty()) out += "Content-Type: " + r.content_type + "\r\n";
-        if (!no_body) out += "Content-Length: " + rt::str(Int(r.has_body ? r.body.size() : 0)) + "\r\n";
-        out += "Date: " + http_date() + "\r\n";
+        if (r.has_body && !no_body && !r.content_type.empty()) out += "Content-Type: " + header_text(r.content_type) + "\r\n";
+        if (!no_body && length) out += "Content-Length: " + rt::str(Int(*length)) + "\r\n";
+        if (!no_body && !length && chunked) out += "Transfer-Encoding: chunked\r\n";
+        out += "Date: " + http::detail::http_date(std::time(nullptr)) + "\r\n";
         if (close) {
             out += "Connection: close\r\n";
         } else {
             out += "Keep-Alive: timeout=" + rt::str(Int(keep_alive_seconds)) + "\r\nConnection: keep-alive\r\n";
         }
         out += "\r\n";
+        return out;
+    }
+
+    static String render(const Response &r, bool head, bool close) {
+        String out = render_head(r, r.has_body ? r.body.size() : 0, false, close);
+        bool no_body = r.status == 204 || r.status == 304 || (r.status >= 100 && r.status < 200);
         if (r.has_body && !head && !no_body) out += r.body;
         return out;
     }
@@ -2402,11 +3766,18 @@ private:
     Int port_ = 0;
     std::thread thread_;
     std::unique_ptr<Workers> workers_;
+    std::shared_ptr<Host> host_;
     std::uint64_t requests_ = 0;
+    std::shared_ptr<const detail::UploadLimits> limits_ = std::make_shared<detail::UploadLimits>();
+    int upload_slots_ = 1;
+    std::atomic<int> uploading_{0}; // workers that are reading a body
+    std::deque<Job> waiting_;       // uploads for which there is no slot yet
+
     std::atomic<int> active_{0}; // requests that workers have
     std::atomic<bool> stopping_{false};
     std::chrono::steady_clock::time_point stop_by_{}; // these two are set before stopping_
     int own_request_ = 0;
+    bool cut_off_ = false; // by the server thread: a transfer didn't finish
     std::mutex m_;
     std::vector<ConnPtr> returned_; // by workers, to the server thread
     bool ended_ = false;            // the server thread has

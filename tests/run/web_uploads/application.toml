@@ -1,0 +1,13 @@
+name = "web_uploads"
+
+[server]
+port = 0
+error.include-message = "always"
+
+[coil.servlet.multipart]
+max-file-size = "200B"
+max-request-size = "4KB"
+file-size-threshold = "16B"
+
+[coil.main]
+banner-mode = "off"

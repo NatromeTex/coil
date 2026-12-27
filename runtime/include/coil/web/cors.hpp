@@ -30,9 +30,19 @@ inline std::vector<String> path_segments(const String &path) {
     return out;
 }
 
-// One segment against a pattern segment: * and ? as globs, {name} as any.
-inline bool segment_matches(const String &pat, const String &seg) {
-    if (pat.size() >= 2 && pat.front() == '{' && pat.back() == '}') return !seg.empty();
+// One segment against a pattern segment: * and ? as globs, and each {name} in
+// it as one or more characters.
+inline bool segment_matches(const String &pattern, const String &seg) {
+    String pat;
+    for (std::size_t i = 0; i < pattern.size(); i++) {
+        std::size_t close = pattern[i] == '{' ? pattern.find('}', i) : String::npos;
+        if (close == String::npos) {
+            pat += pattern[i];
+        } else {
+            pat += "?*";
+            i = close;
+        }
+    }
     std::size_t p = 0, s = 0, star = String::npos, mark = 0;
     while (s < seg.size()) {
         if (p < pat.size() && (pat[p] == '?' || pat[p] == seg[s])) {
@@ -68,7 +78,10 @@ inline bool path_matches(const String &pattern, const String &path) {
     if (pattern == "/**") return true;
     bool slash = path.size() > 1 && path.back() == '/', pslash = pattern.size() > 1 && pattern.back() == '/';
     if (slash != pslash && !(pattern.size() >= 3 && pattern.compare(pattern.size() - 3, 3, "/**") == 0)) return false;
-    return segments_match(path_segments(pattern), 0, path_segments(path), 0);
+    // Decoded, as routes match them: "/%61dmin" is "/admin".
+    std::vector<String> segs = path_segments(path);
+    for (String &s : segs) s = http::detail::url_decode(s, false);
+    return segments_match(path_segments(pattern), 0, segs, 0);
 }
 
 } // namespace detail
@@ -730,16 +743,7 @@ private:
     std::shared_ptr<std::vector<std::pair<String, std::shared_ptr<cors::Rules>>>> s_;
 };
 
-// coil.web.WebMvcConfigurer: a @Configuration that implements it adds global CORS mappings.
-class WebMvcConfigurer : public virtual Poly {
-public:
-    virtual void addCorsMappings(Nullable<CorsRegistry>) {}
-    WebMvcConfigurer *coil_clone() const override = 0;
-};
-
 } // namespace web
-
-template <>
-struct is_poly<web::WebMvcConfigurer> : std::true_type {};
-
 } // namespace coil
+
+#include <coil/web/resources.hpp>

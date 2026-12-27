@@ -1,6 +1,7 @@
-// @Scheduled: runs methods of an application's components at intervals, or at
-// the times of a cron expression, on threads of their own: one, unless
-// coil.task.scheduling.pool.size says more (Spring's ThreadPoolTaskScheduler).
+// @Scheduled and coil.boot.TaskScheduler: run methods and Runnables at
+// intervals, at a time, or at the times of a cron expression, on threads of
+// their own: one, unless coil.task.scheduling.pool.size says more (Spring's
+// ThreadPoolTaskScheduler). Also coil.util.concurrent.ScheduledFuture.
 #pragma once
 
 #include <coil/boot/convert.hpp>
@@ -10,6 +11,8 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 
@@ -18,7 +21,7 @@ namespace boot {
 
 // What an annotation says: texts, as they may have ${placeholders}.
 struct ScheduleText {
-    enum Kind { FixedRate, FixedDelay, Cron } kind;
+    enum Kind { FixedRate, FixedDelay, Cron, Once } kind; // Once: only TaskScheduler's
     const char *text;
     const char *initial; // nullptr: none
 };
@@ -91,96 +94,181 @@ inline bool cron_next(const coil_cron &c, std::time_t now, std::time_t &out) {
     return false;
 }
 
+// The timers, by when they are due. ScheduledFutures share it.
 class Scheduler {
 public:
+    using Steady = std::chrono::steady_clock;
+    using Wall = std::chrono::system_clock;
     struct Task {
         ScheduleText::Kind kind;
         String name; // "shop.Cleaner.sweep"
         std::function<void()> run;
         std::chrono::milliseconds every{0}, initial{0};
         coil_cron cron{};
+        // The rest is the scheduler's.
+        Wall::time_point at{}; // Cron, Once: when it is due
+        std::pair<Steady::time_point, std::uint64_t> key{};
+        bool queued = false, running = false, cancelled = false, done = false;
     };
+    using Timer = std::shared_ptr<Task>;
 
     Scheduler() = default;
     Scheduler(const Scheduler &) = delete;
     Scheduler &operator=(const Scheduler &) = delete;
     ~Scheduler() { stop(); }
 
-    void add(Task t) { tasks_.push_back(Entry{std::move(t), {}, 0, true}); }
-    bool empty() const { return tasks_.empty(); }
+    // An @Scheduled method: due from start() on.
+    void add(Task t) { annotated_.push_back(std::make_shared<Task>(std::move(t))); }
+    bool empty() const { return annotated_.empty(); }
 
-    void start(std::size_t threads) {
-        for (Entry &e : tasks_) {
-            if (e.task.kind == ScheduleText::Cron) e.idle = cron_next(e.task.cron, std::time(nullptr), e.at);
-            else e.due = Steady::now() + e.task.initial;
+    void start(std::size_t size) {
+        std::lock_guard<std::mutex> lk(m_);
+        size_ = size;
+        started_ = true;
+        for (const Timer &t : annotated_) {
+            if (t->kind == ScheduleText::Cron) {
+                if (next_cron(*t, std::time(nullptr))) push(t);
+            } else {
+                push(t, Steady::now() + t->initial);
+            }
         }
-        threads = std::min(threads, tasks_.size());
-        for (std::size_t i = 0; i < threads; i++) threads_.emplace_back([this] { work(); });
+        grow();
+    }
+
+    // Adds a timer at any time, from any thread. A Cron timer has no `at`; a
+    // Once has one.
+    bool schedule(const Timer &t) {
+        std::lock_guard<std::mutex> lk(m_);
+        if (stopping_) return false;
+        if (t->kind == ScheduleText::Once) push(t);
+        else if (t->kind != ScheduleText::Cron) push(t, Steady::now() + t->initial);
+        else if (next_cron(*t, std::time(nullptr))) push(t);
+        else t->done = true;
+        grow();
+        return true;
+    }
+
+    // Whether this kept it from running again.
+    bool cancel(const Timer &t) {
+        std::function<void()> dead; // destroyed outside the lock
+        std::lock_guard<std::mutex> lk(m_);
+        if (t->cancelled || t->done || (t->running && t->kind == ScheduleText::Once)) return false;
+        t->cancelled = true;
+        if (t->queued) {
+            timers_.erase(t->key);
+            t->queued = false;
+        }
+        if (!t->running) dead.swap(t->run);
+        return true;
+    }
+    bool done(const Timer &t) {
+        std::lock_guard<std::mutex> lk(m_);
+        return t->done || t->cancelled;
+    }
+    bool cancelled(const Timer &t) {
+        std::lock_guard<std::mutex> lk(m_);
+        return t->cancelled;
     }
 
     // No method starts after this, and those that run finish first. One of
     // them may be what closes the application.
     void stop() {
+        std::vector<std::function<void()>> dead;
+        std::vector<std::thread> threads;
         {
             std::lock_guard<std::mutex> lk(m_);
             if (stopping_) return;
             stopping_ = true;
+            for (auto &entry : timers_) {
+                entry.second->queued = false;
+                entry.second->cancelled = true;
+                dead.push_back(std::move(entry.second->run));
+                entry.second->run = nullptr;
+            }
+            timers_.clear();
+            threads.swap(threads_);
         }
         cv_.notify_all();
-        for (std::thread &t : threads_) {
+        for (std::thread &t : threads) {
             if (t.get_id() == std::this_thread::get_id()) t.detach();
             else t.join();
         }
     }
 
 private:
-    using Steady = std::chrono::steady_clock;
-    struct Entry {
-        Task task;
-        Steady::time_point due;
-        std::time_t at; // cron: when it is due
-        bool idle;      // not running, and due again some time
-    };
+    static bool wall(const Task &t) { return t.kind == ScheduleText::Cron || t.kind == ScheduleText::Once; }
 
-    static Steady::time_point due(const Entry &e) {
-        if (e.task.kind != ScheduleText::Cron) return e.due;
-        auto wait = std::chrono::system_clock::from_time_t(e.at) - std::chrono::system_clock::now();
+    static bool next_cron(Task &t, std::time_t after) {
+        std::time_t at = 0;
+        if (!cron_next(t.cron, after, at)) return false;
+        t.at = Wall::from_time_t(at);
+        return true;
+    }
+
+    void push(const Timer &t) { // by its wall-clock time
+        auto wait = t->at - Wall::now();
         // The clock can be set, so look again after a minute. Also keeps far dates in range.
-        return Steady::now() + std::chrono::duration_cast<Steady::duration>(
-                                   std::min<std::chrono::system_clock::duration>(wait, std::chrono::minutes(1)));
+        push(t, Steady::now() + std::chrono::duration_cast<Steady::duration>(
+                                    std::min<Wall::duration>(wait, std::chrono::minutes(1))));
+    }
+    void push(const Timer &t, Steady::time_point due) {
+        t->key = {due, ++seq_};
+        t->queued = true;
+        const auto at = timers_.emplace(t->key, t).first; // before begin(), which it can change
+        if (at == timers_.begin()) cv_.notify_all();
+    }
+
+    void grow() {
+        while (started_ && !stopping_ && threads_.size() < size_ && threads_.size() < timers_.size() + running_) {
+            threads_.emplace_back([this] { work(); });
+        }
     }
 
     void work() {
         std::unique_lock<std::mutex> lk(m_);
         while (!stopping_) {
-            Entry *next = nullptr;
-            Steady::time_point when{};
-            for (Entry &e : tasks_) {
-                if (!e.idle) continue;
-                Steady::time_point d = due(e);
-                if (!next || d < when) next = &e, when = d;
-            }
-            if (!next) {
+            if (timers_.empty()) {
                 cv_.wait(lk);
                 continue;
             }
-            if (when > Steady::now()) {
-                cv_.wait_until(lk, when);
+            const Steady::time_point due = timers_.begin()->first.first;
+            if (due > Steady::now()) {
+                cv_.wait_until(lk, due);
                 continue;
             }
-            next->idle = false;
-            lk.unlock();
-            run(next->task);
-            lk.lock();
-            next->idle = true;
-            switch (next->task.kind) {
-            case ScheduleText::FixedRate: next->due += next->task.every; break;
-            case ScheduleText::FixedDelay: next->due = Steady::now() + next->task.every; break;
-            case ScheduleText::Cron:
-                next->idle = cron_next(next->task.cron, std::max(std::time(nullptr), next->at), next->at);
-                break;
+            Timer t = timers_.begin()->second;
+            timers_.erase(timers_.begin());
+            t->queued = false;
+            if (wall(*t) && Wall::now() < t->at) {
+                push(t);
+                continue;
             }
-            cv_.notify_all();
+            t->running = true;
+            running_++;
+            grow();
+            lk.unlock();
+            run(*t);
+            lk.lock();
+            running_--;
+            t->running = false;
+            if (!t->cancelled && !stopping_) {
+                switch (t->kind) {
+                case ScheduleText::FixedRate: push(t, t->key.first + t->every); break;
+                case ScheduleText::FixedDelay: push(t, Steady::now() + t->every); break;
+                case ScheduleText::Cron:
+                    if (next_cron(*t, std::max(std::time(nullptr), Wall::to_time_t(t->at)))) push(t);
+                    else t->done = true;
+                    break;
+                case ScheduleText::Once: t->done = true; break;
+                }
+            }
+            if (!t->queued) { // release what the task holds
+                std::function<void()> dead;
+                dead.swap(t->run);
+                lk.unlock();
+                dead = nullptr;
+                lk.lock();
+            }
         }
     }
 
@@ -195,16 +283,53 @@ private:
         } catch (const std::exception &e) {
             why = e.what();
         }
-        log.error("Unexpected error occurred in scheduled task '{}': {}", t.name, why);
+        // A TaskScheduler task has no name that says anything.
+        if (t.name.empty()) log.error("Unexpected error occurred in scheduled task: {}", why);
+        else log.error("Unexpected error occurred in scheduled task '{}': {}", t.name, why);
     }
 
     std::mutex m_;
     std::condition_variable cv_;
-    std::vector<Entry> tasks_; // none are added once started
+    std::map<std::pair<Steady::time_point, std::uint64_t>, Timer> timers_;
+    std::vector<Timer> annotated_; // none are added once started
     std::vector<std::thread> threads_;
-    bool stopping_ = false;
+    std::uint64_t seq_ = 0;
+    std::size_t size_ = 1, running_ = 0;
+    bool started_ = false, stopping_ = false;
 };
 
 } // namespace detail
 } // namespace boot
+
+namespace util {
+namespace concurrent {
+
+// The handle of a task that coil.boot.TaskScheduler runs; copies are the same.
+class ScheduledFuture : public Object {
+public:
+    static constexpr bool coil_handle = true;
+    static constexpr const char *coil_qualified = "coil.util.concurrent.ScheduledFuture";
+
+    ScheduledFuture() = default;
+    ScheduledFuture(std::shared_ptr<boot::detail::Scheduler> s, boot::detail::Scheduler::Timer t)
+        : s_(std::move(s)), t_(std::move(t)) {}
+
+    Nullable<Boolean> cancel(const Nullable<Boolean> &) { return s_->cancel(t_); }
+    Nullable<Boolean> isDone() { return s_->done(t_); }
+    Nullable<Boolean> isCancelled() { return s_->cancelled(t_); }
+
+    String coil_str() const { return "ScheduledFuture"; }
+    bool coil_eq(const ScheduledFuture &o) const { return t_ == o.t_; }
+    Int coil_hash() const { return static_cast<Int>(reinterpret_cast<std::uintptr_t>(t_.get()) >> 4); }
+    Nullable<String> toString() { return coil_str(); }
+    Nullable<Int> hashCode() { return coil_hash(); }
+    Nullable<Boolean> equals(const Nullable<ScheduledFuture> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
+
+private:
+    std::shared_ptr<boot::detail::Scheduler> s_;
+    boot::detail::Scheduler::Timer t_;
+};
+
+} // namespace concurrent
+} // namespace util
 } // namespace coil

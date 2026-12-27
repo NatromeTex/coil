@@ -1,0 +1,254 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [MethodArgumentNotValidException: Validation failed for argument [0] in t.UploadController.meta: [Field error in object 'meta' on field 'title': rejected value [null]; default message [must not be blank]]]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [HttpMessageNotReadableException: JSON parse error: Unexpected end-of-input: expected a value at [line: 1, column: 10]]
+ERROR coil.web.DispatcherServlet : Request processing failed: NoSuchFileException: build/no such directory/x [POST /nowhere]
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint POST /nope.]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 39
+Connection: close
+
+file [a.txt] text/plain 5 false 'hello'
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 79
+Connection: close
+
+file [résumé final.txt] null 37 false 'line 1
+line 2 is in a temporary file'
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 42
+Connection: close
+
+file [] application/octet-stream 0 true ''
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 54
+Connection: close
+
+the controller's: Required part 'file' is not present.
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 57
+Connection: close
+
+the controller's: Required part 'missing' is not present.
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 57
+Connection: close
+
+file [a.txt] text/plain 5 false 'hello' | null | a note 3
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 77
+Connection: close
+
+file [a.txt] text/plain 5 false 'hello' | other [b] null 1 false '2' | null 1
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 59
+Connection: close
+
+file [one] null 1 false '1'; file [two] null 2 false '22'; 
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 54
+Connection: close
+
+the controller's: Required part 'file' is not present.
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+true null
+
+### POST /maybe
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 9
+Connection: close
+
+true null
+
+### POST /one
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 53
+Connection: close
+
+multipart: Current request is not a multipart request
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 73
+Connection: close
+
+Ran 1985 | {"left": "as it is"} | file [a.txt] text/plain 5 false 'hello'
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 159
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"Validation failed for object='meta'. Error count: 1","path":"/meta"}
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: application/json
+Content-Length: 192
+Connection: close
+
+{"timestamp":"<t>","status":400,"error":"Bad Request","message":"JSON parse error: Unexpected end-of-input: expected a value at [line: 1, column: 10]","path":"/meta"}
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 54
+Connection: close
+
+the controller's: Required part 'meta' is not present.
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 62
+Connection: close
+
+from a file null | p | file [a.txt] text/plain 5 false 'hello'
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 10
+Connection: close
+
+meta title
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 31
+Connection: close
+
+saved, copied again, refused, 5
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 99
+Connection: close
+
+saved from a temporary file, File has already been moved - cannot be transferred again, refused, 27
+
+### RAW
+HTTP/1.1 500 Internal Server Error
+Content-Type: application/json
+Content-Length: 146
+Connection: close
+
+{"timestamp":"<t>","status":500,"error":"Internal Server Error","message":"build/no such directory/x","path":"/nowhere"}
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 4
+Connection: close
+
+kept
+
+### GET /kept
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 58
+Connection: close
+
+k.txt 21: The uploaded file is gone: its request has ended
+
+### RAW
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 26
+Connection: close
+
+query [1, 2] [a, b] '' 280
+
+### POST /request
+HTTP/1.1 200 OK
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 24
+Connection: close
+
+1 [2] [a, b] 'a=1&b=2' 7
+
+### RAW
+HTTP/1.1 413 Payload Too Large
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 39
+Connection: close
+
+too large: Maximum upload size exceeded
+
+### RAW
+HTTP/1.1 413 Payload Too Large
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 39
+Connection: close
+
+too large: Maximum upload size exceeded
+
+### RAW
+HTTP/1.1 413 Payload Too Large
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 39
+Connection: close
+
+too large: Maximum upload size exceeded
+
+### RAW
+HTTP/1.1 400 Bad Request
+Content-Type: text/plain;charset=UTF-8
+Content-Length: 52
+Connection: close
+
+multipart: Failed to parse multipart servlet request
+
+### RAW
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 129
+Connection: close
+
+{"timestamp":"<t>","status":404,"error":"Not Found","message":"No endpoint POST /nope.","path":"/nope"}
+
+--- stderr
+--- exit 143

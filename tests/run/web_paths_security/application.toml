@@ -1,0 +1,7 @@
+name = "web_paths_security"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"

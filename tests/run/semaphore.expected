@@ -1,0 +1,19 @@
+ INFO t.Main : 0 true false
+ INFO t.Main : false false
+ INFO t.Main : 0 false
+ INFO t.Main : false true 0
+ INFO t.Main : true 0
+ INFO t.Main : true true false
+ INFO t.Main : false
+ INFO t.Main : true 0
+ INFO t.Main : permits must not be negative
+ INFO t.Main : 0
+ INFO t.Main : true
+ INFO t.Main : true
+ INFO t.Main : 1
+ INFO t.Main : 1
+ INFO t.Main : true 0
+ INFO t.Main : 1
+ INFO t.Main : thrown while held 1
+--- stderr
+--- exit 0

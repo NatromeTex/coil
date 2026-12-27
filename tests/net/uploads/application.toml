@@ -1,0 +1,13 @@
+name = "uploads_server"
+
+[server]
+port = 0
+threads.max = 4
+error.include-message = "always"
+tomcat.connection-timeout = "2s"
+
+[coil.servlet.multipart]
+location = "tmp"
+
+[coil.main]
+banner-mode = "off"

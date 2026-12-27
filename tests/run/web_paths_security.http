@@ -1,0 +1,16 @@
+wait Started .* seconds
+GET /admin/x
+###
+GET /%61dmin/x
+###
+GET /poster/1.avif
+###
+GET /%70oster/1.avif
+###
+GET /poster/.avif
+###
+GET /poster/1.png
+###
+GET /movie/2/segment-3.ts
+###
+GET /movie/2/segment-.ts

@@ -77,7 +77,10 @@ typedef struct {
     ClassSym *request_cls;  /* coil.http.Request */
     ClassSym *optional_cls, *crud_cls, *jpa_cls, *page_cls, *sort_cls, *pageable_cls; /* coil.util, coil.data */
     ClassVec entity_kin; /* every @Entity class */
-    bool uses_json; /* a column holds JSON */
+    bool uses_json; /* a column holds JSON, or coil.json is named */
+    bool uses_mapper; /* a class of coil.json is named */
+    bool uses_client, uses_tasks, uses_concurrent, uses_websocket; /* see Program */
+    ClassSym *execution_exc_cls, *completion_exc_cls, *rejected_exc_cls, *interrupted_exc_cls, *timeout_exc_cls;
     bool uses_jdbc; /* a class of coil/data/jdbc.hpp is named */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
     ClassSym *entry;
@@ -101,6 +104,8 @@ typedef struct {
     size_t local_base;          /* locals below this belong to the method creating an anonymous class */
     Vec(ThrowSite) thrown;      /* checked exceptions not caught so far */
     ClassSym *throwable_cls, *exception_cls, *runtime_exc_cls, *error_cls;
+    ClassSym *json_exc_cls; /* coil.json's JsonProcessingException */
+    ClassSym *io_exc_cls, *limit_exc_cls; /* what coil.web.socket throws */
     bool prelude_used;          /* the project names an exception class */
     bool uses_validation;       /* it has constraints */
     LocalVec locals;
@@ -399,6 +404,26 @@ static void mark_used(Sema *S, ClassSym *c) {
 
 static ClassSym *note_class(Sema *S, ClassSym *c) {
     S->uses_jdbc = S->uses_jdbc || c->needs_data;
+    if (c->needs_json && !S->file->prelude) {
+        S->uses_mapper = S->uses_json = true;
+        mark_used(S, S->json_exc_cls); /* the runtime throws it */
+    }
+    if (c->needs_client && !S->file->prelude) S->uses_client = S->uses_json = true;
+    if (c->needs_tasks && !S->file->prelude) {
+        S->uses_tasks = true;
+        mark_used(S, S->rejected_exc_cls); /* the runtime throws it */
+    }
+    if (c->needs_websocket && !S->file->prelude) {
+        S->uses_websocket = true; /* and what the runtime gives handlers, and throws */
+        mark_used(S, S->exception_cls);
+        mark_used(S, S->io_exc_cls);
+        mark_used(S, S->limit_exc_cls);
+    }
+    if (c->needs_concurrent && !S->file->prelude) {
+        S->uses_concurrent = true; /* and what get() and join() throw */
+        ClassSym *thrown[] = {S->execution_exc_cls, S->completion_exc_cls, S->interrupted_exc_cls, S->timeout_exc_cls};
+        for (size_t i = 0; i < sizeof thrown / sizeof *thrown; i++) mark_used(S, thrown[i]);
+    }
     if (c->prelude && !S->file->prelude) mark_used(S, c);
     if (c->takes_security_errors && !S->file->prelude) {
         mark_used(S, S->authentication_exc_cls);
@@ -453,7 +478,8 @@ static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
     /* java.lang's classes: visible everywhere, like the builtin types. */
     for (size_t i = 0; i < S->libs.len; i++) {
         ClassSym *l = S->libs.items[i];
-        if (l->package && strcmp(l->package, "coil.lang") == 0 && sv_eq(name, l->name)) return l;
+        /* A member class, ProcessBuilder.Redirect, is named through its class. */
+        if (l->package && strcmp(l->package, "coil.lang") == 0 && sv_eq(name, l->name) && !strchr(l->display, '.')) return l;
     }
     if (S->class_cls && sv_eq(name, S->class_cls->name)) return S->class_cls;
     if (S->object_cls && sv_eq(name, S->object_cls->name)) return S->object_cls;
@@ -466,7 +492,7 @@ static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
 static ClassSym *lookup_qualname_class(Sema *S, const QualName *q) {
     if (q->count == 1) return lookup_class_name(S, S->file, q->parts[0]);
     ClassSym *c = find_class(S, qualname_str(S, q));
-    if (c) return c;
+    if (c) return note_class(S, c);
     ClassSym *outer = lookup_class_name(S, S->file, q->parts[0]);
     if (!outer) return NULL;
     StrBuf b = {0};
@@ -737,6 +763,23 @@ static bool check_access(Sema *S, ClassSym *owner, unsigned mods, StrView name, 
         return false;
     }
     return true;
+}
+
+/* A lambda, and a method of an inner class, can run while nobody holds the
+ * lock of the object whose field it uses: codegen then takes it (find_monitors
+ * decides which objects have one). */
+static void note_state_use(Sema *S, const FieldSym *f, unsigned levels) {
+    if (is_static_field(f) || f->autowired || f->shared || f->is_logger || f->owner->library != LIB_NONE) return;
+    FieldUses *u = S->lambda ? &S->lambda->uses : levels && S->method ? &S->method->outer_uses : NULL;
+    if (!u) return;
+    for (size_t i = 0; i < u->count; i++) {
+        if (u->items[i].field == f && u->items[i].levels == levels) return;
+    }
+    FieldUse *grown = arena_alloc(S->arena, (u->count + 1) * sizeof *grown);
+    if (u->count) memcpy(grown, u->items, u->count * sizeof *grown);
+    grown[u->count].field = f;
+    grown[u->count++].levels = levels;
+    u->items = grown;
 }
 
 /* Records reads of fields from field initializers: static init order and
@@ -1073,6 +1116,7 @@ static Type check_name(Sema *S, Expr *e) {
         }
         if (!is_static_field(f) && S->lambda) S->lambda->uses_this = true;
         note_field_use(S, f, e->span);
+        note_state_use(S, f, 0);
         e->ref = REF_FIELD;
         e->sym.field = f;
         return set_type(e, field_type(f, self_type(S->cls)));
@@ -1180,11 +1224,33 @@ static Type check_member(Sema *S, Expr *e) {
     }
     ClassSym *c = ot.cls;
     FieldSym *f = find_field(c, name);
-    if (!f && ot.kind == TY_CLASS && c->library == LIB_NONE) {
-        ClassSym *n = nested_named(S, c, name); /* Outer.Inner */
+    if (!f && ot.kind == TY_CLASS) {
+        ClassSym *n = c->library == LIB_NONE ? nested_named(S, c, name) : NULL; /* Outer.Inner */
+        if (c->library != LIB_NONE) { /* ProcessBuilder.Redirect */
+            StrBuf b = {0};
+            sb_append(&b, c->qualified);
+            sb_append(&b, ".");
+            sb_append_sv(&b, name);
+            n = find_class(S, b.data);
+            sb_free(&b);
+        }
         if (n) {
             e->ref = REF_CLASS;
             e->sym.cls = n;
+            return set_type(e, ty_cls(TY_CLASS, n));
+        }
+    }
+    if (!f && ot.kind == TY_CLASS && c->needs_websocket) {
+        /* ConcurrentWebSocketSessionDecorator.OverflowStrategy */
+        for (size_t i = 0; i < S->libs.len; i++) {
+            ClassSym *n = S->libs.items[i];
+            size_t len = strlen(c->qualified);
+            if (strncmp(n->qualified, c->qualified, len) != 0 || n->qualified[len] != '.' ||
+                !sv_eq_cstr(name, n->qualified + len + 1)) {
+                continue;
+            }
+            e->ref = REF_CLASS;
+            e->sym.cls = note_class(S, n);
             return set_type(e, ty_cls(TY_CLASS, n));
         }
     }
@@ -1207,6 +1273,7 @@ static Type check_member(Sema *S, Expr *e) {
     if (is_static_field(f) || (e->as.member.object->kind == EXPR_THIS && !e->as.member.object->outer)) {
         note_field_use(S, f, e->span);
     }
+    if (e->as.member.object->kind == EXPR_THIS) note_state_use(S, f, e->as.member.object->outer);
     e->ref = REF_FIELD;
     e->sym.field = f;
     return set_type(e, ot.kind == TY_OBJECT ? field_type(f, ot) : f->type);
@@ -1832,7 +1899,8 @@ static Type check_this_call(Sema *S, Expr *e) {
 
 /* Library classes that X.class works for: values that a column can have. */
 static bool is_value_class(const ClassSym *c) {
-    static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID"};
+    static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID",
+                                         "JsonNode", "ObjectNode", "ArrayNode"};
     for (size_t i = 0; c->library != LIB_NONE && i < sizeof values / sizeof *values; i++) {
         if (strcmp(c->display, values[i]) == 0) return true;
     }
@@ -2068,6 +2136,17 @@ static ClassSym *check_outer_new(Sema *S, Expr *e) {
     return NULL;
 }
 
+static void decode_string(StrBuf *out, StrView literal);
+
+static void check_cron_literal(Sema *S, const Expr *e) {
+    StrBuf text = {0};
+    decode_string(&text, e->as.literal);
+    coil_cron cron;
+    char why[256];
+    if (!coil_cron_parse(text.data ? text.data : "", &cron, why, sizeof why)) error(S, e->span, "%s", why);
+    sb_free(&text);
+}
+
 static Type check_new(Sema *S, Expr *e) {
     if (e->as.new_obj.body) return check_anon_new(S, e);
     const TypeRef *t = e->as.new_obj.type;
@@ -2141,6 +2220,9 @@ static Type check_new(Sema *S, Expr *e) {
     note_packing(e, &r);
     note_throws(S, r.m, e->span);
     e->sym.method = r.m;
+    if (ct.cls->needs_tasks && args->count == 1 && args->items[0]->kind == EXPR_STRING) {
+        check_cron_literal(S, args->items[0]);
+    }
     if (ct.cls->is_inner && !e->as.new_obj.outer) {
         /* new Inner(...): with this object, or one around it, of Inner's outer class. */
         unsigned levels = 0;
@@ -2252,6 +2334,14 @@ static bool only_reads(const MethodSym *m) {
     if (c->library == LIB_BUILTIN || c->library == LIB_LOGGER || m->kind == MK_GETTER) return true;
     if (c->library == LIB_NONE) return false;
     bool mutable = false;
+    if (strcmp(c->display, "ObjectNode") == 0 || strcmp(c->display, "ArrayNode") == 0) {
+        static const char *const changes[] = {"put", "set", "add", "remove", "putNull", "addNull"};
+        for (size_t i = 0; i < sizeof changes / sizeof *changes; i++) mutable = mutable || sv_eq_cstr(m->name, changes[i]);
+        return !mutable;
+    }
+    if (strcmp(c->display, "ProcessBuilder") == 0) {
+        return m->param_count == 0 && !sv_eq_cstr(m->name, "clearEnvironment");
+    }
     static const char *const mutables[] = {"List",
                                            "Set",
                                            "Map",
@@ -2271,15 +2361,37 @@ static bool only_reads(const MethodSym *m) {
                                            "ClientRegistration.Builder",
                                            "ECKey.Builder",
                                            "AKPKey.Builder",
+                                           "RestClient.Builder",
                                            "KeyPairGenerator",
                                            "Signature",
                                            NULL};
     for (size_t i = 0; mutables[i]; i++) mutable = mutable || strcmp(c->display, mutables[i]) == 0;
-    if (!mutable) return true; /* dates, Optional, encoders, ...: values */
+    /* Values (dates, Optional, ...) and handles (coil.io's streams, which lock
+     * themselves): calls on them don't change the object that holds them. */
+    if (!mutable) return true;
     for (size_t i = 0; names[i]; i++) {
         if (sv_eq_cstr(m->name, names[i])) return true;
     }
     return false;
+}
+
+static bool json_body_type_ok(Sema *S, Type t, int depth);
+static bool is_bean_class(const ClassSym *c);
+
+/* A lambda that keeps `this` and is called later: only a component's object
+ * stays where it is, and only once it is built. */
+static void check_later_lambdas(Sema *S, const ExprList *args) {
+    for (size_t i = 0; i < args->count; i++) {
+        const Expr *a = args->items[i];
+        const Expr *lam = a->kind == EXPR_METHOD_REF ? a->as.mref.lowered : a->kind == EXPR_LAMBDA ? a : NULL;
+        if (!lam || !lam->as.lambda.info || !lam->as.lambda.info->uses_this) continue;
+        bool setup = S->method && !S->lambda && S->method->kind == MK_CTOR;
+        if (is_bean_class(S->cls) && !setup) continue;
+        error(S, a->span, "this %s uses 'this' and runs later, when the object may be gone: %s",
+              a->kind == EXPR_LAMBDA ? "lambda" : "method reference",
+              setup ? "schedule it in a @PostConstruct method, not the constructor"
+                    : "only a component's methods can do that; copy what it needs into local variables");
+    }
 }
 
 static Type check_call(Sema *S, Expr *e) {
@@ -2350,6 +2462,12 @@ static Type check_call(Sema *S, Expr *e) {
                 ot = i == (size_t)-1 ? ty(TY_ERROR) : S->cls->supers[i];
             } else if (!S->cls->superclass) {
                 ot = ty_cls(TY_OBJECT, S->object_cls);
+                for (size_t i = 0; i < S->cls->super_count; i++) { /* TextWebSocketHandler's */
+                    if (S->cls->supers[i].cls->lib_extendable && has_method(S->cls->supers[i].cls, name)) {
+                        ot = S->cls->supers[i];
+                        break;
+                    }
+                }
             } else {
                 ot = *S->cls->superclass;
                 for (size_t i = 0; i < S->cls->superclass_count; i++) {
@@ -2439,6 +2557,17 @@ static Type check_call(Sema *S, Expr *e) {
             return set_type(e, ty(TY_ERROR));
         }
     }
+    if ((target->needs_json || target->needs_client) && m->tparam_count && r.margs) {
+        /* readValue, treeToValue: what is read must have a reader. */
+        Type x = r.margs[0];
+        bool raw = x.kind == TY_OBJECT && x.cls->library == LIB_NONE && x.cls->tparam_count != x.nargs;
+        if (x.kind != TY_PARAM && x.kind != TY_ERROR && (raw || !json_body_type_ok(S, x, 0))) {
+            error(S, nsp, "%s() cannot read JSON into '%s'; use String, a builtin type, a class, or a List, Set or "
+                          "Map of those%s", m->name.ptr, type_name(x),
+                  raw ? "; name a generic class's type arguments with new TypeReference<...>() {}" : "");
+            return set_type(e, ty(TY_ERROR));
+        }
+    }
     if (target == S->optional_cls && m->tparam_count && sv_eq_cstr(name, "orElseThrow")) {
         Type x = r.margs[0]; /* orElseThrow(() -> new NotFound()) throws it */
         if (!is_throwable(S, x)) {
@@ -2447,6 +2576,9 @@ static Type check_call(Sema *S, Expr *e) {
             return set_type(e, ty(TY_ERROR));
         }
         note_throw(S, x, nsp, NULL);
+    }
+    if ((target->needs_tasks && !is_static_method(m)) || (target->needs_concurrent && sv_eq_cstr(name, "thenAccept"))) {
+        check_later_lambdas(S, args);
     }
     note_packing(e, &r);
     note_throws(S, m, callee->kind == EXPR_MEMBER ? nsp : e->span);
@@ -4238,6 +4370,49 @@ static const LibDef data_defs[] = {
      jdbc_members, false, NULL, false},
 };
 
+/* coil.json (runtime/include/coil/json/mapper.hpp). */
+#define OBJECT_MEMBERS(T) "String toString()", "Int hashCode()", "Boolean equals(" T ")"
+#define NODE_MEMBERS                                                                                          \
+    "JsonNode get(String)", "JsonNode get(Int)", "JsonNode path(String)", "JsonNode path(Int)",                 \
+    "Boolean has(String)", "Boolean has(Int)", "Int size()", "Boolean isEmpty()", "Boolean isMissingNode()",     \
+    "Boolean isNull()", "Boolean isObject()", "Boolean isArray()", "Boolean isTextual()", "Boolean isNumber()",  \
+    "Boolean isBoolean()", "String asText()", "String asText(String)", "Int asInt()", "Int asInt(Int)",          \
+    "Double asDouble()", "Double asDouble(Double)", "Boolean asBoolean()", "Boolean asBoolean(Boolean)",         \
+    "List<String> fieldNames()", "List<JsonNode> elements()", "String toPrettyString()", OBJECT_MEMBERS("JsonNode")
+static const char *const json_node_members[] = {NODE_MEMBERS, NULL};
+static const char *const object_node_members[] = {
+    NODE_MEMBERS, "void put(String, String)", "void put(String, Int)", "void put(String, Double)",
+    "void put(String, Boolean)", "void putNull(String)", "void set(String, JsonNode)", "void remove(String)", NULL,
+};
+static const char *const array_node_members[] = {
+    NODE_MEMBERS, "void add(String)", "void add(Int)", "void add(Double)", "void add(Boolean)", "void add(JsonNode)",
+    "void addNull()", "void remove(Int)", NULL,
+};
+static const char *const object_mapper_members[] = {
+    "ObjectMapper()", "String writeValueAsString(Object)", "ObjectWriter writerWithDefaultPrettyPrinter()",
+    "<T> T readValue(String, Class<T>)", "<T> T readValue(String, TypeReference<T>)", "JsonNode readTree(String)",
+    "JsonNode valueToTree(Object)", "<T> T treeToValue(JsonNode, Class<T>)", "ObjectNode createObjectNode()",
+    "ArrayNode createArrayNode()", OBJECT_MEMBERS("ObjectMapper"), NULL,
+};
+static const char *const object_writer_members[] = {
+    "String writeValueAsString(Object)", OBJECT_MEMBERS("ObjectWriter"), NULL,
+};
+static const char *const type_reference_members[] = {NULL};
+static const LibDef json_defs[] = {
+    {"TypeReference", "TypeReference", "coil.json.TypeReference", "::coil::json::TypeReference", {"T"}, 1, NULL, true,
+     type_reference_members, false, NULL, true},
+    {"JsonNode", "JsonNode", "coil.json.JsonNode", "::coil::json::JsonNode", {0}, 0, NULL, false, json_node_members,
+     false, NULL, false},
+    {"ObjectNode", "ObjectNode", "coil.json.ObjectNode", "::coil::json::ObjectNode", {0}, 0, "JsonNode", false,
+     object_node_members, false, NULL, false},
+    {"ArrayNode", "ArrayNode", "coil.json.ArrayNode", "::coil::json::ArrayNode", {0}, 0, "JsonNode", false,
+     array_node_members, false, NULL, false},
+    {"ObjectWriter", "ObjectWriter", "coil.json.ObjectWriter", "::coil::json::ObjectWriter", {0}, 0, NULL, false,
+     object_writer_members, false, NULL, false},
+    {"ObjectMapper", "ObjectMapper", "coil.json.ObjectMapper", "::coil::json::ObjectMapper", {0}, 0, NULL, false,
+     object_mapper_members, false, NULL, false},
+};
+
 /* coil.security (runtime/include/coil/security/security.hpp). */
 static const char *const digest_members[] = {
     "static String md5Hex(String)", "static String sha1Hex(String)", "static String sha224Hex(String)",
@@ -4698,6 +4873,198 @@ static const LibDef lang_defs[] = {
      false},
 };
 
+/* coil.util.concurrent (runtime/include/coil/util/concurrent.hpp and
+ * coil/boot/scheduling.hpp). */
+static const char *const completable_future_members[] = {
+    "static CompletableFuture<T> completedFuture(T)", "T get()", "T get(Duration)", "T join()", "Boolean isDone()",
+    "Boolean isCompletedExceptionally()", "void thenAccept(Consumer<T>)", "String toString()", "Int hashCode()",
+    "Boolean equals(CompletableFuture<T>)", NULL,
+};
+static const char *const scheduled_future_members[] = {
+    "Boolean cancel(Boolean)", "Boolean isDone()", "Boolean isCancelled()", "String toString()", "Int hashCode()",
+    "Boolean equals(ScheduledFuture)", NULL,
+};
+static const LibDef concurrent_defs[] = {
+    {"CompletableFuture", "CompletableFuture", "coil.util.concurrent.CompletableFuture",
+     "::coil::util::concurrent::CompletableFuture", {"T"}, 1, NULL, false, completable_future_members, false, NULL,
+     false},
+    {"ScheduledFuture", "ScheduledFuture", "coil.util.concurrent.ScheduledFuture",
+     "::coil::util::concurrent::ScheduledFuture", {0}, 0, NULL, false, scheduled_future_members, false, NULL, false},
+};
+
+/* TaskScheduler and CronTrigger (runtime/include/coil/boot/tasks.hpp). */
+static const char *const task_scheduler_members[] = {
+    "ScheduledFuture schedule(Runnable, Instant)", "ScheduledFuture schedule(Runnable, CronTrigger)",
+    "ScheduledFuture scheduleAtFixedRate(Runnable, Duration)",
+    "ScheduledFuture scheduleAtFixedRate(Runnable, Instant, Duration)",
+    "ScheduledFuture scheduleWithFixedDelay(Runnable, Duration)",
+    "ScheduledFuture scheduleWithFixedDelay(Runnable, Instant, Duration)",
+    "String toString()", "Int hashCode()", "Boolean equals(TaskScheduler)", NULL,
+};
+static const char *const cron_trigger_members[] = {
+    "CronTrigger(String)", "String toString()", "Int hashCode()", "Boolean equals(CronTrigger)", NULL,
+};
+static const LibDef task_defs[] = {
+    {"TaskScheduler", "TaskScheduler", "coil.boot.TaskScheduler", "::coil::boot::TaskScheduler", {0}, 0, NULL, false,
+     task_scheduler_members, false, NULL, false},
+    {"CronTrigger", "CronTrigger", "coil.boot.CronTrigger", "::coil::boot::CronTrigger", {0}, 0, NULL, false,
+     cron_trigger_members, false, NULL, false},
+};
+
+/* coil.web.RestClient (runtime/include/coil/web/client.hpp). */
+#define CLIENT "RestClient"
+#define SPEC_MEMBERS(T)                                                                                      \
+    T " uri(String, Object...)", T " header(String, String...)", T " accept(String)",                        \
+    "RestClient.ResponseSpec retrieve()", "String toString()", "Int hashCode()", "Boolean equals(" T ")"
+static const char *const rest_client_members[] = {
+    "static RestClient create()", "static RestClient create(String)", "static RestClient.Builder builder()",
+    "RestClient.RequestHeadersSpec get()", "RestClient.RequestHeadersSpec head()",
+    "RestClient.RequestHeadersSpec delete()", "RestClient.RequestBodySpec post()", "RestClient.RequestBodySpec put()",
+    "RestClient.RequestBodySpec patch()", "RestClient.RequestBodySpec method(HttpMethod)", "String toString()",
+    "Int hashCode()", "Boolean equals(RestClient)", NULL,
+};
+static const char *const rest_builder_members[] = {
+    "RestClient.Builder baseUrl(String)", "RestClient.Builder defaultHeader(String, String...)",
+    "RestClient.Builder connectTimeout(Duration)", "RestClient.Builder readTimeout(Duration)",
+    "RestClient.Builder maxResponseSize(Int)", "RestClient build()", "String toString()", "Int hashCode()",
+    "Boolean equals(RestClient.Builder)", NULL,
+};
+static const char *const headers_spec_members[] = {SPEC_MEMBERS("RestClient.RequestHeadersSpec"), NULL};
+static const char *const body_spec_members[] = {
+    SPEC_MEMBERS("RestClient.RequestBodySpec"), "RestClient.RequestBodySpec contentType(String)",
+    "RestClient.RequestBodySpec body(Object)", NULL,
+};
+static const char *const response_spec_members[] = {
+    "RestClient.ResponseSpec onStatus(Predicate<Int>, Consumer<ResponseEntity<String>>)", "<T> T body(Class<T>)",
+    "<T> T body(TypeReference<T>)", "<T> ResponseEntity<T> toEntity(Class<T>)",
+    "<T> ResponseEntity<T> toEntity(TypeReference<T>)", "ResponseEntity<Object> toBodilessEntity()",
+    "String toString()", "Int hashCode()", "Boolean equals(RestClient.ResponseSpec)", NULL,
+};
+#define CLIENT_CLASS(display, name, cpp, members)                                              \
+    {display, name, "coil.web." display, "::coil::web::" cpp, {0}, 0, NULL, false, members, false, \
+     NULL, false}
+static const LibDef client_defs[] = {
+    CLIENT_CLASS(CLIENT, CLIENT, "RestClient", rest_client_members),
+    CLIENT_CLASS(CLIENT ".Builder", "Builder", "RestClientBuilder", rest_builder_members),
+    CLIENT_CLASS(CLIENT ".RequestHeadersSpec", "RequestHeadersSpec", "RequestHeadersSpec", headers_spec_members),
+    CLIENT_CLASS(CLIENT ".RequestBodySpec", "RequestBodySpec", "RequestBodySpec", body_spec_members),
+    CLIENT_CLASS(CLIENT ".ResponseSpec", "ResponseSpec", "ResponseSpec", response_spec_members),
+};
+#undef CLIENT_CLASS
+#undef SPEC_MEMBERS
+#undef CLIENT
+
+/* coil.web.socket (runtime/include/coil/web/websocket.hpp). A "shared"
+ * parameter takes the bean itself, not a copy. */
+#define WS_OBJECT_MEMBERS(C) "String toString()", "Int hashCode()", "Boolean equals(" C ")"
+static const char *const ws_handler_members[] = {
+    "abstract void afterConnectionEstablished(WebSocketSession) throws Exception",
+    "abstract void handleMessage(WebSocketSession, TextMessage) throws Exception",
+    "abstract void handleTransportError(WebSocketSession, Exception) throws Exception",
+    "abstract void afterConnectionClosed(WebSocketSession, CloseStatus) throws Exception", NULL,
+};
+static const char *const ws_text_handler_members[] = {
+    "virtual void afterConnectionEstablished(WebSocketSession) throws Exception",
+    "virtual void handleMessage(WebSocketSession, TextMessage) throws Exception",
+    "protected virtual void handleTextMessage(WebSocketSession, TextMessage) throws Exception",
+    "protected virtual void handlePongMessage(WebSocketSession, PongMessage) throws Exception",
+    "virtual void handleTransportError(WebSocketSession, Exception) throws Exception",
+    "virtual void afterConnectionClosed(WebSocketSession, CloseStatus) throws Exception", NULL,
+};
+#define WS_SESSION_MEMBERS                                                                                   \
+    "String getId()", "String getUri()", "WebSocketAttributes getAttributes()", "Principal getPrincipal()",  \
+    "String getRemoteAddress()", "String getAcceptedProtocol()", "Map<String, String> getHandshakeHeaders()", \
+    "String getHandshakeHeader(String)", "Boolean isOpen()", "void sendMessage(TextMessage) throws IOException", \
+    "void sendMessage(PingMessage) throws IOException", "void sendMessage(PongMessage) throws IOException",  \
+    "void close() throws IOException", "void close(CloseStatus) throws IOException",                         \
+    "void setTextMessageSizeLimit(Int)", "Int getTextMessageSizeLimit()", "String toString()", "Int hashCode()", \
+    "Boolean equals(WebSocketSession)"
+static const char *const ws_session_members[] = {WS_SESSION_MEMBERS, NULL};
+#define WS_DECORATOR "ConcurrentWebSocketSessionDecorator"
+static const char *const ws_decorator_members[] = {
+    WS_DECORATOR "(WebSocketSession, Int, Int)",
+    WS_DECORATOR "(WebSocketSession, Int, Int, ConcurrentWebSocketSessionDecorator.OverflowStrategy)",
+    "Int getSendTimeLimit()", "Int getBufferSizeLimit()", "Int getBufferSize()", "Int getTimeSinceSendStarted()",
+    WS_SESSION_MEMBERS, NULL, /* a library class doesn't inherit them by itself */
+};
+static const char *const ws_overflow_members[] = {
+    "String name()", WS_OBJECT_MEMBERS("ConcurrentWebSocketSessionDecorator.OverflowStrategy"), NULL,
+};
+static const char *const ws_overflow_fields[] = {
+    "ConcurrentWebSocketSessionDecorator.OverflowStrategy TERMINATE",
+    "ConcurrentWebSocketSessionDecorator.OverflowStrategy DROP", NULL,
+};
+#define WS_MESSAGE_MEMBERS(C) "String getPayload()", "Int getPayloadLength()", WS_OBJECT_MEMBERS(C)
+static const char *const ws_text_message_members[] = {"TextMessage(String)", WS_MESSAGE_MEMBERS("TextMessage"), NULL};
+static const char *const ws_ping_members[] = {"PingMessage()", "PingMessage(String)", WS_MESSAGE_MEMBERS("PingMessage"), NULL};
+static const char *const ws_pong_members[] = {"PongMessage()", "PongMessage(String)", WS_MESSAGE_MEMBERS("PongMessage"), NULL};
+static const char *const close_status_members[] = {
+    "CloseStatus(Int)", "CloseStatus(Int, String)", "Int getCode()", "String getReason()",
+    "CloseStatus withReason(String)", "Boolean equalsCode(CloseStatus)", WS_OBJECT_MEMBERS("CloseStatus"), NULL,
+};
+static const char *const close_status_fields[] = {
+    "CloseStatus NORMAL", "CloseStatus GOING_AWAY", "CloseStatus PROTOCOL_ERROR", "CloseStatus NOT_ACCEPTABLE",
+    "CloseStatus NO_STATUS_CODE", "CloseStatus NO_CLOSE_FRAME", "CloseStatus BAD_DATA",
+    "CloseStatus POLICY_VIOLATION", "CloseStatus TOO_BIG_TO_PROCESS", "CloseStatus REQUIRED_EXTENSION",
+    "CloseStatus SERVER_ERROR", "CloseStatus SERVICE_RESTARTED", "CloseStatus SERVICE_OVERLOAD",
+    "CloseStatus TLS_HANDSHAKE_FAILURE", "CloseStatus SESSION_NOT_RELIABLE", NULL,
+};
+static const char *const ws_attributes_members[] = {
+    "Object get(String)", "Object getOrDefault(String, Object)", "Object put(String, Object)",
+    "Object remove(String)", "Boolean containsKey(String)", "Int size()", "Boolean isEmpty()",
+    "Set<String> keySet()", WS_OBJECT_MEMBERS("WebSocketAttributes"), NULL,
+};
+static const char *const ws_configurer_members[] = {
+    "abstract void registerWebSocketHandlers(WebSocketHandlerRegistry)", NULL,
+};
+static const char *const ws_registry_members[] = {
+    "WebSocketHandlerRegistration addHandler(shared WebSocketHandler, String, String...)",
+    WS_OBJECT_MEMBERS("WebSocketHandlerRegistry"), NULL,
+};
+static const char *const ws_registration_members[] = {
+    "WebSocketHandlerRegistration addHandler(shared WebSocketHandler, String, String...)",
+    "WebSocketHandlerRegistration addInterceptors(shared HandshakeInterceptor)",
+    "WebSocketHandlerRegistration addInterceptors(shared HandshakeInterceptor, shared HandshakeInterceptor)",
+    "WebSocketHandlerRegistration addInterceptors(shared HandshakeInterceptor, shared HandshakeInterceptor, "
+    "shared HandshakeInterceptor)",
+    "WebSocketHandlerRegistration addInterceptors(shared HandshakeInterceptor, shared HandshakeInterceptor, "
+    "shared HandshakeInterceptor, shared HandshakeInterceptor)",
+    "WebSocketHandlerRegistration setAllowedOrigins(String, String...)",
+    "WebSocketHandlerRegistration setAllowedOriginPatterns(String, String...)",
+    WS_OBJECT_MEMBERS("WebSocketHandlerRegistration"), NULL,
+};
+static const char *const handshake_interceptor_members[] = {
+    "abstract Boolean beforeHandshake(Request, Response, WebSocketHandler, WebSocketAttributes) throws Exception",
+    "abstract void afterHandshake(Request, Response, WebSocketHandler, Exception) throws Exception", NULL,
+};
+static const char *const sub_protocol_members[] = {"abstract List<String> getSubProtocols()", NULL};
+#undef WS_MESSAGE_MEMBERS
+#undef WS_SESSION_MEMBERS
+#undef WS_OBJECT_MEMBERS
+
+#define WS_CLASS(name, super, abstract, members, fields, iface) \
+    {name, name, "coil.web.socket." name, "::coil::web::socket::" name, {0}, 0, super, abstract, members, false, fields, iface}
+static const LibDef socket_defs[] = {
+    WS_CLASS("TextMessage", NULL, false, ws_text_message_members, NULL, false),
+    WS_CLASS("PingMessage", NULL, false, ws_ping_members, NULL, false),
+    WS_CLASS("PongMessage", NULL, false, ws_pong_members, NULL, false),
+    WS_CLASS("CloseStatus", NULL, false, close_status_members, close_status_fields, false),
+    WS_CLASS("WebSocketAttributes", NULL, false, ws_attributes_members, NULL, false),
+    WS_CLASS("WebSocketSession", NULL, false, ws_session_members, NULL, false),
+    {WS_DECORATOR ".OverflowStrategy", "OverflowStrategy", "coil.web.socket." WS_DECORATOR ".OverflowStrategy",
+     "::coil::web::socket::OverflowStrategy", {0}, 0, NULL, false, ws_overflow_members, false, ws_overflow_fields, false},
+    WS_CLASS(WS_DECORATOR, "WebSocketSession", false, ws_decorator_members, NULL, false),
+    WS_CLASS("WebSocketHandler", NULL, true, ws_handler_members, NULL, true),
+    WS_CLASS("TextWebSocketHandler", "WebSocketHandler", true, ws_text_handler_members, NULL, true),
+    WS_CLASS("SubProtocolCapable", NULL, true, sub_protocol_members, NULL, true),
+    WS_CLASS("HandshakeInterceptor", NULL, true, handshake_interceptor_members, NULL, true),
+    WS_CLASS("WebSocketHandlerRegistry", NULL, false, ws_registry_members, NULL, false),
+    WS_CLASS("WebSocketHandlerRegistration", NULL, false, ws_registration_members, NULL, false),
+    WS_CLASS("WebSocketConfigurer", NULL, true, ws_configurer_members, NULL, true),
+};
+#undef WS_CLASS
+#undef WS_DECORATOR
+
 static const LibDef boot_defs[] = {
     {"CoilApplication", "CoilApplication", "coil.boot.CoilApplication", "::coil::boot::CoilApplication", {"T"}, 1,
      NULL, false, coil_application_members, true, NULL, false},
@@ -4744,20 +5111,21 @@ static const char *const once_filter_members[] = {
     "protected Boolean shouldNotFilter(Request)", NULL,
 };
 static const char *const response_entity_members[] = {
-    "ResponseEntity(Int)", "ResponseEntity(T, Int)",
+    "ResponseEntity(Int)", "ResponseEntity(T, Int)", "static ResponseEntity<T> pending()", /* for RestClient's exceptions */
     "static ResponseEntity<T> ok(T)", "static ResponseEntity<T> ok()", "static ResponseEntity<T> status(Int)",
     "static ResponseEntity<T> noContent()", "static ResponseEntity<T> notFound()",
     "static ResponseEntity<T> badRequest()", "static ResponseEntity<T> internalServerError()",
     "Int getStatusCode()", "T getBody()", "Boolean hasBody()", "Map<String, String> getHeaders()",
-    "ResponseEntity<T> header(String, String)", "ResponseEntity<T> body(T)",
+    "ResponseEntity<T> header(String, String)", "ResponseEntity<T> body(T)", "ResponseEntity<T> eTag(String)",
+    "ResponseEntity<T> lastModified(Instant)",
     "String toString()", "Int hashCode()", "Boolean equals(ResponseEntity<T>)", NULL,
 };
 static const char *const no_members[] = {NULL};
 static const char *const http_status_fields[] = {
-    "Int CONTINUE", "Int OK", "Int CREATED", "Int ACCEPTED", "Int NO_CONTENT", "Int MOVED_PERMANENTLY", "Int FOUND",
+    "Int CONTINUE", "Int OK", "Int CREATED", "Int ACCEPTED", "Int NO_CONTENT", "Int PARTIAL_CONTENT", "Int MOVED_PERMANENTLY", "Int FOUND",
     "Int SEE_OTHER", "Int NOT_MODIFIED", "Int TEMPORARY_REDIRECT", "Int PERMANENT_REDIRECT", "Int BAD_REQUEST",
     "Int UNAUTHORIZED", "Int FORBIDDEN", "Int NOT_FOUND", "Int METHOD_NOT_ALLOWED", "Int NOT_ACCEPTABLE",
-    "Int CONFLICT", "Int GONE", "Int PAYLOAD_TOO_LARGE", "Int UNSUPPORTED_MEDIA_TYPE", "Int UNPROCESSABLE_ENTITY",
+    "Int CONFLICT", "Int GONE", "Int PAYLOAD_TOO_LARGE", "Int UNSUPPORTED_MEDIA_TYPE", "Int REQUESTED_RANGE_NOT_SATISFIABLE", "Int UNPROCESSABLE_ENTITY",
     "Int TOO_MANY_REQUESTS", "Int INTERNAL_SERVER_ERROR", "Int NOT_IMPLEMENTED", "Int BAD_GATEWAY",
     "Int SERVICE_UNAVAILABLE", "Int GATEWAY_TIMEOUT", NULL,
 };
@@ -4804,7 +5172,16 @@ static const char *const cors_registration_members[] = {
     "CorsRegistration maxAge(Int)", "CorsRegistration combine(CorsConfiguration)",
     WEB_OBJECT_MEMBERS("CorsRegistration"), NULL,
 };
-static const char *const web_mvc_configurer_members[] = {"virtual void addCorsMappings(CorsRegistry)", NULL};
+static const char *const resource_handler_registry_members[] = {
+    "ResourceHandlerRegistration addResourceHandler(String...)", WEB_OBJECT_MEMBERS("ResourceHandlerRegistry"), NULL,
+};
+static const char *const resource_handler_registration_members[] = {
+    "ResourceHandlerRegistration addResourceLocations(String...)", "ResourceHandlerRegistration setCachePeriod(Int)",
+    WEB_OBJECT_MEMBERS("ResourceHandlerRegistration"), NULL,
+};
+static const char *const web_mvc_configurer_members[] = {
+    "virtual void addCorsMappings(CorsRegistry)", "virtual void addResourceHandlers(ResourceHandlerRegistry)", NULL,
+};
 #undef WEB_OBJECT_MEMBERS
 
 static const LibDef web_defs[] = {
@@ -4839,8 +5216,127 @@ static const LibDef web_defs[] = {
      cors_registry_members, false, NULL, false},
     {"CorsRegistration", "CorsRegistration", "coil.web.CorsRegistration", "::coil::web::CorsRegistration", {0}, 0, NULL,
      false, cors_registration_members, false, NULL, false},
+    {"ResourceHandlerRegistry", "ResourceHandlerRegistry", "coil.web.ResourceHandlerRegistry",
+     "::coil::web::ResourceHandlerRegistry", {0}, 0, NULL, false, resource_handler_registry_members, false, NULL, false},
+    {"ResourceHandlerRegistration", "ResourceHandlerRegistration", "coil.web.ResourceHandlerRegistration",
+     "::coil::web::ResourceHandlerRegistration", {0}, 0, NULL, false, resource_handler_registration_members, false, NULL,
+     false},
     {"WebMvcConfigurer", "WebMvcConfigurer", "coil.web.WebMvcConfigurer", "::coil::web::WebMvcConfigurer", {0}, 0, NULL,
      true, web_mvc_configurer_members, false, NULL, true},
+};
+
+/* coil.io (runtime/include/coil/io/io.hpp) and coil.web.StreamingResponseBody.
+ * Streams and readers are handles, which only_reads need not list. */
+#define IO_OBJECT_MEMBERS(C) "String toString()", "Int hashCode()", "Boolean equals(" C ")"
+static const char *const input_stream_members[] = {
+    "Int read() throws IOException", "Int transferTo(OutputStream) throws IOException",
+    "void close() throws IOException", IO_OBJECT_MEMBERS("InputStream"), NULL,
+};
+static const char *const output_stream_members[] = {
+    "void write(Int) throws IOException", "void write(String) throws IOException", "void flush() throws IOException",
+    "void close() throws IOException", IO_OBJECT_MEMBERS("OutputStream"), NULL,
+};
+static const char *const buffered_reader_members[] = {
+    "BufferedReader(InputStream)", "String readLine() throws IOException", "String readAllAsString() throws IOException",
+    "void close() throws IOException", IO_OBJECT_MEMBERS("BufferedReader"), NULL,
+};
+static const char *const path_members[] = {
+    "static Path of(String, String...)", "Path resolve(String)", "Path resolve(Path)", "Path getParent()",
+    "Path getFileName()", "Path toAbsolutePath()", "Path normalize()", "Boolean startsWith(Path)",
+    "Int compareTo(Path)", IO_OBJECT_MEMBERS("Path"), NULL,
+};
+static const char *const files_members[] = {
+    "static Boolean exists(Path)", "static Boolean isDirectory(Path)", "static Boolean isRegularFile(Path)",
+    "static Int size(Path) throws IOException", "static Instant getLastModifiedTime(Path) throws IOException",
+    "static String readString(Path) throws IOException", "static List<String> readAllLines(Path) throws IOException",
+    "static Path writeString(Path, String) throws IOException",
+    "static InputStream newInputStream(Path) throws IOException",
+    "static OutputStream newOutputStream(Path) throws IOException",
+    "static Path createDirectory(Path) throws IOException", "static Path createDirectories(Path) throws IOException",
+    "static void delete(Path) throws IOException", "static Boolean deleteIfExists(Path) throws IOException",
+    "static Path move(Path, Path) throws IOException", "static Path copy(Path, Path) throws IOException",
+    "static Int copy(InputStream, Path) throws IOException", "static List<Path> list(Path) throws IOException",
+    "static List<Path> walk(Path) throws IOException", NULL,
+};
+static const char *const resource_members[] = {
+    "abstract Boolean exists()", "abstract Int contentLength() throws IOException",
+    "abstract Instant lastModified() throws IOException", "abstract String getFilename()",
+    "abstract InputStream getInputStream() throws IOException", NULL,
+};
+static const char *const file_system_resource_members[] = {
+    "FileSystemResource(String)", "FileSystemResource(Path)", "Boolean exists()",
+    "Int contentLength() throws IOException", "Instant lastModified() throws IOException", "String getFilename()",
+    "InputStream getInputStream() throws IOException", IO_OBJECT_MEMBERS("FileSystemResource"), NULL,
+};
+static const char *const streaming_response_body_members[] = {
+    "abstract void writeTo(OutputStream) throws IOException", NULL,
+};
+static const char *const multipart_file_members[] = {
+    "String getName()", "String getOriginalFilename()", "String getContentType()", "Boolean isEmpty()",
+    "Int getSize()", "InputStream getInputStream() throws IOException", "void transferTo(Path) throws IOException",
+    IO_OBJECT_MEMBERS("MultipartFile"), NULL,
+};
+#undef IO_OBJECT_MEMBERS
+
+#define IO_CLASS(name, super, abstract, members, static_only, iface) \
+    {name, name, "coil.io." name, "::coil::io::" name, {0}, 0, super, abstract, members, static_only, NULL, iface}
+static const LibDef io_defs[] = {
+    IO_CLASS("InputStream", "AutoCloseable", false, input_stream_members, false, false),
+    IO_CLASS("OutputStream", "AutoCloseable", false, output_stream_members, false, false),
+    IO_CLASS("BufferedReader", "AutoCloseable", false, buffered_reader_members, false, false),
+    IO_CLASS("Path", NULL, false, path_members, false, false),
+    IO_CLASS("Files", NULL, false, files_members, true, false),
+    IO_CLASS("Resource", NULL, true, resource_members, false, true),
+    IO_CLASS("FileSystemResource", "Resource", false, file_system_resource_members, false, false),
+    {"StreamingResponseBody", "StreamingResponseBody", "coil.web.StreamingResponseBody",
+     "::coil::web::StreamingResponseBody", {0}, 0, NULL, true, streaming_response_body_members, false, NULL, true},
+    {"MultipartFile", "MultipartFile", "coil.web.MultipartFile", "::coil::web::MultipartFile", {0}, 0, NULL, false,
+     multipart_file_members, false, NULL, false},
+};
+#undef IO_CLASS
+
+/* coil.lang.ProcessBuilder and Process (runtime/include/coil/lang/process.hpp), and
+ * coil.util.concurrent (runtime/include/coil/util/semaphore.hpp). */
+#define HANDLE_MEMBERS(C) "String toString()", "Int hashCode()", "Boolean equals(" C ")"
+static const char *const process_builder_members[] = {
+    "ProcessBuilder(String...)", "ProcessBuilder command(String...)", "List<String> command()",
+    "ProcessBuilder directory(Path)", "Path directory()", "ProcessBuilder putEnvironment(String, String)",
+    "ProcessBuilder removeEnvironment(String)", "ProcessBuilder clearEnvironment()",
+    "ProcessBuilder redirectErrorStream(Boolean)", "Boolean redirectErrorStream()",
+    "ProcessBuilder redirectOutput(ProcessBuilder.Redirect)", "ProcessBuilder redirectError(ProcessBuilder.Redirect)",
+    "Process start() throws IOException", HANDLE_MEMBERS("ProcessBuilder"), NULL,
+};
+static const char *const redirect_members[] = {HANDLE_MEMBERS("ProcessBuilder.Redirect"), NULL};
+static const char *const redirect_fields[] = {"ProcessBuilder.Redirect PIPE", "ProcessBuilder.Redirect INHERIT",
+                                              "ProcessBuilder.Redirect DISCARD", NULL};
+static const char *const process_members[] = {
+    "InputStream getInputStream()", "InputStream getErrorStream()", "OutputStream getOutputStream()",
+    "BufferedReader inputReader()", "BufferedReader errorReader()", "Int waitFor() throws InterruptedException",
+    "Boolean waitFor(Duration) throws InterruptedException", "Int exitValue()", "Boolean isAlive()", "Int pid()",
+    "void destroy()", "Process destroyForcibly()", "void close()", HANDLE_MEMBERS("Process"), NULL,
+};
+static const char *const semaphore_members[] = {
+    "Semaphore(Int)", "Semaphore(Int, Boolean)", "void acquire() throws InterruptedException",
+    "void acquire(Int) throws InterruptedException", "Boolean tryAcquire()", "Boolean tryAcquire(Int)",
+    "Boolean tryAcquire(Duration) throws InterruptedException", "void release()", "void release(Int)",
+    "Permit acquirePermit() throws InterruptedException", "Permit tryAcquirePermit()",
+    "Permit tryAcquirePermit(Duration) throws InterruptedException", "Int availablePermits()", "Int getQueueLength()",
+    "Boolean hasQueuedThreads()", "Boolean isFair()", HANDLE_MEMBERS("Semaphore"), NULL,
+};
+static const char *const permit_members[] = {"void close()", HANDLE_MEMBERS("Permit"), NULL};
+#undef HANDLE_MEMBERS
+
+static const LibDef concurrency_defs[] = {
+    {"ProcessBuilder", "ProcessBuilder", "coil.lang.ProcessBuilder", "::coil::lang::ProcessBuilder", {0}, 0, NULL,
+     false, process_builder_members, false, NULL, false},
+    {"ProcessBuilder.Redirect", "Redirect", "coil.lang.ProcessBuilder.Redirect", "::coil::lang::ProcessRedirect", {0},
+     0, NULL, false, redirect_members, false, redirect_fields, false},
+    {"Process", "Process", "coil.lang.Process", "::coil::lang::Process", {0}, 0, "AutoCloseable", false,
+     process_members, false, NULL, false},
+    {"Semaphore", "Semaphore", "coil.util.concurrent.Semaphore", "::coil::util::concurrent::Semaphore", {0}, 0, NULL,
+     false, semaphore_members, false, NULL, false},
+    {"Permit", "Permit", "coil.util.concurrent.Permit", "::coil::util::concurrent::Permit", {0}, 0, "AutoCloseable",
+     false, permit_members, false, NULL, false},
 };
 
 /* coil.security's users, authentication and context (runtime/include/coil/security/web.hpp). */
@@ -5400,6 +5896,7 @@ static const struct {
     {"coil.boot.PostConstruct", LIB_POST_CONSTRUCT},
     {"coil.boot.PreDestroy", LIB_PRE_DESTROY},
     {"coil.boot.Scheduled", LIB_SCHEDULED},
+    {"coil.boot.Async", LIB_ASYNC},
     {"coil.boot.Component", LIB_COMPONENT},
     {"coil.boot.Service", LIB_COMPONENT},
     {"coil.boot.Repository", LIB_COMPONENT},
@@ -5418,6 +5915,7 @@ static const struct {
     {"coil.web.httpMethod.Patch", LIB_ROUTE},
     {"coil.web.PathVariable", LIB_WEB_PARAM},
     {"coil.web.RequestParam", LIB_WEB_PARAM},
+    {"coil.web.RequestPart", LIB_WEB_PARAM},
     {"coil.web.RequestHeader", LIB_WEB_PARAM},
     {"coil.web.RequestBody", LIB_WEB_PARAM},
     {"coil.data.Entity", LIB_ENTITY},
@@ -5432,6 +5930,8 @@ static const struct {
     {"coil.data.ManyToMany", LIB_RELATION},
     {"coil.data.JoinColumn", LIB_JOIN_COLUMN},
     {"coil.data.JoinTable", LIB_JOIN_TABLE},
+    {"coil.data.UniqueConstraint", LIB_UNIQUE_CONSTRAINT},
+    {"coil.data.Index", LIB_INDEX},
     {"coil.data.Embedded", LIB_EMBEDDED},
     {"coil.data.AttributeOverride", LIB_OVERRIDES},
     {"coil.data.AttributeOverrides", LIB_OVERRIDES},
@@ -5680,6 +6180,11 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
             m->variadic = true;
             break;
         }
+        if (strncmp(sp.p, "shared ", 7) == 0) { /* the bean itself, not a copy of it */
+            sp.p += 7;
+            if (!m->shared_params) m->shared_params = zalloc(S, 24 * sizeof *m->shared_params);
+            m->shared_params[n] = true;
+        }
         params[n] = sig_type(&sp);
         sig_ws(&sp);
         if (strncmp(sp.p, "...", 3) == 0) {
@@ -5694,6 +6199,14 @@ static MethodSym *sig_method(Sema *S, ClassSym *owner, const char *sig) {
     }
     m->param_count = n;
     m->params = n ? arena_memdup(S->arena, params, n * sizeof *params) : NULL;
+    if (*sp.p == ')') sp.p++;
+    sig_ws(&sp);
+    if (strncmp(sp.p, "throws ", 7) == 0) { /* one checked exception */
+        sp.p += 7;
+        m->throws = ZNEW(S, Type);
+        m->throws[0] = sig_type(&sp);
+        m->throws_count = 1;
+    }
     return m;
 }
 
@@ -5761,7 +6274,15 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         if (strcmp(d->display, "Pageable") == 0) S->pageable_cls = c;
         c->needs_data = defs == data_defs && (strcmp(d->display, "JdbcTemplate") == 0 || strcmp(d->display, "RowMapper") == 0 ||
                                               strcmp(d->display, "ResultSet") == 0);
-        if (strcmp(d->qualified, "coil.web.OncePerRequestFilter") == 0) c->lib_extendable = true;
+        c->needs_json = defs == json_defs;
+        c->needs_client = defs == client_defs;
+        c->needs_tasks = defs == task_defs;
+        c->needs_websocket = defs == socket_defs;
+        c->needs_concurrent = defs == concurrent_defs && strcmp(d->display, "CompletableFuture") == 0;
+        if (strcmp(d->qualified, "coil.web.OncePerRequestFilter") == 0 ||
+            strcmp(d->qualified, "coil.web.socket.TextWebSocketHandler") == 0) {
+            c->lib_extendable = true;
+        }
         c->takes_security_errors = defs == handler_defs || strcmp(d->qualified, "coil.security.HttpSecurity") == 0;
     }
     for (size_t i = 0; i < n; i++) {
@@ -6607,14 +7128,20 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         if (c->library == LIB_PAGEABLE_DEFAULT && !arg->nested) continue; /* fold_page_defaults */
         if (c->library == LIB_OVERRIDES) continue; /* fold_overrides */
         bool takes = c->library == LIB_RELATION ? sv_eq_cstr(arg->name, "cascade")
-                                                : sv_eq_cstr(arg->name, "joinColumns") ||
-                                                      sv_eq_cstr(arg->name, "inverseJoinColumns");
+                     : c->library == LIB_TABLE  ? sv_eq_cstr(arg->name, "uniqueConstraints") || sv_eq_cstr(arg->name, "indexes")
+                     : c->library == LIB_UNIQUE_CONSTRAINT
+                         ? sv_eq_cstr(arg->name, "columnNames") && arg->is_list
+                         : sv_eq_cstr(arg->name, "joinColumns") || sv_eq_cstr(arg->name, "inverseJoinColumns") ||
+                               sv_eq_cstr(arg->name, "uniqueConstraints");
         if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN ||
              c->library == LIB_EXCEPTION_HANDLER) &&
             arg->is_list) {
             continue;
         }
-        if (takes && (c->library == LIB_RELATION || c->library == LIB_JOIN_TABLE)) continue;
+        if (takes && (c->library == LIB_RELATION || c->library == LIB_JOIN_TABLE || c->library == LIB_TABLE ||
+                      c->library == LIB_UNIQUE_CONSTRAINT)) {
+            continue;
+        }
         error(S, arg->span, "@%s takes no %s here", name, arg->nested ? "annotation" : "list");
         return LIB_NONE;
     }
@@ -6777,8 +7304,8 @@ static MethodSym *declare_method(Sema *S, ClassSym *c, const Member *m) {
                     for (size_t j = 0; j < m->param_count; j++) ms->param_anns[j] = NULL;
                 }
                 if (ms->param_anns[k]) {
-                    error(S, an->span, "a parameter takes only one of @PathVariable, @RequestParam, @RequestHeader, "
-                                       "@RequestBody and @AuthenticationPrincipal");
+                    error(S, an->span, "a parameter takes only one of @PathVariable, @RequestParam, @RequestPart, "
+                                       "@RequestHeader, @RequestBody and @AuthenticationPrincipal");
                 } else {
                     ms->param_anns[k] = an;
                 }
@@ -7123,7 +7650,8 @@ static bool json_body_type_ok(Sema *S, Type t, int depth) {
             return t.nargs == 2 && t.args[0].kind != TY_OBJECT && json_body_type_ok(S, t.args[0], depth + 1) &&
                    json_body_type_ok(S, t.args[1], depth + 1);
         }
-        static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID"};
+        static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID",
+                                             "JsonNode", "ObjectNode", "ArrayNode"};
         for (size_t i = 0; t.cls->library != LIB_NONE && i < sizeof values / sizeof *values; i++) {
             if (sv_eq_cstr(t.cls->name, values[i])) return true;
         }
@@ -7184,6 +7712,28 @@ static bool check_scheduled(Sema *S, ClassSym *c, const MethodSym *m, const Anno
     }
     if (m->param_count) {
         error(S, m->decl->name_span, "@Scheduled method '" SV_FMT "' must have no parameters", SV_ARG(m->name));
+        return false;
+    }
+    return true;
+}
+
+/* An @Async method: its caller gets nothing, or a future. */
+static bool check_async(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a, bool other) {
+    if (!needs_component(S, c, a, "the container gives it the threads")) return false;
+    if ((m->modifiers & MOD_STATIC) || m->is_abstract) {
+        error(S, m->decl->name_span, "@Async method '" SV_FMT "' must not be %s", SV_ARG(m->name),
+              m->is_abstract ? "abstract" : "static");
+        return false;
+    }
+    if (other) {
+        error(S, a->span, "@Async cannot be used on a handler, @ExceptionHandler, @Bean, @PostConstruct or "
+              "@PreDestroy method");
+        return false;
+    }
+    bool future = m->ret.kind == TY_OBJECT && m->ret.cls->needs_concurrent;
+    if (m->ret.kind != TY_VOID && m->ret.kind != TY_ERROR && !future) {
+        error(S, m->decl->name_span, "@Async method '" SV_FMT "' must return void or CompletableFuture<T>, not '%s'",
+              SV_ARG(m->name), type_name(m->ret));
         return false;
     }
     return true;
@@ -7262,6 +7812,18 @@ static void check_bean_method(Sema *S, ClassSym *c, MethodSym *m, const Annotati
     }
 }
 
+/* A handler parameter of MultipartFile: PART_FILE, or PART_FILES for a List
+ * of them. -1: files in another collection; PART_VALUE: none. */
+static int multipart_type(Sema *S, Type t) {
+    ClassSym *file = find_class(S, "coil.web.MultipartFile");
+    if (t.kind != TY_OBJECT) return PART_VALUE;
+    if (t.cls == file) return PART_FILE;
+    if (t.nargs && t.args[t.nargs - 1].kind == TY_OBJECT && t.args[t.nargs - 1].cls == file) {
+        return t.cls == S->list_cls ? PART_FILES : -1;
+    }
+    return PART_VALUE;
+}
+
 /* A @Get / @RouteMapping method of a @RestController: how each parameter
  * gets its value. Annotation arguments are folded later (fold_annotations). */
 static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation *a, unsigned *count) {
@@ -7307,7 +7869,9 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         if (!pa) {
             if (t.kind == TY_OBJECT && t.cls == find_class(S, "coil.validation.BindingResult")) {
                 hp->kind = HP_BINDING;
-                if (!k || m->hparams[k - 1].kind != HP_BODY || !m->param_checks || !m->param_checks[k - 1].valid_ann) {
+                const HandlerParam *before = k ? &m->hparams[k - 1] : NULL;
+                if (!before || (before->kind != HP_BODY && (before->kind != HP_PART || before->part != PART_VALUE)) ||
+                    !m->param_checks || !m->param_checks[k - 1].valid_ann) {
                     error(S, p->span, "a BindingResult parameter must come right after the @Valid @RequestBody whose "
                           "errors it gets");
                 }
@@ -7322,10 +7886,13 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
             } else if (is_builtin_kind(t)) {
                 hp->kind = HP_PARAM; /* Spring: a simple type is an optional @RequestParam */
                 hp->required = false;
+            } else if (multipart_type(S, t) > 0) {
+                hp->kind = HP_PART; /* Spring: a MultipartFile is a @RequestParam */
+                hp->part = (PartKind)multipart_type(S, t);
             } else if (t.kind != TY_ERROR) {
                 error(S, p->span,
                       "parameter '" SV_FMT "' of handler '" SV_FMT "' needs @PathVariable, @RequestParam, "
-                      "@RequestHeader, @RequestBody or @AuthenticationPrincipal",
+                      "@RequestPart, @RequestHeader, @RequestBody or @AuthenticationPrincipal",
                       SV_ARG(p->name), SV_ARG(m->name));
             }
             continue;
@@ -7343,10 +7910,29 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
         hp->kind = sv_eq_cstr(ps, "PathVariable")    ? HP_PATH
                    : sv_eq_cstr(ps, "RequestHeader") ? HP_HEADER
                    : sv_eq_cstr(ps, "RequestBody")   ? HP_BODY
+                   : sv_eq_cstr(ps, "RequestPart")   ? HP_PART
                                                      : HP_PARAM;
         if (t.kind == TY_ERROR) continue;
-        if (hp->kind == HP_BODY) {
+        int files = multipart_type(S, t);
+        if (files && (hp->kind == HP_PARAM || hp->kind == HP_PART)) {
+            if (files < 0) {
+                error(S, p->type->span, "@" SV_FMT " reads files into MultipartFile or List<MultipartFile>, not '%s'",
+                      SV_ARG(ps), type_name(t));
+            } else {
+                hp->kind = HP_PART;
+                hp->part = (PartKind)files;
+            }
+        } else if (hp->kind == HP_PART) {
             if (!json_body_type_ok(S, t, 0)) {
+                error(S, p->type->span,
+                      "@RequestPart cannot read a part into '%s'; use MultipartFile, List<MultipartFile>, String, a "
+                      "builtin type, a class, or a List, Set or Map of those",
+                      type_name(t));
+            }
+        } else if (hp->kind == HP_BODY) {
+            if (files) {
+                error(S, p->type->span, "@RequestBody cannot read a file; use @RequestParam or @RequestPart");
+            } else if (!json_body_type_ok(S, t, 0)) {
                 error(S, p->type->span,
                       "@RequestBody cannot read JSON into '%s'; use String, a builtin type, a class, or a List, Set "
                       "or Map of those",
@@ -7358,6 +7944,15 @@ static void declare_handler(Sema *S, ClassSym *c, MethodSym *m, const Annotation
                   "List or Set of those",
                   SV_ARG(ps), type_name(t));
         }
+    }
+    bool body = false, part = false;
+    for (size_t k = 0; k < m->param_count; k++) {
+        body = body || m->hparams[k].kind == HP_BODY;
+        part = part || m->hparams[k].kind == HP_PART;
+    }
+    if (body && part) {
+        error(S, m->decl->name_span, "handler '" SV_FMT "' cannot take a @RequestBody and parts of a multipart body: "
+              "there is one body", SV_ARG(m->name));
     }
 }
 
@@ -7525,7 +8120,7 @@ static void declare_members(Sema *S, ClassSym *c) {
             k == LIB_JOIN_TABLE || k == LIB_EMBEDDED || k == LIB_OVERRIDES || k == LIB_JDBC_TYPE ||
             k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
             k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL || k == LIB_PAGEABLE_DEFAULT || k == LIB_EXCEPTION_HANDLER ||
-            k == LIB_CONSTRAINT || k == LIB_VALID) {
+            k == LIB_CONSTRAINT || k == LIB_VALID || k == LIB_UNIQUE_CONSTRAINT || k == LIB_INDEX || k == LIB_ASYNC) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -7582,7 +8177,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
                          *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *post_security = NULL, *cross_origin = NULL,
-                         *handles = NULL, *status = NULL;
+                         *handles = NULL, *status = NULL, *async = NULL;
         const Annotation *embedded = NULL, *json_type = NULL;
         Vec(const Annotation *) overrides = {0};
         JsonInfo json = {0};
@@ -7612,6 +8207,10 @@ static void declare_members(Sema *S, ClassSym *c) {
             } else if (lk == LIB_SCHEDULED && m->kind == MEMBER_METHOD) {
                 if (scheduled) error(S, a->span, "duplicate annotation '@%s'", an);
                 scheduled = a;
+            } else if (lk == LIB_ASYNC && m->kind == MEMBER_METHOD) {
+                if (async) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (a->arg_count) error(S, a->span, "@Async takes no arguments");
+                async = a;
             } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
                 if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
                 autowired = a;
@@ -7705,7 +8304,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_JOIN_TABLE || lk == LIB_JSON_IGNORE || lk == LIB_JSON_PROPERTY ||
                        lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
                        lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN ||
-                       lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS) {
+                       lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS ||
+                       lk == LIB_UNIQUE_CONSTRAINT || lk == LIB_INDEX) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -7840,6 +8440,12 @@ static void declare_members(Sema *S, ClassSym *c) {
             if (post) ms->post_construct = check_lifecycle(S, c, ms, post);
             if (pre) ms->pre_destroy = check_lifecycle(S, c, ms, pre);
             if (scheduled && check_scheduled(S, c, ms, scheduled)) ms->scheduled_ann = scheduled;
+            if (async && check_async(S, c, ms, async, route || handles || bean || post || pre)) {
+                ms->async_ann = async;
+                c->has_async = true;
+                S->uses_tasks = true;
+                mark_used(S, S->rejected_exc_cls);
+            }
             if (bean) check_bean_method(S, c, ms, bean);
             if (primary && !ms->bean_ann) {
                 if (bean) {
@@ -8626,8 +9232,49 @@ static const char *decapitalize(Sema *S, StrView n) {
     return s;
 }
 
-/* "/a" + "b" -> "/a/b", checking the pattern: literal segments and {name}
- * variables. NULL after an error. */
+/* A segment of a route: literal text and {name} variables, not two in a row.
+ * Adds the names to those seen. False after an error. */
+static bool route_segment(Sema *S, Span sp, const char *full, const char *seg, size_t len, const char **names,
+                          size_t *nnames) {
+    size_t after = 0; /* where the previous variable ended */
+    for (size_t i = 0; i < len; i++) {
+        if (seg[i] == '*' || seg[i] == '}') goto bad;
+        if (seg[i] != '{') continue;
+        size_t end = i + 1;
+        while (end < len && (isalnum((unsigned char)seg[end]) || seg[end] == '_')) end++;
+        if (end > i + 1 && end < len && seg[end] == ':') {
+            error(S, sp, "unsupported path pattern '%s': regular expressions in path variables, such as {%.*s:...}, "
+                         "are not supported", full, (int)(end - i - 1), seg + i + 1);
+            return false;
+        }
+        if (end == i + 1 || end == len || seg[end] != '}') goto bad;
+        const char *name = arena_strndup(S->arena, seg + i + 1, end - i - 1);
+        if (after && i == after) {
+            error(S, sp, "unsupported path pattern '%s': variables '{%s}' and '{%s}' need text between them", full,
+                  names[*nnames - 1], name);
+            return false;
+        }
+        for (size_t k = 0; k < *nnames; k++) {
+            if (strcmp(names[k], name) == 0) {
+                error(S, sp, "path '%s' declares variable '%s' twice", full, name);
+                return false;
+            }
+        }
+        if (*nnames == 32) {
+            error(S, sp, "path '%s' has more than 32 variables", full);
+            return false;
+        }
+        names[(*nnames)++] = name;
+        i = end;
+        after = end + 1;
+    }
+    return true;
+bad:
+    error(S, sp, "unsupported path pattern '%s': use literal segments and {name} variables", full);
+    return false;
+}
+
+/* "/a" + "b" -> "/a/b", checking the pattern. NULL after an error. */
 static const char *join_route(Sema *S, Span sp, const char *prefix, const char *path) {
     StrBuf b = {0};
     if (prefix[0] && prefix[0] != '/') sb_append(&b, "/");
@@ -8642,26 +9289,7 @@ static const char *join_route(Sema *S, Span sp, const char *prefix, const char *
     for (const char *seg = full + 1; seg;) {
         const char *end = strchr(seg, '/');
         size_t len = end ? (size_t)(end - seg) : strlen(seg);
-        bool special = memchr(seg, '{', len) || memchr(seg, '}', len) || memchr(seg, '*', len);
-        if (special) {
-            bool var = len > 2 && seg[0] == '{' && seg[len - 1] == '}';
-            for (size_t i = 1; var && i + 1 < len; i++) {
-                char ch = seg[i];
-                var = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_';
-            }
-            if (!var) {
-                error(S, sp, "unsupported path pattern '%s': use literal segments and {name} variables", full);
-                return NULL;
-            }
-            const char *name = arena_strndup(S->arena, seg + 1, len - 2);
-            for (size_t i = 0; i < nnames; i++) {
-                if (strcmp(names[i], name) == 0) {
-                    error(S, sp, "path '%s' declares variable '%s' twice", full, name);
-                    return NULL;
-                }
-            }
-            if (nnames < 32) names[nnames++] = name;
-        }
+        if (!route_segment(S, sp, full, seg, len, names, &nnames)) return NULL;
         seg = end ? end + 1 : NULL;
     }
     return full;
@@ -8742,12 +9370,17 @@ static void fold_handler(Sema *S, ClassSym *c, MethodSym *m) {
         /* name, required, defaultValue: as many as the annotation takes */
         ArgSpec ps[] = {{"value", "name", NULL}, {"required", NULL, NULL}, {"defaultValue", NULL, NULL}};
         Expr *name = NULL, *required = NULL, *def = NULL;
-        if (hp->kind == HP_BODY) {
+        if (hp->kind == HP_PART && sv_eq_cstr(annotation_simple(pa), "RequestParam")) {
+            if (!annotation_args(S, pa, ps, 3)) continue;
+            name = ps[0].value;
+            required = ps[1].value;
+            if (ps[2].value) error(S, ps[2].value->span, "a MultipartFile cannot have a defaultValue");
+        } else if (hp->kind == HP_BODY) {
             ArgSpec bs[] = {{"required", NULL, NULL}};
             if (!annotation_args(S, pa, bs, 1)) continue;
             required = bs[0].value;
         } else {
-            if (!annotation_args(S, pa, ps, hp->kind == HP_PATH ? 1 : 3)) continue;
+            if (!annotation_args(S, pa, ps, hp->kind == HP_PATH ? 1 : hp->kind == HP_PART ? 2 : 3)) continue;
             name = ps[0].value;
             required = ps[1].value;
             def = ps[2].value;
@@ -9085,6 +9718,245 @@ static const char *join_words(Sema *S, const char *a, const char *b) {
     return r;
 }
 
+/* ---- @UniqueConstraint and @Index ---- */
+
+/* A column that one may name. */
+typedef struct {
+    const char *name, *property;
+    const char *table; /* JOINED: which of the tables has it */
+    bool id;           /* which all of them have */
+} Named;
+typedef Vec(Named) NamedVec;
+typedef Vec(TableIndex) IndexVec;
+typedef Vec(const char *) TargetVec;
+
+/* SQL names don't differ by case. */
+static bool same_name(const char *a, const char *b) {
+    while (*a && tolower((unsigned char)*a) == tolower((unsigned char)*b)) a++, b++;
+    return !*a && !*b;
+}
+
+/* Hibernate's kind of name: a prefix and a hash of what it is of. */
+static const char *index_name(Sema *S, const char *table, const TableIndex *x) {
+    StrBuf b = {0};
+    sb_printf(&b, "%s", table);
+    for (size_t i = 0; i < x->column_count; i++) sb_printf(&b, ",%s%s", x->columns[i], x->descending[i] ? " desc" : "");
+    uint64_t hash = 14695981039346656037u; /* FNV-1a */
+    for (size_t i = 0; i < b.len; i++) hash = (hash ^ (unsigned char)b.data[i]) * 1099511628211u;
+    b.len = 0;
+    sb_printf(&b, "%s%016" PRIx64, x->constraint ? "UK" : "IDX", hash);
+    const char *name = arena_strdup(S->arena, b.data);
+    sb_free(&b);
+    return name;
+}
+
+static const Named *find_named(Sema *S, const Annotation *a, const char *table, const NamedVec *cols, const char *text) {
+    for (size_t i = 0; i < cols->len; i++) {
+        if (same_name(cols->items[i].name, text)) return &cols->items[i];
+    }
+    /* A field's name, or an embedded object's, is a likely mistake. */
+    StrBuf b = {0};
+    size_t n = strlen(text), found = 0;
+    for (size_t i = 0; i < cols->len; i++) {
+        const char *p = cols->items[i].property;
+        if (strncmp(p, text, n) != 0 || (p[n] != '\0' && p[n] != '.')) continue;
+        sb_printf(&b, "%s'%s'", found++ ? ", " : "", cols->items[i].name);
+    }
+    const char *what = a->name.parts[a->name.count - 1].ptr[0] == 'I' ? "index" : "unique constraint";
+    if (found) {
+        error(S, a->span, "Unable to create %s on table '%s': database column '%s' not found; the column%s of field '%s' %s %s",
+              what, table, text, found > 1 ? "s" : "", text, found > 1 ? "are" : "is", b.data);
+    } else {
+        for (size_t i = 0; i < cols->len; i++) sb_printf(&b, "%s%s", i ? ", " : "", cols->items[i].name);
+        error(S, a->span, "Unable to create %s on table '%s': database column '%s' not found (it has %s)", what, table, text,
+              b.data ? b.data : "none");
+    }
+    sb_free(&b);
+    return NULL;
+}
+
+/* Adds a column, such as "name DESC" of a columnList, to x. */
+static bool index_column(Sema *S, const Annotation *a, const char *table, const NamedVec *cols, const char *text,
+                         bool descending, TableIndex *x, const char **target) {
+    const Named *c = find_named(S, a, table, cols, text);
+    if (!c) return false;
+    for (size_t i = 0; i < x->column_count; i++) {
+        if (strcmp(x->columns[i], c->name) != 0) continue;
+        error(S, a->span, "@%s names column '%s' twice", qualname_str(S, &a->name), c->name);
+        return false;
+    }
+    if (c->table && !c->id) {
+        if (*target && strcmp(*target, c->table) != 0) {
+            error(S, a->span, "@%s names columns of the tables '%s' and '%s': with InheritanceType.JOINED they are in "
+                              "different tables", qualname_str(S, &a->name), *target, c->table);
+            return false;
+        }
+        *target = c->table;
+    }
+    const char **names = arena_alloc(S->arena, (x->column_count + 1) * sizeof *names);
+    bool *desc = arena_alloc(S->arena, (x->column_count + 1) * sizeof *desc);
+    if (x->column_count) {
+        memcpy(names, x->columns, x->column_count * sizeof *names);
+        memcpy(desc, x->descending, x->column_count * sizeof *desc);
+    }
+    names[x->column_count] = c->name;
+    desc[x->column_count++] = descending;
+    x->columns = names;
+    x->descending = desc;
+    return true;
+}
+
+/* "a, b DESC" */
+static bool column_list(Sema *S, const Annotation *a, const char *table, const NamedVec *cols, const char *list,
+                        TableIndex *x, const char **target) {
+    for (const char *p = list;;) {
+        size_t len = strcspn(p, ",");
+        char *part = arena_strndup(S->arena, p, len), *word[3] = {0};
+        size_t words = 0;
+        for (char *q = part; *q && words < 3;) {
+            while (isspace((unsigned char)*q)) *q++ = '\0';
+            if (!*q) break;
+            word[words++] = q;
+            while (*q && !isspace((unsigned char)*q)) q++;
+        }
+        if (!words) {
+            error(S, a->span, "@%s has an empty column in columnList \"%s\"", qualname_str(S, &a->name), list);
+            return false;
+        }
+        bool descending = words > 1 && same_name(word[1], "desc");
+        if (words > 2 || (words > 1 && !descending && !same_name(word[1], "asc"))) {
+            error(S, a->span, "@%s columnList \"%s\": only ASC or DESC can follow column '%s'", qualname_str(S, &a->name), list,
+                  word[0]);
+            return false;
+        }
+        if (!index_column(S, a, table, cols, word[0], descending, x, target)) return false;
+        if (!p[len]) return true;
+        p += len + 1;
+    }
+}
+
+/* One @UniqueConstraint or @Index. `target` becomes the JOINED table that has its columns. */
+static bool fold_index(Sema *S, const Annotation *a, bool constraint, const char *table, const NamedVec *cols,
+                       TableIndex *x, const char **target) {
+    ArgSpec spec[] = {{"name", NULL, NULL}, {constraint ? "columnNames" : "columnList", NULL, NULL}, {"unique", NULL, NULL}};
+    if (!annotation_args(S, a, spec, constraint ? 2 : 3)) return false;
+    x->constraint = x->unique = constraint;
+    x->span = a->span;
+    x->file = S->file;
+    if (!constraint) fold_bool(S, a, &spec[2], &x->unique);
+    if (spec[0].value) {
+        x->name = fold_string(S, a, spec[0].value);
+        if (!x->name) return false;
+        if (strlen(x->name) > 63) { /* PostgreSQL's limit; MySQL's is 64 */
+            error(S, a->span, "@%s name '%s' is longer than 63 characters", qualname_str(S, &a->name), x->name);
+            return false;
+        }
+    }
+    const AnnotationArg *arg = find_arg(a, spec[1].name);
+    if (!arg) {
+        error(S, a->span, "@%s needs %s", qualname_str(S, &a->name), constraint ? "columnNames = {...}" : "columnList = \"...\"");
+        return false;
+    }
+    if (!constraint) {
+        const char *list = fold_string(S, a, arg->value);
+        if (!list || !column_list(S, a, table, cols, list, x, target)) return false;
+    } else {
+        size_t n = arg->is_list ? arg->list_count : 1;
+        for (size_t i = 0; i < n; i++) {
+            const char *name = fold_string(S, a, arg->is_list ? arg->list[i].value : arg->value);
+            if (!name || !index_column(S, a, table, cols, name, false, x, target)) return false;
+        }
+        if (!n) {
+            error(S, a->span, "@%s needs at least one column", qualname_str(S, &a->name));
+            return false;
+        }
+    }
+    return true;
+}
+
+static void add_index(Sema *S, TableIndex **list, size_t *count, const char *table, TableIndex x) {
+    if (!x.name || !x.name[0]) x.name = index_name(S, table, &x);
+    TableIndex *all = arena_alloc(S->arena, (*count + 1) * sizeof *all);
+    if (*count) memcpy(all, *list, *count * sizeof *all);
+    all[(*count)++] = x;
+    *list = all;
+}
+
+/* The annotations of an argument, one or several in braces; `out` gets those without mistakes. */
+static void fold_index_arg(Sema *S, const Annotation *a, bool constraint, const char *table, const NamedVec *cols,
+                           IndexVec *out, TargetVec *targets) {
+    const char *arg_name = constraint ? "uniqueConstraints" : "indexes";
+    const AnnotationArg *arg = find_arg(a, arg_name);
+    if (!arg) return;
+    size_t n = arg->is_list ? arg->list_count : 1;
+    for (size_t i = 0; i < n; i++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+        LibraryKind k = one->nested ? resolve_annotation(S, one->nested) : LIB_NONE;
+        if (one->nested && k == LIB_NONE) continue;
+        if (k != (constraint ? LIB_UNIQUE_CONSTRAINT : LIB_INDEX)) {
+            error(S, one->span, "@%s argument '%s' must be %s", qualname_str(S, &a->name), arg_name,
+                  constraint ? "a @UniqueConstraint" : "an @Index");
+            continue;
+        }
+        TableIndex x = {0};
+        const char *target = NULL;
+        if (!fold_index(S, one->nested, constraint, table, cols, &x, &target)) continue;
+        vec_push(out, x);
+        vec_push(targets, target);
+    }
+}
+
+/* @Table's uniqueConstraints and indexes. Needs every entity's columns. */
+static void fold_table_indexes(Sema *S, ClassSym *c) {
+    const Annotation *a = c->table_ann;
+    if (!c->table || !a || (!find_arg(a, "uniqueConstraints") && !find_arg(a, "indexes"))) return;
+    S->file = c->file;
+    S->cls = c;
+    S->method = NULL;
+    S->field = NULL;
+    S->is_static = true;
+    S->locals.len = 0;
+    if (c->inheritance == INHERIT_TABLE_PER_CLASS && c->is_abstract) {
+        error(S, a->span, "'%s' has no table for constraints and indexes: with InheritanceType.TABLE_PER_CLASS, declare "
+                          "them on its subclasses", c->qualified);
+        return;
+    }
+    NamedVec cols = {0};
+    bool single = c->inheritance == INHERIT_SINGLE_TABLE;
+    if (single) {
+        Named kind = {c->discriminator, c->discriminator, NULL, false};
+        vec_push(&cols, kind);
+    }
+    /* In a single table, the columns of subclasses too. */
+    size_t classes = single ? c->family_count : 1;
+    for (size_t i = 0; i < classes; i++) {
+        const ClassSym *e = single ? c->family[i] : c;
+        for (size_t k = 0; k < e->column_count; k++) {
+            const EntityColumn *col = &e->columns[k];
+            bool have = false;
+            for (size_t j = 0; j < cols.len && !have; j++) have = strcmp(cols.items[j].name, col->name) == 0;
+            if (have) continue;
+            Named named = {col->name, col->property, c->inheritance == INHERIT_JOINED ? col->table : NULL,
+                           col->path[col->depth - 1]->id_ann != NULL};
+            vec_push(&cols, named);
+        }
+    }
+    IndexVec found = {0};
+    TargetVec targets = {0};
+    fold_index_arg(S, a, true, c->table, &cols, &found, &targets);
+    fold_index_arg(S, a, false, c->table, &cols, &found, &targets);
+    for (size_t i = 0; i < found.len; i++) {
+        ClassSym *owner = c;
+        while (targets.items[i] && owner->entity_parent && strcmp(owner->table, targets.items[i]) != 0) {
+            owner = owner->entity_parent;
+        }
+        add_index(S, &owner->indexes, &owner->index_count, owner->table, found.items[i]);
+    }
+    vec_free(&cols);
+    vec_free(&found);
+    vec_free(&targets);
+}
+
 /* Columns and tables of a relation. Needs every entity's own columns. */
 static void fold_relation(Sema *S, ClassSym *c, FieldSym *f) {
     const Annotation *a = f->relation_ann;
@@ -9166,13 +10038,27 @@ static void fold_relation(Sema *S, ClassSym *c, FieldSym *f) {
     f->join_target = join_words(S, snake_case(S, f->name), id->column);
     if (f->join_table_ann) {
         const Annotation *j = f->join_table_ann;
-        ArgSpec js[] = {{"name", NULL, NULL}, {"joinColumns", NULL, NULL}, {"inverseJoinColumns", NULL, NULL}};
-        if (!annotation_args(S, j, js, 3)) return;
+        ArgSpec js[] = {{"name", NULL, NULL}, {"joinColumns", NULL, NULL}, {"inverseJoinColumns", NULL, NULL},
+                        {"uniqueConstraints", NULL, NULL}};
+        if (!annotation_args(S, j, js, 4)) return;
         const char *name = js[0].value ? fold_string(S, j, js[0].value) : NULL;
         if (name && name[0]) f->join_table = snake_case(S, sv_from_cstr(name));
         const char *owner = join_table_column(S, j, "joinColumns"), *target = join_table_column(S, j, "inverseJoinColumns");
         if (owner) f->join_owner = owner;
         if (target) f->join_target = target;
+        NamedVec cols = {0};
+        Named both[] = {{f->join_owner, f->join_owner, NULL, false}, {f->join_target, f->join_target, NULL, false}};
+        vec_push(&cols, both[0]);
+        vec_push(&cols, both[1]);
+        IndexVec found = {0};
+        TargetVec targets = {0};
+        fold_index_arg(S, j, true, f->join_table, &cols, &found, &targets);
+        for (size_t i = 0; i < found.len; i++) {
+            add_index(S, &f->join_indexes, &f->join_index_count, f->join_table, found.items[i]);
+        }
+        vec_free(&cols);
+        vec_free(&found);
+        vec_free(&targets);
     }
     if (strcmp(f->join_owner, f->join_target) == 0) {
         error(S, a->span, "both columns of table '%s' are called '%s'; name them with @JoinTable", f->join_table,
@@ -9255,8 +10141,8 @@ static void fold_entity(Sema *S, ClassSym *c) {
         c->entity_name = arena_strndup(S->arena, c->name.ptr, c->name.len);
         const Annotation *named[] = {c->entity_ann, c->table_ann}; /* @Table's name wins */
         for (size_t i = 0; i < 2; i++) {
-            ArgSpec spec[] = {{"name", NULL, NULL}};
-            if (!named[i] || !annotation_args(S, named[i], spec, 1) || !spec[0].value) continue;
+            ArgSpec spec[] = {{"name", NULL, NULL}, {"uniqueConstraints", NULL, NULL}, {"indexes", NULL, NULL}};
+            if (!named[i] || !annotation_args(S, named[i], spec, i ? 3 : 1) || !spec[0].value) continue;
             name = fold_string(S, named[i], spec[0].value);
             if (!name || !name[0]) continue;
             c->table = snake_case(S, sv_from_cstr(name));
@@ -11068,6 +11954,35 @@ static void order_entities(Sema *S, ClassVec *entities) {
     }
 }
 
+/* Indexes and tables share their names in PostgreSQL and SQLite. */
+static void check_index_names(Sema *S, const ClassVec *entities) {
+    Vec(const TableIndex *) all = {0};
+    Vec(const char *) tables = {0};
+    for (size_t i = 0; i < entities->len; i++) {
+        const ClassSym *c = entities->items[i];
+        vec_push(&tables, c->table);
+        for (size_t k = 0; k < c->index_count; k++) vec_push(&all, &c->indexes[k]);
+        for (size_t f = 0; f < c->field_count; f++) {
+            if (!c->fields[f]->join_table) continue;
+            vec_push(&tables, c->fields[f]->join_table);
+            for (size_t k = 0; k < c->fields[f]->join_index_count; k++) vec_push(&all, &c->fields[f]->join_indexes[k]);
+        }
+    }
+    for (size_t i = 0; i < all.len; i++) {
+        const TableIndex *x = all.items[i];
+        const char *taken = NULL;
+        for (size_t k = 0; k < i && !taken; k++) {
+            if (same_name(all.items[k]->name, x->name)) taken = "a unique constraint or index";
+        }
+        for (size_t k = 0; k < tables.len && !taken; k++) {
+            if (same_name(tables.items[k], x->name)) taken = "a table";
+        }
+        if (taken) error_in(S, x->file, x->span, "there is already %s called '%s'; name this one otherwise", taken, x->name);
+    }
+    vec_free(&all);
+    vec_free(&tables);
+}
+
 static void scan_entities(Sema *S, ClassSym *app) {
     ClassVec found = {0};
     for (size_t i = 0; i < S->classes.len; i++) {
@@ -11087,6 +12002,7 @@ static void scan_entities(Sema *S, ClassSym *app) {
         }
     }
     order_entities(S, &found);
+    check_index_names(S, &found);
     app->entities = arena_memdup(S->arena, found.items, found.len * sizeof *found.items);
     app->entity_count = found.len;
     vec_free(&found);
@@ -11117,6 +12033,28 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
     if (!w->qualifier && t.cls == find_class(S, "coil.security.AuthenticationConfiguration")) {
         w->builtin = "::coil::security::AuthenticationConfiguration(coil_inject.state())";
         return;
+    }
+    if (!w->qualifier && t.cls->needs_json && strcmp(t.cls->display, "ObjectMapper") == 0) {
+        /* Spring Boot's ObjectMapper, unless the application defines one. */
+        bool defined = false;
+        for (size_t i = 0; i < bs->count && !defined; i++) defined = is_subtype(bs->defs[i].type, t);
+        if (!defined) {
+            w->builtin = "::coil::json::ObjectMapper()";
+            return;
+        }
+    }
+    if (!w->qualifier && (t.cls->needs_tasks || t.cls->needs_client)) {
+        /* Spring Boot's TaskScheduler and RestClient.Builder. */
+        const char *builtin = strcmp(t.cls->display, "TaskScheduler") == 0
+                                  ? "::coil::boot::detail::task_scheduler(coil_inject.state())"
+                              : strcmp(t.cls->display, "RestClient.Builder") == 0 ? "::coil::web::RestClientBuilder()"
+                                                                                 : NULL;
+        bool defined = false;
+        for (size_t i = 0; i < bs->count && !defined; i++) defined = is_subtype(bs->defs[i].type, t);
+        if (builtin && !defined) {
+            w->builtin = builtin;
+            return;
+        }
     }
     const char *tn = type_name(t);
     const BeanDef *chosen = NULL;
@@ -11316,6 +12254,12 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
             }
         }
     }
+    ClassSym *sockets = find_class(S, "coil.web.socket.WebSocketConfigurer");
+    for (size_t i = 0; i < defs.len && S->uses_websocket; i++) {
+        if (defs.items[i].type.kind == TY_OBJECT && is_subtype(defs.items[i].type, ty_cls(TY_OBJECT, sockets))) {
+            app->websocket = true;
+        }
+    }
     BeanPath path = {0};
     for (size_t i = 0; i < defs.len; i++) check_bean_cycle(S, &bs, &defs.items[i], &path);
     vec_free(&path);
@@ -11389,6 +12333,51 @@ static void wire_application(Sema *S, ClassSym *app) {
     vec_free(&beans);
 }
 
+/* Streams, processes and the like are neither JSON nor something the server
+ * can send. */
+static bool is_stream_type(Type t) {
+    if (t.kind != TY_OBJECT || t.cls->library != LIB_UTIL) return false;
+    static const char *const names[] = {"coil.io.InputStream", "coil.io.OutputStream", "coil.io.BufferedReader",
+                                        "coil.lang.Process", "coil.lang.ProcessBuilder",
+                                        "coil.lang.ProcessBuilder.Redirect", "coil.util.concurrent.Semaphore",
+                                        "coil.util.concurrent.Permit"};
+    for (size_t i = 0; i < sizeof names / sizeof *names; i++) {
+        if (!strcmp(t.cls->qualified, names[i])) return true;
+    }
+    return false;
+}
+
+static void check_handler_types(Sema *S, const ClassSym *c) {
+    for (size_t k = 0; k < c->method_count; k++) {
+        const MethodSym *m = c->methods[k];
+        if (!m->route_path && !m->handles_ann) continue;
+        Type ret = m->ret;
+        if (ret.kind == TY_OBJECT && ret.nargs == 1 && !strcmp(ret.cls->qualified, "coil.http.ResponseEntity")) {
+            ret = ret.args[0];
+        }
+        if (is_stream_type(ret)) {
+            error_in(S, c->file, m->decl->name_span,
+                     "a handler method cannot return '%s'; return a Resource (such as a FileSystemResource) or a "
+                     "StreamingResponseBody", type_name(ret));
+        }
+    }
+}
+
+static bool implements_library(Sema *S, const ClassSym *c, const char *qualified) {
+    for (size_t i = 0; i < S->libs.len; i++) {
+        ClassSym *l = S->libs.items[i];
+        if (strcmp(l->qualified, qualified) == 0) return is_subtype(self_type((ClassSym *)c), ty_cls(TY_OBJECT, l));
+    }
+    return false;
+}
+
+/* A WebSocket handler or interceptor: sessions on several threads share it. */
+static bool is_socket_shared(Sema *S, const ClassSym *c) {
+    return S->uses_websocket && !c->is_interface && !c->tparam_count &&
+           (implements_library(S, c, "coil.web.socket.WebSocketHandler") ||
+            implements_library(S, c, "coil.web.socket.HandshakeInterceptor"));
+}
+
 /* Finds the classes whose methods lock: those with `synchronized` methods, and
  * components with fields that change, as threads share them. Their fields can
  * be a superclass's, so that locks, too. */
@@ -11401,7 +12390,7 @@ static void find_monitors(Sema *S) {
             if (is_static_method(m)) c->has_class_monitor = true;
             else c->has_monitor = true;
         }
-        if (!is_bean_class(c) || c->is_repository) continue;
+        if (!(is_bean_class(c) || is_socket_shared(S, c)) || c->is_repository) continue;
         bool changes = false;
         for (const ClassSym *s = c; s; s = s->superclass ? s->superclass->cls : NULL) {
             for (size_t k = 0; k < s->field_count; k++) {
@@ -11509,6 +12498,38 @@ static void order_static(Sema *S, FieldSym *f, FieldVec *out) {
     vec_push(out, f);
 }
 
+/* The methods of coil.json that fail as Jackson's do. */
+static void throws_json(Sema *S) {
+    static const char *const names[] = {"writeValueAsString", "readValue", "readTree", "treeToValue"};
+    for (size_t i = 0; i < S->libs.len; i++) {
+        ClassSym *c = S->libs.items[i];
+        for (size_t k = 0; c->needs_json && k < c->method_count; k++) {
+            MethodSym *m = c->methods[k];
+            bool fails = false;
+            for (size_t n = 0; n < sizeof names / sizeof *names; n++) fails = fails || sv_eq_cstr(m->name, names[n]);
+            if (!fails) continue;
+            m->throws = ZNEW(S, Type);
+            m->throws[0] = ty_cls(TY_OBJECT, S->json_exc_cls);
+            m->throws_count = 1;
+        }
+    }
+}
+
+/* CompletableFuture.get() fails as Java's does. */
+static void throws_future(Sema *S) {
+    for (size_t i = 0; i < S->libs.len; i++) {
+        ClassSym *c = S->libs.items[i];
+        for (size_t k = 0; c->needs_concurrent && k < c->method_count; k++) {
+            MethodSym *m = c->methods[k];
+            if (!sv_eq_cstr(m->name, "get")) continue;
+            ClassSym *thrown[] = {S->interrupted_exc_cls, S->execution_exc_cls, S->timeout_exc_cls};
+            m->throws_count = m->param_count ? 3 : 2;
+            m->throws = arena_alloc(S->arena, m->throws_count * sizeof *m->throws);
+            for (size_t t = 0; t < m->throws_count; t++) m->throws[t] = ty_cls(TY_OBJECT, thrown[t]);
+        }
+    }
+}
+
 bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, Program *out) {
     size_t errors_before = diag->errors;
     Sema S = {0};
@@ -11576,6 +12597,23 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     /* Their signatures have exception classes, so they come after the prelude. */
     S.authentication_exc_cls = find_class(&S, "coil.lang.AuthenticationException");
     S.access_denied_exc_cls = find_class(&S, "coil.lang.AccessDeniedException");
+    S.json_exc_cls = find_class(&S, "coil.lang.JsonProcessingException");
+    make_lib_classes(&S, json_defs, sizeof json_defs / sizeof json_defs[0], LIB_UTIL);
+    throws_json(&S);
+    make_lib_classes(&S, io_defs, sizeof io_defs / sizeof io_defs[0], LIB_UTIL);
+    S.io_exc_cls = find_class(&S, "coil.lang.IOException");
+    S.limit_exc_cls = find_class(&S, "coil.lang.SessionLimitExceededException");
+    S.execution_exc_cls = find_class(&S, "coil.lang.ExecutionException");
+    S.completion_exc_cls = find_class(&S, "coil.lang.CompletionException");
+    S.rejected_exc_cls = find_class(&S, "coil.lang.TaskRejectedException");
+    S.interrupted_exc_cls = find_class(&S, "coil.lang.InterruptedException");
+    S.timeout_exc_cls = find_class(&S, "coil.lang.TimeoutException");
+    make_lib_classes(&S, concurrent_defs, sizeof concurrent_defs / sizeof concurrent_defs[0], LIB_UTIL);
+    make_lib_classes(&S, task_defs, sizeof task_defs / sizeof task_defs[0], LIB_UTIL);
+    make_lib_classes(&S, client_defs, sizeof client_defs / sizeof client_defs[0], LIB_UTIL);
+    make_lib_classes(&S, socket_defs, sizeof socket_defs / sizeof socket_defs[0], LIB_UTIL);
+    throws_future(&S);
+    make_lib_classes(&S, concurrency_defs, sizeof concurrency_defs / sizeof concurrency_defs[0], LIB_UTIL);
     make_lib_classes(&S, handler_defs, sizeof handler_defs / sizeof handler_defs[0], LIB_UTIL);
     make_lib_classes(&S, security_config_defs, sizeof security_config_defs / sizeof security_config_defs[0], LIB_UTIL);
     S.exception_cls = find_class(&S, "coil.lang.Exception");
@@ -11651,10 +12689,12 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         if (S.classes.items[i]->table) gather_columns(&S, S.classes.items[i]);
     }
     for (size_t i = 0; i < S.classes.len; i++) check_family_columns(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) fold_table_indexes(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
         if (S.classes.items[i]->is_repository) fold_repository(&S, S.classes.items[i]);
     }
     for (size_t i = 0; i < S.classes.len; i++) check_json_names(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) check_handler_types(&S, S.classes.items[i]);
     check_wiring(&S);
     find_monitors(&S);
 
@@ -11712,7 +12752,20 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         out->uses_boot = out->uses_boot || S.classes.items[i]->is_application;
         out->uses_jdbc = S.uses_jdbc;
         out->uses_json = S.uses_json;
-        out->uses_web = out->uses_web || S.classes.items[i]->is_controller || S.classes.items[i]->is_advice;
+        out->uses_mapper = S.uses_mapper;
+        out->uses_client = S.uses_client;
+        out->uses_tasks = S.uses_tasks;
+        out->uses_websocket = S.uses_websocket;
+        out->uses_concurrent = S.uses_concurrent;
+        out->uses_web = out->uses_web || S.classes.items[i]->is_controller || S.classes.items[i]->is_advice ||
+                        S.classes.items[i]->websocket;
+    }
+    {
+        ClassSym *configurer = find_class(&S, "coil.web.WebMvcConfigurer");
+        for (size_t i = 0; configurer && i < S.classes.len; i++) {
+            Type up;
+            out->mvc_configurer = out->mvc_configurer || as_super(self_type(S.classes.items[i]), configurer, &up);
+        }
     }
     out->uses_validation = S.uses_validation;
     vec_free(&def_order);

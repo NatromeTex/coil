@@ -69,6 +69,8 @@ public:
     // Takes over a connected stream. Throws IoError if the handshake fails or
     // the server's certificate isn't good for `host`.
     Client(Stream s, String host) : s_(std::move(s)), host_(std::move(host)) { handshake(); }
+    const Stream &stream() const { return s_; }
+    bool buffered() const { return !messages_.empty() || closed_; }
 
     void write(const Bytes &data) {
         for (std::size_t i = 0; i < data.size(); i += 16384) send_record(Data, data.substr(i, 16384));

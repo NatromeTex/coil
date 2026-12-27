@@ -94,6 +94,18 @@ enum { EA_EMBEDDABLE, EA_MAPPED_SUPERCLASS, EA_INHERITANCE, EA_DISCRIMINATOR_COL
 
 typedef enum { INHERIT_NONE, INHERIT_SINGLE_TABLE, INHERIT_JOINED, INHERIT_TABLE_PER_CLASS } InheritanceKind;
 
+/* A @UniqueConstraint or @Index of a table. */
+typedef struct {
+    const char *name; /* given, or made from the table and columns */
+    const char **columns;
+    bool *descending;
+    size_t column_count;
+    bool unique;
+    bool constraint; /* a @UniqueConstraint, not an @Index */
+    Span span;
+    const FileScope *file; /* that of the span */
+} TableIndex;
+
 struct FieldSym {
     StrView name;
     Type type;
@@ -135,6 +147,8 @@ struct FieldSym {
     size_t override_count;
     bool embedded;               /* its columns are those of its class's fields */
     const char *join_table, *join_owner, *join_target; /* @ManyToMany without mappedBy: table and columns */
+    TableIndex *join_indexes;    /* @JoinTable's uniqueConstraints */
+    size_t join_index_count;
     /* Enums: a constant, its number and declaration. */
     bool enum_constant;
     unsigned ordinal;
@@ -156,6 +170,7 @@ typedef enum {
     LIB_POST_CONSTRUCT, /* coil.boot.PostConstruct annotation */
     LIB_PRE_DESTROY,  /* coil.boot.PreDestroy annotation */
     LIB_SCHEDULED,    /* coil.boot.Scheduled annotation */
+    LIB_ASYNC,        /* coil.boot.Async annotation */
     LIB_COMPONENT,    /* coil.boot.Component / Service / Repository */
     LIB_AUTOWIRED,    /* coil.boot.Autowired */
     LIB_BEAN,         /* coil.boot.Bean */
@@ -164,7 +179,7 @@ typedef enum {
     LIB_REST_CONTROLLER, /* coil.web.RestController */
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
     LIB_CROSS_ORIGIN, /* coil.web.CrossOrigin */
-    LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestHeader / RequestBody */
+    LIB_WEB_PARAM,    /* coil.web.PathVariable / RequestParam / RequestPart / RequestHeader / RequestBody */
     LIB_OVERRIDE,     /* coil.lang.Override (@Override) */
     LIB_ENTITY,       /* coil.data.Entity */
     LIB_TABLE,        /* coil.data.Table */
@@ -181,6 +196,8 @@ typedef enum {
     LIB_RELATION,     /* coil.data.ManyToOne / OneToOne / OneToMany / ManyToMany */
     LIB_JOIN_COLUMN,  /* coil.data.JoinColumn */
     LIB_JOIN_TABLE,   /* coil.data.JoinTable */
+    LIB_UNIQUE_CONSTRAINT, /* coil.data.UniqueConstraint */
+    LIB_INDEX,        /* coil.data.Index */
     LIB_EMBEDDED,     /* coil.data.Embedded */
     LIB_OVERRIDES,    /* coil.data.AttributeOverride / AttributeOverrides */
     LIB_JDBC_TYPE,    /* coil.data.JdbcTypeCode */
@@ -214,10 +231,19 @@ typedef enum {
     HP_ERROR,          /* @ExceptionHandler methods: the exception */
     HP_PAGEABLE,       /* coil.data.Pageable: ?page=0&size=20&sort=name,desc */
     HP_SORT,           /* coil.data.Sort: ?sort=name,desc */
+    HP_PART,           /* a part of a multipart body: @RequestPart, or a MultipartFile */
 } HandlerParamKind;
+
+/* What an HP_PART parameter gets. */
+typedef enum {
+    PART_VALUE, /* the part's content: a String, or read as JSON */
+    PART_FILE,  /* coil.web.MultipartFile */
+    PART_FILES, /* List<MultipartFile> */
+} PartKind;
 
 typedef struct {
     HandlerParamKind kind;
+    PartKind part;
     const Annotation *ann;     /* NULL when implicit */
     const char *name;          /* path variable / parameter / header name */
     bool required;
@@ -246,6 +272,18 @@ typedef enum {
     MK_ENUM_COMPARE, /* an enum's compareTo(E): by ordinal */
 } MethodKind;
 
+/* An instance field that can change, read or written where the lock of its
+ * object may not be held: in a lambda, or in an inner class's method. `levels`:
+ * how many objects out it is from the code's own. */
+typedef struct {
+    const FieldSym *field;
+    unsigned levels;
+} FieldUse;
+typedef struct {
+    FieldUse *items;
+    size_t count;
+} FieldUses;
+
 /* A lambda or method reference, as sema lowered it. */
 struct LambdaInfo {
     Type iface;             /* the functional interface it implements */
@@ -255,6 +293,7 @@ struct LambdaInfo {
     Type ret;               /* its return type, substituted (TY_VOID: none) */
     MethodSym *sym;         /* MK_LAMBDA: what `return` inside checks against */
     bool uses_this;         /* reads `this` (fields, methods): captures the object */
+    FieldUses uses;         /* what it must lock for (it may run on another thread) */
     bool infer_ret;         /* checking it decides an open type parameter */
     Type inferred;          /* then: the type its body returns */
 };
@@ -299,6 +338,8 @@ struct MethodSym {
     bool post_construct; /* @PostConstruct */
     bool pre_destroy;    /* @PreDestroy */
     const Annotation *scheduled_ann; /* @Scheduled */
+    const Annotation *async_ann;     /* @Async */
+    FieldUses outer_uses;            /* fields of the objects around an inner class's */
     const char *schedule_kind;       /* a ::coil::boot::ScheduleText::Kind; NULL: none */
     const char *schedule, *schedule_initial; /* its texts; the delay may be NULL */
     /* Dependency injection: a bean's constructor and @Bean methods. */
@@ -472,6 +513,13 @@ struct ClassSym {
     const Annotation *security_ann; /* @PreAuthorize, @Secured or @RolesAllowed on the class */
     const Annotation *post_security_ann; /* @PostAuthorize on the class */
     bool needs_data;            /* library: a class of coil/data/jdbc.hpp */
+    bool needs_json;            /* library: a class of coil/json/mapper.hpp */
+    bool needs_client;          /* library: a class of coil/web/client.hpp */
+    bool needs_tasks;           /* library: a class of coil/boot/tasks.hpp */
+    bool needs_websocket;       /* library: a class of coil/web/websocket.hpp */
+    bool websocket;             /* @Application: it has WebSocketConfigurer beans */
+    bool needs_concurrent;      /* library: CompletableFuture (coil/util/concurrent.hpp) */
+    bool has_async;             /* has @Async methods: holds the application's executor */
     bool takes_security_errors;     /* a library class whose lambdas get an AuthenticationException, ... */
     bool lib_extendable;            /* a library class a project class may extend (OncePerRequestFilter) */
     const Annotation *primary_ann;  /* @Primary */
@@ -484,6 +532,8 @@ struct ClassSym {
     size_t column_count;
     FieldSym **relations;           /* its relation fields, with inherited ones */
     size_t relation_count;
+    TableIndex *indexes;            /* of the class's table: with JOINED, a subclass's @Table may add to it */
+    size_t index_count;
     ClassSym *entity_parent, *entity_root; /* the entity it extends, and the topmost one (itself if none) */
     InheritanceKind inheritance;    /* the root's strategy; INHERIT_NONE without entity subclasses */
     const char *discriminator, *kind; /* the column that tells the class of a row, and its value */
@@ -555,6 +605,12 @@ typedef struct {
     size_t exception_count;
     bool uses_web;  /* has a @RestController: classes get JSON writers */
     bool uses_json; /* a column holds JSON: classes get JSON writers */
+    bool uses_mapper; /* names a class of coil.json */
+    bool uses_client;     /* names RestClient */
+    bool uses_websocket;  /* names a class of coil.web.socket */
+    bool uses_tasks;      /* has @Async methods, or names TaskScheduler or CronTrigger */
+    bool uses_concurrent; /* names CompletableFuture */
+    bool mvc_configurer; /* a class implements coil.web.WebMvcConfigurer */
     bool uses_jdbc; /* names JdbcTemplate, RowMapper or ResultSet */
     bool uses_validation; /* has constraints: classes get coil_validate() */
 } Program;

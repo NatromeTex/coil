@@ -1,0 +1,131 @@
+ INFO t.App : Starting App with PID <pid>
+ INFO coil.web.server.CoilWebServer : Coil web server initialized with port <port> (http)
+ INFO coil.web.server.CoilWebServer : Coil web server started on port <port> (http) with context path '/'
+ INFO t.App : Started App in <t> seconds (process running for <t>)
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to an unsupported WebSocket version
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to an unsupported WebSocket version
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to a missing or invalid "Sec-WebSocket-Key" header
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to a missing or invalid "Sec-WebSocket-Key" header
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to invalid Upgrade header: Can "Upgrade" only to "WebSocket".
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to invalid Connection header: "Connection" must be upgrade.
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to an unsupported WebSocket version
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to an unsupported WebSocket version
+ERROR coil.web.socket.server.support.DefaultHandshakeHandler : Handshake failed due to an unsupported WebSocket version
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /chat/x.]
+ INFO coil.web.server.GracefulShutdown : Commencing graceful shutdown. Waiting for active requests to complete
+ INFO coil.web.server.GracefulShutdown : Graceful shutdown complete
+--- http
+### GET /chat
+HTTP/1.1 426 Upgrade Required
+Sec-WebSocket-Version: 13
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /rooms/1
+HTTP/1.1 426 Upgrade Required
+Sec-WebSocket-Version: 13
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat
+HTTP/1.1 400 Bad Request
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat
+HTTP/1.1 400 Bad Request
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat
+HTTP/1.1 400 Bad Request
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat
+HTTP/1.1 400 Bad Request
+Content-Length: 0
+Connection: close
+
+
+### GET /chat
+HTTP/1.1 403 Forbidden
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat?token=x
+HTTP/1.1 403 Forbidden
+X-Handshake: 8
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /open
+HTTP/1.1 426 Upgrade Required
+Sec-WebSocket-Version: 13
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /shop
+HTTP/1.1 403 Forbidden
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /shop
+HTTP/1.1 426 Upgrade Required
+Sec-WebSocket-Version: 13
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /anonymous
+HTTP/1.1 101 Switching Protocols
+Upgrade: websocket
+Connection: upgrade
+Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=
+
+
+### GET /wild
+HTTP/1.1 426 Upgrade Required
+Sec-WebSocket-Version: 13
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /wild
+HTTP/1.1 403 Forbidden
+Content-Length: 0
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+
+### GET /chat/x
+HTTP/1.1 404 Not Found
+Content-Type: application/json
+Content-Length: 95
+Keep-Alive: timeout=60
+Connection: keep-alive
+
+{"timestamp":"<t>","status":404,"error":"Not Found","path":"/chat/x"}
+
+--- stderr
+--- exit 143

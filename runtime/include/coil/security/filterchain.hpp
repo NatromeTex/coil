@@ -433,6 +433,12 @@ struct Call {
     // `status` unless it sets another.
     void forward(const String &page, Int status) {
         auto r = std::make_shared<http::detail::RequestData>(*req);
+        // The page is a GET of its own: it has no body, and reads none.
+        r->unread.reset();
+        r->multipart = false;
+        r->uploads.clear();
+        r->body_error = nullptr;
+        r->body.clear();
         std::size_t q = page.find('?');
         r->method = "GET";
         r->path = page.substr(0, q);
@@ -536,6 +542,9 @@ struct Call {
         String actual;
         if (const String *h = req->header(header_name())) actual = *h;
         else {
+            // A multipart body isn't read for a token: it would let anyone
+            // fill the disk. Its token is in the header or the URL.
+            if (!req->multipart) req->try_load();
             std::vector<String> v = req->param_values(param_name());
             if (!v.empty()) actual = v[0];
         }
@@ -677,6 +686,15 @@ struct Call {
     }
 
     String param(const String &name) {
+        // Those not logged in get here too (the login, an OAuth2 callback), so
+        // no more is read for them than the fields of a form may have.
+        if (req->unread && req->multipart && req->limits->max_form >= 0 &&
+            web::detail::over(req->limits->max_request, req->limits->max_form)) {
+            auto capped = std::make_shared<web::detail::UploadLimits>(*req->limits);
+            capped->max_request = capped->max_form;
+            req->limits = capped;
+        }
+        req->try_load();
         std::vector<String> v = req->param_values(name);
         return v.empty() ? String() : v[0];
     }
@@ -1191,6 +1209,21 @@ inline void Engine::app(const RequestPtr &req, web::Response &resp, std::size_t 
                                                http::FilterChain(rest));
 }
 
+// A StreamingResponseBody runs after the chain, with the security context that
+// the handler had, as Spring Security's async support gives it.
+inline void keep_context(web::Response &resp) {
+    if (!resp.payload || !resp.payload->stream) return;
+    Nullable<Authentication> auth = SecurityContextHolder::authentication();
+    auto body = resp.payload->stream;
+    resp.payload->stream = [auth, body](Nullable<io::OutputStream> out) {
+        struct Clear {
+            ~Clear() { SecurityContextHolder::clearContext(); }
+        } clear;
+        SecurityContextHolder::set(auth);
+        body(std::move(out));
+    };
+}
+
 inline web::Response Engine::handle(const RequestPtr &req) {
     Chain *chain = nullptr;
     for (auto &ch : chains) {
@@ -1214,6 +1247,7 @@ inline web::Response Engine::handle(const RequestPtr &req) {
         web::Response resp;
         try {
             app(req, resp);
+            keep_context(resp);
         } catch (const std::exception &ex) {
             chain_log().error("Request processing failed: {} [{} {}]", String(ex.what()), req->method, req->path);
             resp = web::Response();
@@ -1224,7 +1258,9 @@ inline web::Response Engine::handle(const RequestPtr &req) {
     Call call(*this, *chain, req);
     in_chain() = true;
     current_call() = &call;
-    return call.run();
+    web::Response resp = call.run();
+    keep_context(resp); // before the context is cleared
+    return resp;
 }
 
 // Spring Boot's default chain: every request authenticated, form login and
@@ -1290,6 +1326,9 @@ inline void install(boot::Context &ctx, bool security) {
             for (auto *c : configurers) c->get("webMvcConfigurer").addCorsMappings(registry);
             auto mappings = registry.coil_mappings();
             if (!mappings->entries.empty()) s->cors = mappings;
+            web::ResourceHandlerRegistry resources;
+            for (auto *c : configurers) c->get("webMvcConfigurer").addResourceHandlers(resources);
+            if (!resources.coil_handlers()->mappings.empty()) s->errors.resources = resources.coil_handlers();
         }
         std::vector<Nullable<web::CorsConfigurationSource> *> cors_sources = beans_of<web::CorsConfigurationSource>(*s);
         if (security) {
@@ -1371,6 +1410,7 @@ inline void install(boot::Context &ctx, bool security) {
                 engine->chains.push_back(std::move(ch));
             }
         } else if (engine->servlet_filters.empty() && !s->cors) {
+            // Static folders need no handler of their own: s->errors has them.
             return; // nothing to do around the dispatcher
         }
         web::pass_through() = &pass_security_exceptions;

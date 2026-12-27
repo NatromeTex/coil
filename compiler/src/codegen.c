@@ -388,6 +388,13 @@ static void emit_shared_value(Gen *g, Type t, const Expr *v) {
                   ((v->kind == EXPR_NAME || v->kind == EXPR_MEMBER) && v->ref == REF_FIELD &&
                    is_shared_field(v->sym.field) &&
                    (v->kind == EXPR_NAME || (v->as.member.object->kind == EXPR_THIS && !v->as.member.object->outer)));
+    if (v->kind == EXPR_THIS && !v->outer && g->cls && (g->cls->is_component || g->cls->is_application)) {
+        sb_append(g->out, "::coil::Shared<");
+        emit_type(g, t);
+        sb_append(g->out, ">::borrow(");
+        sb_printf(g->out, "%s))", self_of(g));
+        return;
+    }
     bool saved = raw_shared;
     raw_shared = handle;
     emit_any(g, v);
@@ -1602,6 +1609,28 @@ static void emit_stmt(Gen *g, const Stmt *s, int depth) {
     sb_append(g->out, "\n");
 }
 
+/* Code that can run while nobody holds the lock of an object whose fields it
+ * uses takes it: a lambda (it may be handed to another thread), or a method of
+ * an inner class. The objects around first, as their methods lock. */
+static void emit_state_locks(Gen *g, const FieldUses *uses, int depth) {
+    unsigned most = 0;
+    for (size_t i = 0; i < uses->count; i++) most = uses->items[i].levels > most ? uses->items[i].levels : most;
+    for (unsigned level = most + 1; level-- > 0;) {
+        const ClassSym *c = g->cls;
+        for (unsigned i = 0; i < level && c; i++) c = c->outer;
+        bool needed = false;
+        for (size_t i = 0; c && c->guarded && i < uses->count; i++) {
+            const FieldSym *f = uses->items[i].field;
+            needed = needed || (uses->items[i].levels == level && (f->changes || !(f->modifiers & MOD_FINAL)));
+        }
+        if (!needed) continue;
+        indent(g, depth);
+        sb_printf(g->out, "::coil::rt::Locked coil_state%u(%s", level, self_of(g));
+        for (unsigned i = 0; i < level; i++) sb_append(g->out, "->coil_outer");
+        sb_append(g->out, "->coil_monitor);\n");
+    }
+}
+
 /* A lambda (or a method reference, lowered to one) as its functional
  * interface: I_coil_lambda<args>("pkg.Owner", [=](params) mutable -> R {...}).
  * Captured locals are copied (Coil objects are values; Java requires them to
@@ -1642,10 +1671,19 @@ static void emit_lambda(Gen *g, const Expr *e) {
     sb_append(g->out, " ");
     bool saved_fn = in_function;
     in_function = true;
-    if (e->as.lambda.block) {
+    if (e->as.lambda.block && li->uses.count) {
+        sb_append(g->out, "{\n");
+        emit_state_locks(g, &li->uses, 2);
+        indent(g, 2);
+        emit_body(g, e->as.lambda.block, 2);
+        sb_append(g->out, "\n");
+        indent(g, 1);
+        sb_append(g->out, "}");
+    } else if (e->as.lambda.block) {
         emit_body(g, e->as.lambda.block, 1);
     } else {
         sb_append(g->out, "{\n");
+        emit_state_locks(g, &li->uses, 2);
         hoist_expr(g, e->as.lambda.expr, 2);
         indent(g, 2);
         if (li->ret.kind == TY_VOID) {
@@ -1754,6 +1792,16 @@ static const ClassSym *database_holder(const ClassSym *c) {
     return found;
 }
 
+/* The topmost class of c's chain with @Async methods: it holds the
+ * application's executor. */
+static const ClassSym *executor_holder(const ClassSym *c) {
+    const ClassSym *found = NULL;
+    for (; c; c = c->superclass ? c->superclass->cls : NULL) {
+        if (c->has_async) found = c;
+    }
+    return found;
+}
+
 /* The topmost class of c's chain that has a monitor: it holds it. */
 static const ClassSym *monitor_holder(const ClassSym *c) {
     const ClassSym *found = NULL;
@@ -1809,6 +1857,8 @@ static int web_status(const ClassSym *c) {
         {"HttpMessageNotReadableException", 400}, {"MethodArgumentTypeMismatchException", 400},
         {"MethodArgumentNotValidException", 400}, {"HandlerMethodValidationException", 400},
         {"NoHandlerFoundException", 404}, {"HttpRequestMethodNotSupportedException", 405},
+        {"MissingServletRequestPartException", 400}, {"MaxUploadSizeExceededException", 413},
+        {"NoResourceFoundException", 404},
     };
     for (size_t i = 0; c->prelude && i < sizeof list / sizeof *list; i++) {
         if (strcmp(c->display, list[i].name) == 0) return list[i].status;
@@ -2030,6 +2080,9 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
     }
     if (database_holder(c) == c) sb_append(g->out, "    std::shared_ptr<::coil::data::Database> coil_db;\n");
     if (monitor_holder(c) == c) sb_append(g->out, "    ::coil::rt::Monitor coil_monitor;\n");
+    if (executor_holder(c) == c) {
+        sb_append(g->out, "    ::std::shared_ptr<::coil::boot::detail::TaskExecutor> coil_executor;\n");
+    }
     if (c->has_class_monitor) sb_append(g->out, "    static inline ::coil::rt::Monitor coil_class_monitor;\n");
     if (c->is_application) sb_append(g->out, "    static void coil_boot_context(::coil::boot::Context &coil_ctx);\n");
     for (size_t i = 0; i < c->method_count; i++) {
@@ -2468,6 +2521,9 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     emit_cls_ident(g, c);
     sb_append(g->out, "::coil_boot_inject([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
     if (database_holder(c)) sb_append(g->out, "    this->coil_db = ::coil::boot::database_of(coil_inject.state());\n");
+    if (executor_holder(c)) {
+        sb_append(g->out, "    this->coil_executor = ::coil::boot::detail::executor_of(coil_inject.state());\n");
+    }
     if (monitor_holder(c) && uses_data && reaches_database(c)) {
         sb_append(g->out, "    this->coil_monitor.resource = ::coil::boot::database_of(coil_inject.state());\n");
     }
@@ -2550,6 +2606,24 @@ static void emit_member_pointer(Gen *g, const ClassSym *c, const FieldSym *f) {
     if (f->owner != c) sb_append(g->out, ")");
 }
 
+/* The unique constraints and indexes of a table, as with_indexes takes them. */
+static void emit_indexes(Gen *g, const TableIndex *all, size_t count) {
+    sb_append(g->out, "{");
+    for (size_t i = 0; i < count; i++) {
+        const TableIndex *x = &all[i];
+        sb_append(g->out, "\n        {");
+        emit_c_string(g, x->name);
+        sb_append(g->out, ", {");
+        for (size_t k = 0; k < x->column_count; k++) {
+            sb_append(g->out, k ? ", {" : "{");
+            emit_c_string(g, x->columns[k]);
+            sb_printf(g->out, ", %s}", x->descending[k] ? "true" : "false");
+        }
+        sb_printf(g->out, "}, %s, %s},", x->unique ? "true" : "false", x->constraint ? "true" : "false");
+    }
+    sb_append(g->out, "\n    }");
+}
+
 /* Tells a visitor (runtime/include/coil/data/relations.hpp) the entity's
  * relations to others, and the tables of those that c declares. */
 static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
@@ -2585,7 +2659,7 @@ static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
     for (size_t k = 0; k < c->field_count; k++) {
         const FieldSym *f = c->fields[k];
         if (!f->join_table) continue;
-        sb_printf(g->out, "    out.push_back(join_table_def<%s, ", n);
+        sb_printf(g->out, "    out.push_back(%sjoin_table_def<%s, ", f->join_index_count ? "with_indexes(" : "", n);
         emit_class_name(g, f->target);
         sb_printf(g->out, ">(\"%s." SV_FMT "\", {", c->qualified, SV_ARG(f->name));
         emit_c_string(g, f->join_table);
@@ -2593,7 +2667,13 @@ static void emit_relations(Gen *g, const ClassSym *c, const char *n) {
         emit_c_string(g, f->join_owner);
         sb_append(g->out, ", ");
         emit_c_string(g, f->join_target);
-        sb_printf(g->out, "}, %s));\n", strcmp(f->type.cls->display, "Set") == 0 ? "true" : "false");
+        sb_printf(g->out, "}, %s)", strcmp(f->type.cls->display, "Set") == 0 ? "true" : "false");
+        if (f->join_index_count) {
+            sb_append(g->out, ", ");
+            emit_indexes(g, f->join_indexes, f->join_index_count);
+            sb_append(g->out, ")");
+        }
+        sb_append(g->out, ");\n");
     }
     sb_append(g->out, "}\n");
 }
@@ -2605,7 +2685,8 @@ static void emit_table_ref(Gen *g, const ClassSym *c) {
 }
 
 static void emit_table_def(Gen *g, const ClassSym *c, const char *n) {
-    sb_printf(g->out, "inline const TableDef &Mapping<%s>::table() {\n    static const TableDef t{\"%s\", ", n, c->qualified);
+    sb_printf(g->out, "inline const TableDef &Mapping<%s>::table() {\n    static const TableDef t%s{\"%s\", ", n,
+              c->index_count ? " = with_indexes(" : "", c->qualified);
     emit_c_string(g, c->table);
     sb_append(g->out, ", {");
     for (size_t k = 0; k < c->column_count; k++) {
@@ -2639,7 +2720,13 @@ static void emit_table_def(Gen *g, const ClassSym *c, const char *n) {
         }
         sb_append(g->out, "}");
     }
-    sb_append(g->out, "};\n    return t;\n}\n");
+    sb_append(g->out, "}");
+    if (c->index_count) {
+        sb_append(g->out, ", ");
+        emit_indexes(g, c->indexes, c->index_count);
+        sb_append(g->out, ")");
+    }
+    sb_append(g->out, ";\n    return t;\n}\n");
 }
 
 /* Reads columns [from, to), which are inside the first `depth` fields of
@@ -2941,6 +3028,9 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
             sb_append(g->out, "(); });\n");
         }
     }
+    if (app->websocket) {
+        sb_append(g->out, "    ::coil::web::socket::detail::install<::coil_user::coil::lang::Exception>(coil_ctx);\n");
+    }
     if (web || app->web_security) {
         sb_printf(g->out, "    ::coil::security::detail::install(coil_ctx, %s);\n", app->web_security ? "true" : "false");
     }
@@ -3081,6 +3171,11 @@ static void emit_error_dispatch(Gen *g, const ClassSym *c) {
     sb_append(g->out, "    return false;\n}\n\n");
 }
 
+/* Whether the parameter is read from the body, which @Valid checks as a whole. */
+static bool reads_object(const HandlerParam *hp) {
+    return hp->kind == HP_BODY || (hp->kind == HP_PART && hp->part == PART_VALUE);
+}
+
 /* A handler method's adapter: gets its arguments from the request, calls
  * it on the controller bean and writes what it returns. */
 static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
@@ -3139,6 +3234,19 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
                 sb_printf(g->out, ">(%s)", hp->required ? "true" : "false");
             }
             break;
+        case HP_PART:
+            if (hp->part == PART_FILE || hp->part == PART_FILES) {
+                sb_append(g->out, hp->part == PART_FILE ? "part_file(" : "part_files(");
+            } else if (m->params[k].kind == TY_STRING) {
+                sb_append(g->out, "part_text(");
+            } else {
+                sb_append(g->out, "part_json<");
+                emit_type(g, m->params[k]);
+                sb_append(g->out, ">(");
+            }
+            emit_c_string(g, hp->name);
+            sb_printf(g->out, ", %s)", hp->required ? "true" : "false");
+            break;
         case HP_PATH:
         case HP_PARAM:
         case HP_HEADER:
@@ -3161,13 +3269,15 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
         }
         sb_append(g->out, ";\n");
         const Checks *ck = m->param_checks ? &m->param_checks[k] : NULL;
-        if (ck && ck->valid_ann && hp->kind == HP_BODY) {
+        if (ck && ck->valid_ann && reads_object(hp)) {
             sb_printf(g->out, "    coil_x.validate_body(coil_a%zu, ", k);
-            emit_object_name(g, m->params[k]);
+            /* Spring names a @RequestPart's object after the part. */
+            if (hp->kind == HP_PART) emit_c_string(g, hp->name);
+            else emit_object_name(g, m->params[k]);
             sb_printf(g->out, ", %zu, \"%s." SV_FMT "\", %s);\n", k, c->qualified, SV_ARG(m->name),
                       k + 1 < m->param_count && m->hparams[k + 1].kind == HP_BINDING ? "true" : "false");
         }
-        checks = checks || (ck && (ck->count || (ck->valid_ann && hp->kind != HP_BODY)));
+        checks = checks || (ck && (ck->count || (ck->valid_ann && !reads_object(hp))));
     }
     if (checks) {
         sb_printf(g->out, "    {\n    ::coil::validation::Walk coil_w{::coil::String(\"" SV_FMT "\")};\n", SV_ARG(m->name));
@@ -3175,7 +3285,7 @@ static void emit_route(Gen *g, const ClassSym *c, const MethodSym *m) {
             StrBuf name = {0}, value = {0};
             sb_append_sv(&name, m->decl->params[k].name);
             sb_printf(&value, "coil_a%zu", k);
-            emit_checks(g, &m->param_checks[k], name.data, value.data, m->hparams[k].kind != HP_BODY);
+            emit_checks(g, &m->param_checks[k], name.data, value.data, !reads_object(&m->hparams[k]));
             sb_free(&name);
             sb_free(&value);
         }
@@ -3588,8 +3698,15 @@ static void emit_throwable_support(Gen *g, const Program *prog) {
             sep = ", ";
         }
         sb_printf(g->out, "}) {\n        if (name != n) continue;\n        %s e = %s::coil_new%u(msg);\n"
-                          "        e.coil_alias = n;\n        return ::coil::Any(e);\n    }\n",
+                          "        e.coil_alias = n;\n",
                   c->display, c->display, ctor->overload);
+        if (strcmp(c->display, "ExecutionException") == 0 || strcmp(c->display, "CompletionException") == 0) {
+            sb_append(g->out, "        if (const void *d = ::coil::rt::pending_details()) {\n"
+                              "            const auto *t = static_cast<const ::coil::Any *>(d)->view().as<Throwable>();\n"
+                              "            if (t) e.cause = ::coil::Nullable<Throwable>(*t);\n"
+                              "        }\n");
+        }
+        sb_append(g->out, "        return ::coil::Any(e);\n    }\n");
     }
     sb_append(g->out, "    return coil_make_throwable(\"RuntimeException\", msg.is_null() ? name : name + \": \" + "
                       "msg.unchecked());\n}\n\n"
@@ -3711,6 +3828,20 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         emit_storage_type(g, m->ret);
         sb_append(g->out, " {\n    ");
     }
+    /* @Async: all of it runs on the executor, as Spring's proxy around the
+     * others has it. The parameters are copied. */
+    bool async = m->kind != MK_BRIDGE && m->async_ann;
+    if (async) {
+        sb_append(g->out, "{\n    return ::coil::boot::async(this->coil_executor, \"");
+        sb_printf(g->out, "%s." SV_FMT "\", [=]() mutable -> ", m->owner->qualified, SV_ARG(m->name));
+        emit_storage_type(g, m->ret);
+        sb_append(g->out, " ");
+    }
+    bool state_locks = m->outer_uses.count > 0;
+    if (state_locks) {
+        sb_append(g->out, "{\n");
+        emit_state_locks(g, &m->outer_uses, 1);
+    }
     bool validated = m->kind != MK_BRIDGE && m->validated;
     if (validated) emit_method_validation(g, m);
     if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
@@ -3739,6 +3870,8 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         sb_append(g->out, m->ret.kind == TY_VOID ? "});\n}" : "});\n    return coil_result;\n}");
     }
     if (secured) sb_append(g->out, "\n}");
+    if (state_locks) sb_append(g->out, "\n}");
+    if (async) sb_append(g->out, ");\n}");
     sb_append(g->out, "\n}\n\n");
 }
 
@@ -3806,6 +3939,11 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     bool data = uses_data = codegen_uses_data(prog, app);
     if (data) sb_append(out, "#include <coil/boot/database.hpp>\n");
     if (data && prog->uses_json) sb_append(out, "#include <coil/data/json.hpp>\n");
+    if (prog->uses_mapper) sb_append(out, "#include <coil/json/mapper.hpp>\n");
+    if (prog->uses_concurrent) sb_append(out, "#include <coil/util/concurrent.hpp>\n");
+    if (prog->uses_tasks) sb_append(out, "#include <coil/boot/tasks.hpp>\n");
+    if (prog->uses_client) sb_append(out, "#include <coil/web/client.hpp>\n");
+    if (prog->uses_websocket) sb_append(out, "#include <coil/web/websocket.hpp>\n");
     sb_append(out, "\n");
 
     for (size_t i = 0; i < prog->class_count; i++) {
@@ -3825,6 +3963,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         for (size_t i = 0; i < prog->class_count; i++) {
             const ClassSym *c = prog->classes[i];
             if (!c->is_poly || is_security_error(c)) continue; /* those: the runtime's (handlers.hpp) */
+            if (prog->uses_websocket && c->prelude && strcmp(c->display, "Exception") == 0) continue; /* websocket.hpp's */
             if (c->tparam_count) emit_class_template(&g, c);
             else sb_append(out, "template <>\n");
             sb_append(out, "struct is_poly<");
@@ -3866,7 +4005,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         emit_object_support(&g, c);
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k], prog);
         if (is_bean(c)) emit_boot_support(&g, c);
-        if (c->is_application) emit_boot_context(&g, c, data, prog->uses_web);
+        if (c->is_application) emit_boot_context(&g, c, data, prog->uses_web || prog->mvc_configurer);
         if (g.web) {
             emit_json(&g, c);
             emit_json_read(&g, c);

@@ -1,0 +1,31 @@
+tests/sema/errors/websocket/src/t/Chat.cl:32:23: error: cannot extend library class 'WebSocketSession'
+   32 | class Session extends WebSocketSession {
+      |                       ^~~~~~~~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:29:7: error: class 't.Missing' must be declared abstract or implement 'afterConnectionEstablished(WebSocketSession)' of 'WebSocketHandler'
+   29 | class Missing implements WebSocketHandler {
+      |       ^~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:15:18: error: method 'addHandler(WebSocketHandler, String, String...)' expects at least 2 arguments, found 1
+   15 |         registry.addHandler(this);
+      |                  ^~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:16:29: error: argument 1 of 'addHandler(WebSocketHandler, String, String...)': cannot convert 'String' to 'WebSocketHandler'
+   16 |         registry.addHandler("chat", "/chat");
+      |                             ^~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:17:41: error: no overload of 'addInterceptors' accepts (t.Chat); candidates: addInterceptors(HandshakeInterceptor), addInterceptors(HandshakeInterceptor, HandshakeInterceptor), addInterceptors(HandshakeInterceptor, HandshakeInterceptor, HandshakeInterceptor), ... (4 in all)
+   17 |         registry.addHandler(this, "/a").addInterceptors(this);
+      |                                         ^~~~~~~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:18:41: error: method 'setAllowedOrigins(String, String...)' expects at least 1 argument, found 0
+   18 |         registry.addHandler(this, "/b").setAllowedOrigins();
+      |                                         ^~~~~~~~~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:19:18: error: 'WebSocketHandlerRegistry' has no method 'setAllowedOrigins'
+   19 |         registry.setAllowedOrigins("*");
+      |                  ^~~~~~~~~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:24:35: error: 'coil.web.socket.CloseStatus' has no field 'FINE'
+   24 |         session.close(CloseStatus.FINE);
+      |                                   ^~~~
+tests/sema/errors/websocket/src/t/Chat.cl:25:17: error: no overload of 'sendMessage' accepts (String); candidates: sendMessage(TextMessage), sendMessage(PingMessage), sendMessage(PongMessage)
+   25 |         session.sendMessage("text");
+      |                 ^~~~~~~~~~~
+tests/sema/errors/websocket/src/t/Chat.cl:23:17: error: unhandled exception 'IOException', thrown by 'sendMessage(TextMessage)'; catch it, or declare it with 'throws' on the method
+   23 |         session.sendMessage(new TextMessage("unhandled"));
+      |                 ^~~~~~~~~~~
+coil: 10 errors

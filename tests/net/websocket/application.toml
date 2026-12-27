@@ -1,0 +1,7 @@
+name = "websocket_server"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"

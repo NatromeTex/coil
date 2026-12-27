@@ -1,0 +1,30 @@
+wait Started .* seconds
+POST /rooms
+
+{"name":"den","size":"4","other":1}
+###
+POST /rooms
+
+{"name":"den",}
+###
+POST /echo
+Content-Type: application/json
+
+{"a":[1,2.5,null,true],"a":[3],"b":"\u00e9"}
+###
+POST /echo
+Content-Type: application/json
+
+{"a":
+###
+POST /type
+Content-Type: application/json
+
+{"type":"join"}
+###
+POST /type
+Content-Type: application/json
+
+[1]
+###
+GET /state

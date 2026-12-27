@@ -12,6 +12,8 @@
 static const char throwable[] =
     "module coil.lang;\n"
     "import coil.util.List;\n"
+    "import coil.util.Map;\n"
+    "import coil.http.ResponseEntity;\n"
     "import coil.util.Set;\n"
     "import coil.validation.BindingResult;\n"
     "import coil.validation.ConstraintViolation;\n"
@@ -45,7 +47,15 @@ static const char *const classes[][2] = {
     {"OutOfMemoryError", "VirtualMachineError"},
     /* checked */
     {"IOException", "Exception"},
+    {"SessionLimitExceededException", "RuntimeException"},
     {"FileNotFoundException", "IOException"},
+    {"JsonProcessingException", "IOException"},
+    /* java.nio.file's (coil.io) */
+    {"FileSystemException", "IOException"},
+    {"NoSuchFileException", "FileSystemException"},
+    {"FileAlreadyExistsException", "FileSystemException"},
+    {"DirectoryNotEmptyException", "FileSystemException"},
+    {"NotDirectoryException", "FileSystemException"},
     {"InterruptedException", "Exception"},
     {"TimeoutException", "Exception"},
     {"SQLException", "Exception"},
@@ -62,10 +72,14 @@ static const char *const classes[][2] = {
     {"NullPointerException", "RuntimeException"},
     {"UnsupportedOperationException", "RuntimeException"},
     {"NumberFormatException", "IllegalArgumentException"},
+    {"IllegalThreadStateException", "IllegalArgumentException"},
     {"StringIndexOutOfBoundsException", "IndexOutOfBoundsException"},
     {"ArrayIndexOutOfBoundsException", "IndexOutOfBoundsException"},
     {"NegativeArraySizeException", "RuntimeException"},
     {"MatchException", "RuntimeException"},
+    /* coil.web's uploads (runtime/include/coil/web/multipart.hpp) */
+    {"MultipartException", "RuntimeException"},
+    {"MaxUploadSizeExceededException", "MultipartException"},
     {"IllegalFormatException", "IllegalArgumentException"},
     {"IllegalFormatConversionException", "IllegalFormatException"},
     {"MissingFormatArgumentException", "IllegalFormatException"},
@@ -107,12 +121,21 @@ static const char *const classes[][2] = {
     {"JwtEncodingException", "JwtException"},
     {"BadJwtException", "JwtException"},
     {"JwtValidationException", "BadJwtException"},
+    /* @Async, TaskScheduler and CompletableFuture (boot/tasks.hpp) */
+    {"ExecutionException", "Exception"},
+    {"CompletionException", "RuntimeException"},
+    {"TaskRejectedException", "RuntimeException"},
+    /* coil.web.RestClient (web/client.hpp) */
+    {"RestClientException", "RuntimeException"},
+    {"ResourceAccessException", "RestClientException"},
     /* a request that no handler can be called for (codegen.c: web_status) */
     {"ServletException", "Exception"},
     {"MissingServletRequestParameterException", "ServletException"},
+    {"MissingServletRequestPartException", "ServletException"},
     {"MissingRequestHeaderException", "ServletException"},
     {"HttpRequestMethodNotSupportedException", "ServletException"},
     {"NoHandlerFoundException", "ServletException"},
+    {"NoResourceFoundException", "ServletException"},
     {"HttpMessageNotReadableException", "RuntimeException"},
     {"MethodArgumentTypeMismatchException", "IllegalArgumentException"},
     {"ValidationException", "RuntimeException"},
@@ -162,6 +185,26 @@ static const char others[] =
     "    private Set<ConstraintViolation> violations = ConstraintViolation.pending();\n"
     "    public ConstraintViolationException(String message) { super(message); }\n"
     "    public Set<ConstraintViolation> getConstraintViolations() { return violations; }\n"
+    "}\n"
+    /* The answer is the one that the client lends, as above. */
+    "public class RestClientResponseException extends RestClientException {\n"
+    "    private ResponseEntity<String> response = ResponseEntity.pending();\n"
+    "    public RestClientResponseException(String message) { super(message); }\n"
+    "    public Int getStatusCode() { return response.getStatusCode(); }\n"
+    "    public String getResponseBodyAsString() {\n"
+    "        String body = response.getBody();\n"
+    "        return body == null ? \"\" : body;\n"
+    "    }\n"
+    "    public Map<String, String> getResponseHeaders() { return response.getHeaders(); }\n"
+    "}\n"
+    "public class HttpStatusCodeException extends RestClientResponseException {\n"
+    "    public HttpStatusCodeException(String message) { super(message); }\n"
+    "}\n"
+    "public class HttpClientErrorException extends HttpStatusCodeException {\n"
+    "    public HttpClientErrorException(String message) { super(message); }\n"
+    "}\n"
+    "public class HttpServerErrorException extends HttpStatusCodeException {\n"
+    "    public HttpServerErrorException(String message) { super(message); }\n"
     "}\n"
     "public class ResponseStatusException extends RuntimeException {\n"
     "    private Int status;\n"

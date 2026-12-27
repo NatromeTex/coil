@@ -1,0 +1,34 @@
+tests/sema/errors/uploads/src/t/App.cl:23:38: error: @RequestParam reads files into MultipartFile or List<MultipartFile>, not 'Set<MultipartFile>'
+   23 |     @Post("/a") void a(@RequestParam Set<MultipartFile> files) {}
+      |                                      ^~~~~~~~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:24:46: error: @RequestPart reads files into MultipartFile or List<MultipartFile>, not 'MultipartFile[]'
+   24 |     @Post("/b") void b(@RequestPart("files") MultipartFile[] files) {}
+      |                                              ^~~~~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:26:37: error: @RequestPart cannot read a part into 't.App'; use MultipartFile, List<MultipartFile>, String, a builtin type, a class, or a List, Set or Map of those
+   26 |     @Post("/d") void d(@RequestPart App app) {}
+      |                                     ^~~
+tests/sema/errors/uploads/src/t/App.cl:27:37: error: @RequestBody cannot read a file; use @RequestParam or @RequestPart
+   27 |     @Post("/e") void e(@RequestBody MultipartFile file) {}
+      |                                     ^~~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:28:22: error: handler 'f' cannot take a @RequestBody and parts of a multipart body: there is one body
+   28 |     @Post("/f") void f(@RequestBody String text, MultipartFile file) {}
+      |                      ^
+tests/sema/errors/uploads/src/t/App.cl:29:39: error: @RequestHeader cannot convert to 'MultipartFile'; use String, Int, Double, Float, Boolean, Char, an enum, or a List or Set of those
+   29 |     @Post("/g") void g(@RequestHeader MultipartFile file) {}
+      |                                       ^~~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:31:51: error: a BindingResult parameter must come right after the @Valid @RequestBody whose errors it gets
+   31 |     @Post("/i") void i(@Valid MultipartFile file, BindingResult errors) {}
+      |                                                   ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:32:38: error: a parameter takes only one of @PathVariable, @RequestParam, @RequestPart, @RequestHeader, @RequestBody and @AuthenticationPrincipal
+   32 |     @Post("/j") void j(@RequestParam @RequestPart MultipartFile file) {}
+      |                                      ^~~~~~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:33:51: error: 'MultipartFile' has no method 'getBytes'
+   33 |     @Post("/k") void k(MultipartFile file) { file.getBytes(); }
+      |                                                   ^~~~~~~~
+tests/sema/errors/uploads/src/t/App.cl:25:53: error: a MultipartFile cannot have a defaultValue
+   25 |     @Post("/c") void c(@RequestParam(defaultValue = "x") MultipartFile file) {}
+      |                                                     ^~~
+tests/sema/errors/uploads/src/t/App.cl:30:37: error: @RequestPart has no argument 'defaultValue' (it takes value/name or required)
+   30 |     @Post("/h") void h(@RequestPart(defaultValue = "x") String note) {}
+      |                                     ^~~~~~~~~~~~~~~~~~
+coil: 11 errors

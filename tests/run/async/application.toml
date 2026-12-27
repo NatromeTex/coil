@@ -1,0 +1,9 @@
+name = "async"
+version = "1.0.0"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false
+
+[coil.task.execution.pool]
+max-size = 2
