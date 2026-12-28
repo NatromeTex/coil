@@ -1,0 +1,166 @@
+== file shop/User.cl
+module shop;
+
+import coil.Getter;
+import coil.Setter;
+
+@Getter
+@Setter
+public class User {
+    public static final Int MAX = 10;
+    private String name;
+
+    public User(String name) {
+        this.name = name;
+    }
+
+    public String greet(String other) { return name + other; }
+}
+== file shop/Color.cl
+module shop;
+
+public enum Color { RED, GREEN; }
+== file shop/Point.cl
+module shop;
+
+public record Point(Int x, Int y) {}
+== file shop/Box.cl
+module shop;
+
+public class Box<T> {
+    private T value;
+    public Box(T value) { this.value = value; }
+    public T get() { return value; }
+    public static <E> Box<E> of(E e) { return new Box<>(e); }
+}
+== file shop/Shape.cl
+module shop;
+
+public interface Shape {
+    Double area();
+}
+== file shop/Square.cl
+module shop;
+
+public class Square implements Shape {
+    private Double side;
+    public Square() { this(1.0); }
+    public Square(Double side) { this.side = side; }
+    public Double area() { return side * side; }
+}
+== file shop/Main.cl
+entry shop.Main;
+
+import coil.util.List;
+import coil.boot.Autowired;
+import coil.boot.Component;
+import coil.Logger;
+
+@Logger
+@Component
+public class Main {
+    @Component
+    public static class Helper {}
+
+    @Autowired private Helper helper;
+
+    static void main() {
+        List<User> users = new List<>();
+        User user = new User("a");
+        users.add(user);
+        var first = users.get(0);
+        String g = first.greet("x");
+        String n = first.getName();
+        first.setName("b");
+        Int m = User.MAX;
+        Color c = Color.RED;
+        Point p = new Point(1, 2);
+        Int px = p.x();
+        Box<String> b = new Box<>("s");
+        String s = b.get();
+        Box<Int> bi = Box.of(3);
+        Shape sh = new Square(2.0);
+        Double a = sh.area();
+        users.forEach(u -> log.info(u.getName()));
+        users.forEach(User::getName);
+        if (sh instanceof Square sq) { log.info(sq.area() + ""); }
+        try { } catch (Exception e) { log.info(e.getMessage()); }
+        for (User each : users) { each.greet(n); }
+    }
+}
+== hover @ List<U|ser> users
+== definition @ List<U|ser> users
+== hover @ Li|st<User> users
+== definition @ Li|st<User> users
+== hover @ User us|er =
+== definition @ users.add(us|er)
+== hover @ users.ad|d(user)
+== definition @ users.ad|d(user)
+== hover @ new Us|er("a")
+== definition @ new Us|er("a")
+== hover @ va|r first
+== hover @ var fir|st
+== hover @ users.ge|t(0)
+== hover @ first.gr|eet("x")
+== definition @ first.gr|eet("x")
+== definition @ greet("x|")
+== hover @ first.getNa|me()
+== definition @ first.getNa|me()
+== definition @ first.setNa|me("b")
+== hover @ User.MA|X
+== definition @ User.MA|X
+== hover @ Color.RE|D
+== definition @ Color.RE|D
+== hover @ Col|or c
+== hover @ new Poi|nt(1
+== definition @ new Poi|nt(1
+== hover @ p.x|()
+== definition @ p.x|()
+== hover @ Box<Str|ing>
+== hover @ b.ge|t()
+== hover @ Box.o|f(3)
+== definition @ new Squ|are(2.0)
+== hover @ sh.ar|ea()
+== definition @ sh.ar|ea()
+== hover @ forEach(u| ->
+== hover @ u.getNa|me())
+== definition @ log.info(u|.getName
+== hover @ lo|g.info(u
+== definition @ lo|g.info(u
+== hover @ User::getN|ame
+== definition @ User::getN|ame
+== hover @ instanceof Square s|q
+== definition @ log.info(sq|.area
+== hover @ catch (Exception e|)
+== hover @ e.getMess|age
+== definition @ e.getMess|age
+== definition @ catch (Excep|tion e
+== hover @ for (User ea|ch
+== definition @ each.greet(n|)
+== hover @ private Hel|per helper
+== definition @ private Hel|per helper
+== hover @ @Autow|ired private
+== definition @ @Autow|ired private
+== hover @ import coil.util.Li|st
+== hover @ import co|il.util.List
+== hover @ entry shop.Ma|in;
+== definition @ entry shop.Ma|in;
+== definition @ this.na|me = name
+== hover @ this.name = na|me
+== definition @ this.name = na|me
+== definition @ return nam|e + other
+== hover @ private T val|ue
+== hover @ private T| value
+== definition @ private T| value
+== hover @ public T g|et()
+== hover @ new Box<>(|e)
+== hover @ this(1.0|)
+== definition @ th|is(1.0)
+== hover @ implements Sha|pe
+== definition @ implements Sha|pe
+== hover @ public class Squ|are
+== hover @ public record Po|int
+== hover @ enum Col|or
+== hover @ public String greet(String oth|er)
+== hover @ // nothing|
+== hover @ return side * si|de

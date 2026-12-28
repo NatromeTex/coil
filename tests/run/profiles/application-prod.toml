@@ -1,0 +1,6 @@
+[shop]
+title = "Shop (prod)"
+
+[mail]
+host = "${mail.zones.eu.host}"
+servers = []

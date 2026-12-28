@@ -1,0 +1,26 @@
+== file shop/Base.cl
+module shop;
+
+public abstract class Base {
+    protected Int hidden;
+    public static Int made = 0;
+    $$
+}
+== file shop/Main.cl
+entry shop.Main;
+
+public class Main {
+    static void main() {}
+}
+== complete |
+== complete pri|
+== complete private |
+== complete private Str|
+== complete private String |
+== complete private List<|
+== complete public void go(|
+== complete public void go(String a, Str|
+== complete public void go() { hidden = |
+== complete public static void go() { |
+== complete @Ov|
+== complete class In { |

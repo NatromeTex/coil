@@ -283,8 +283,8 @@ inline void Global::resolve() {
     }
     // Spring Boot makes no user then.
     if (bean_of<jwt::JwtDecoder>(*s) || bean_of<oauth2::ClientRegistrationRepository>(*s)) return;
-    for (const auto &p : s->info->props) {
-        if (std::strncmp(p.key, "coil.security.oauth2.", 21) == 0) return;
+    for (const String &key : s->keys()) {
+        if (key.compare(0, 21, "coil.security.oauth2.") == 0) return;
     }
     // Spring Boot's UserDetailsServiceAutoConfiguration.
     String name = s->property_or("coil.security.user.name", "user");
@@ -1315,7 +1315,7 @@ inline Nullable<jwt::JwtDecoder> decoder_from_properties(State &s) {
 inline void install(boot::Context &ctx, bool security) {
     State *s = &ctx.state();
     // Spring Boot also secures an application whose settings name OAuth2 providers.
-    for (const auto &p : s->info->props) security = security || std::strncmp(p.key, "coil.security.oauth2.", 21) == 0;
+    for (const String &key : s->keys()) security = security || key.compare(0, 21, "coil.security.oauth2.") == 0;
     ctx.after_refresh([s, security] {
         auto engine = std::make_shared<Engine>(s);
         engine->servlet_filters = beans_of<http::Filter>(*s);

@@ -1,0 +1,177 @@
+== complete class A |
+replace 0
+5 keyword extends
+5 keyword implements
+== complete public class A |
+replace 0
+5 keyword extends
+5 keyword implements
+== complete class A ex|
+replace 2
+5 keyword extends
+5 keyword implements
+== complete class A extends Base |
+replace 0
+5 keyword implements
+== complete class A<T> |
+replace 0
+5 keyword extends
+5 keyword implements
+== complete class A implements Shape |
+replace 0
+== complete interface I |
+replace 0
+5 keyword extends
+== complete enum E |
+replace 0
+5 keyword implements
+== complete record R(Int x) |
+replace 0
+5 keyword implements
+== complete:In record R(In|
+replace 2
+7 class InternalError : coil.lang
+7 class InterruptedException : coil.lang
+7 class IndexOutOfBoundsException : coil.lang
+7 class InvalidDataAccessApiUsageException : coil.lang
+7 class InvalidDataAccessResourceUsageException : coil.lang
+7 class IncorrectResultSizeDataAccessException : coil.lang
+7 class InvalidAlgorithmParameterException : coil.lang
+7 class InvalidParameterException : coil.lang
+7 class InvalidKeySpecException : coil.lang
+7 class InvalidKeyException : coil.lang
+7 class InsufficientAuthenticationException : coil.lang
+7 class InternalAuthenticationServiceException : coil.lang
+7 class InvalidBearerTokenException : coil.lang
+7 class InvalidCsrfTokenException : coil.lang
+9 class InheritanceType : coil.data  import=import coil.data.InheritanceType;\n
+9 class Instant : coil.util  import=import coil.util.Instant;\n
+9 class InMemoryUserDetailsManager : coil.security  import=import coil.security.InMemoryUserDetailsManager;\n
+9 class InMemoryClientRegistrationRepository : coil.security.oauth2  import=import coil.security.oauth2.InMemoryClientRegistrationRepository;\n
+9 class InputStream : coil.io  import=import coil.io.InputStream;\n
+7 class Int
+t/Main.cl:4:1 ''
+== complete:St record R(Int x, St|
+replace 2
+7 class StringIndexOutOfBoundsException : coil.lang
+9 interface StringKeyGenerator : coil.security  import=import coil.security.StringKeyGenerator;\n
+9 interface StreamingResponseBody : coil.web  import=import coil.web.StreamingResponseBody;\n
+7 class String
+t/Main.cl:4:1 ''
+== complete class A { |
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 interface Shape : t
+7 class Base : t
+7 class A : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete class A { void f() |
+replace 0
+5 keyword throws
+== complete class A { void f(Int a) th|
+replace 2
+5 keyword throws
+== complete class A { public A() |
+replace 0
+5 keyword throws
+== complete interface I { void f() |
+replace 0
+5 keyword throws
+== complete class A { List<Int> get() |
+replace 0
+5 keyword throws
+== complete class A { @Base() |
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 interface Shape : t
+7 class Base : t
+7 class A : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete:pr class A { @Base(x = 1)\n pr|
+replace 2
+5 keyword private
+5 keyword protected
+== complete:vo class A { @Base(x = "a", y = {1})\n vo|
+replace 2
+5 keyword void
+== complete:ret class A { @ExceptionHandler(Base.class) String f() { ret|
+replace 3
+5 keyword return
+== complete:ret class A { @ExceptionHandler({Base.class}) String f() { ret|
+replace 3
+5 keyword return
+== complete class A extends List<|
+replace 0
+7 interface Shape : t
+7 class Base : t
+7 class A : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete class A implements CrudRepository<Base, |
+replace 0
+7 interface Shape : t
+7 class Base : t
+7 class A : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete class Box<|
+replace 0
+7 interface Shape : t
+7 class Base : t
+7 class Box : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)

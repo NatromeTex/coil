@@ -1,0 +1,69 @@
+ INFO shop.Main : -- []
+ INFO shop.Main : [] [default] false false
+ INFO shop.Main : Shop nowhere packaged profiles: memory hello from memory to [a@x.org, b@x.org]
+ INFO shop.Main : localhost 10 4 PT2S [a@x.org, b@x.org] LOW true/1.3 true {X-One=1, x.two=2, from_env=yes} [Server[host=one, port=1], Server[host=two, port=null]] {eu=Server[host=eu.example, port=7]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.profiles.active=production, --coil.config.additional-location=tests/run/profiles/deploy/]
+ INFO shop.store.DiskStore : disk opened
+ INFO shop.Main : [production, prod, metrics] [default] true true
+ INFO shop.Main : Shop (prod) none deploy, prod profiles: disk HELLO from disk to [ops@x.org]
+ INFO shop.Main : eu.example 10 4 PT2S [ops@x.org] LOW true/1.3 true {X-One=1, x.two=2, from_env=yes} [] {eu=Server[host=eu.example, port=7]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.profiles.active=prod,eu]
+ INFO shop.store.DiskStore : disk opened
+ INFO shop.Main : [prod, eu] [default] false true
+ INFO shop.Main : Shop (eu) eu packaged profiles: disk HELLO from disk to [a@x.org, b@x.org]
+ INFO shop.Main : eu.example 10 4 PT2S [a@x.org, b@x.org] LOW true/1.3 true {X-One=1, x.two=2, from_env=yes} [] {eu=Server[host=eu.example, port=7]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.profiles.active=eu, --coil.profiles.include=staging]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'store': NoUniqueBeanDefinitionException: No qualifying bean of type 'shop.store.Store' available: expected single matching bean but found 2: diskStore,memoryStore
+ INFO shop.Main : -- [--coil.profiles.active=extra, --mail.max-size=11, --limits.names=p,q]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'store': NoUniqueBeanDefinitionException: No qualifying bean of type 'shop.store.Store' available: expected single matching bean but found 2: memoryStore,second
+ INFO shop.Main : -- [--coil.profiles.active=extra,first, --mail.level=HIGH, --mail.servers[0].host=arg, --mail.zones.us.host=us]
+ INFO shop.Main : [extra, first] [default] false false
+ INFO shop.Main : Shop none packaged profiles: third hello from third to [a@x.org, b@x.org]
+ INFO shop.Main : localhost 10 4 PT2S [a@x.org, b@x.org] HIGH true/1.3 true {X-One=1, x.two=2, from_env=yes} [Server[host=arg, port=1]] {eu=Server[host=eu.example, port=7], us=Server[host=us, port=null]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.profiles.active=metrics,prod,extra]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'store': NoUniqueBeanDefinitionException: No qualifying bean of type 'shop.store.Store' available: expected single matching bean but found 2: diskStore,second
+ INFO shop.Main : -- [--coil.profiles.default=prod]
+ INFO shop.store.DiskStore : disk opened
+ INFO shop.Main : [] [prod] true true
+ INFO shop.Main : Shop (prod) none packaged profiles: disk HELLO from disk to [a@x.org, b@x.org]
+ INFO shop.Main : eu.example 10 4 PT2S [a@x.org, b@x.org] LOW true/1.3 true {X-One=1, x.two=2, from_env=yes} [] {eu=Server[host=eu.example, port=7]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.config.location=tests/run/profiles/deploy/nested.toml, --coil.main.banner-mode=off]
+ INFO shop.Main : Starting Main v1.0 with PID <pid>
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'limits': ConfigurationPropertiesBindException: Error creating bean with name 'limits': Could not bind properties to 'shop.Limits': limits.perUser: must not be null
+ INFO shop.Main : -- [--coil.config.location=classpath:/,tests/run/profiles/deploy/nested.toml]
+ INFO shop.Main : [] [default] false false
+ INFO shop.Main : Shop nowhere one file profiles: memory hello from memory to [a@x.org, b@x.org]
+ INFO shop.Main : localhost 10 4 PT2S [a@x.org, b@x.org] LOW true/1.3 true {X-One=1, x.two=2, from_env=yes} [Server[host=one, port=1], Server[host=two, port=null]] {eu=Server[host=eu.example, port=7]} fixed
+ INFO shop.Main : Limits[perUser=3, names=[x, y], missing=null]
+ INFO shop.Main : -- [--coil.config.location=tests/run/profiles/deploy/missing.toml]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : ConfigDataResourceNotFoundException: Config data resource 'file [tests/run/profiles/deploy/missing.toml]' does not exist
+ INFO shop.Main : -- [--coil.config.location=classpath:/,optional:tests/run/profiles/deploy/missing.toml, --limits.per-user=6]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'limits': ConfigurationPropertiesBindException: Error creating bean with name 'limits': Could not bind properties to 'shop.Limits': limits.perUser: must be less than or equal to 5
+ INFO shop.Main : -- [--coil.config.additional-location=tests/run/profiles/deploy/bad.toml]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : InvalidConfigDataException: tests/run/profiles/deploy/bad.toml:2: unexpected text after value
+ INFO shop.Main : -- [--coil.config.additional-location=tests/run/profiles/deploy/nested.toml, --coil.profiles.active=eu]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : InactiveConfigDataAccessException: Property 'coil.profiles.active' in tests/run/profiles/deploy/nested-eu.toml is invalid in a profile's file: it belongs in application.toml
+ INFO shop.Main : -- [--coil.profiles.active=../x]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Invalid profile '../x': must contain only letters, digits, '-', '_', '.', '+' or '@'
+ INFO shop.Main : -- [--mail.max-size=many]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'service': Error creating bean with name 'service': Unsatisfied dependency expressed through constructor parameter 2: ConfigurationPropertiesBindException: Error creating bean with name 'mailProperties': Failed to bind properties under 'mail.max-size' to Int: Failed to convert value "many"; NumberFormatException: For input string: "many"
+ INFO shop.Main : -- [--mail.retry-delay=${nothing}]
+ERROR coil.boot.CoilApplication : Application run failed
+ INFO shop.Main : Error creating bean with name 'main': Unsatisfied dependency expressed through field 'service': Error creating bean with name 'service': Unsatisfied dependency expressed through constructor parameter 2: ConfigurationPropertiesBindException: Error creating bean with name 'mailProperties': Failed to bind properties under 'mail.retry-delay': IllegalArgumentException: Could not resolve placeholder 'nothing' in value "${nothing}"
+--- stderr
+--- exit 0

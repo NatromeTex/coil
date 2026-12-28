@@ -1,0 +1,43 @@
+name = "profiles"
+version = "1.0"
+
+[coil.main]
+banner-mode = "off"
+log-startup-info = false
+
+[coil.profiles.group]
+production = ["prod", "metrics"]
+
+[shop]
+title = "Shop"
+region = "none"
+from = "packaged"
+
+[mail]
+host = "localhost"
+max-size = 10
+retry-delay = "2s"
+to = ["a@x.org", "b@x.org"]
+level = "LOW"
+
+[mail.tls]
+enabled = true
+
+[mail.headers]
+X-One = "1"
+"x.two" = "2"
+
+[[mail.servers]]
+host = "one"
+port = 1
+
+[[mail.servers]]
+host = "two"
+
+[mail.zones.eu]
+host = "eu.example"
+port = 7
+
+[limits]
+per-user = 3
+names = "x, y"

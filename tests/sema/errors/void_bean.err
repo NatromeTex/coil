@@ -1,0 +1,7 @@
+tests/sema/errors/void_bean/src/t/Main.cl:11:10: error: @Bean method 'bean' must return an object, not 'void'
+   11 |     void bean() {
+      |          ^~~~
+tests/sema/errors/void_bean/src/t/Main.cl:15:17: error: '.class' is only supported for builtin types, dates, UUID and project classes, not 'coil.data.Direction'
+   15 |         var c = Direction.class;
+      |                 ^~~~~~~~~~~~~~~
+[ERROR] 2 errors

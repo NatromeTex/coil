@@ -1,6 +1,8 @@
 #ifndef COIL_FS_H
 #define COIL_FS_H
 
+#include <stdint.h>
+
 #include "coil/common.h"
 #include "coil/diag.h"
 
@@ -15,9 +17,15 @@ char *fs_join(const char *dir, const char *name);
  * paths, sorted). Reports problems to `diag`; returns false if any occurred. */
 bool fs_collect_files(const char *dir, const char *ext, PathList *out, Diag *diag);
 
+/* The same for the files in `dir` itself. */
+bool fs_list_files(const char *dir, const char *ext, PathList *out, Diag *diag);
+
 void fs_free_paths(PathList *paths);
 
 bool fs_is_file(const char *path);
+
+/* A file's modification time, in units of its own, and size. */
+bool fs_stamp(const char *path, int64_t *mtime, int64_t *size);
 
 /* mkdir -p. Returns 0 or an errno value. */
 int fs_mkdirs(const char *path);

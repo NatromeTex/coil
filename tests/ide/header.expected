@@ -1,0 +1,55 @@
+== complete @ |import coil.util.List;
+replace 6
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete @ |public class Items
+replace 6
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete |
+replace 0
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete @ module shop;\n\n|
+replace 6
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete:im im|
+replace 2
+5 keyword import
+== complete @ |module shop;
+replace 6
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete:mo @ mo|dule shop;
+replace 6

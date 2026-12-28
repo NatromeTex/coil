@@ -1,0 +1,39 @@
+== file shop/Task.cl
+module shop;
+
+public interface Task {
+    void run(Int times);
+}
+== file shop/Main.cl
+entry shop.Main;
+
+import coil.util.List;
+
+public class Main {
+    private static Int total = 0;
+
+    static void start(Task t) {}
+
+    static void main() {
+        Int base = 1;
+        List<String> names = new List<>();
+        start(new Task() {
+            private Int own = 2;
+            public void run(Int times) {
+                $$
+            }
+        });
+    }
+}
+== complete |
+== complete own.|
+== complete base|
+== complete names.get(0).to|
+== hover Int z = ti|mes;
+== hover ow|n = 3;
+== definition ow|n = 3;
+== definition bas|e.toString();
+== hover to|tal = 1;
+== hover thi|s.own = 1;
+== signature start(|
+== signature names.add(|

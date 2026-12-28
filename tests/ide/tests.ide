@@ -1,0 +1,42 @@
+== file shop/Cart.cl
+module shop;
+
+import coil.boot.Component;
+
+@Component
+public class Cart {
+    public Int size() { return 0; }
+    void f() {
+        A
+    }
+}
+== file test:shop/CartTest.cl
+module shop;
+
+import coil.test.Assertions;
+import coil.test.BeforeEach;
+import coil.test.CoilBootTest;
+import coil.test.Mockito;
+import coil.test.RestTestClient;
+import coil.test.Test;
+
+class CartTest {
+    private Cart cart = Mockito.mock(Cart.class);
+    private RestTestClient client;
+
+    @Test
+    void counts() {
+        $$
+    }
+}
+== check
+== hover Mockito.when(cart.size()).then|Return(3);
+== hover cart.si|ze();
+== definition cart.si|ze();
+== complete Assertions.assertT|
+== complete Mockito.when(cart.size()).|
+== complete client.get().uri("/").exchange().expectStatus().isO|
+== complete:Mock,Assert @ Component;|
+== complete:Asser @         A|
+== complete:Asser Asser|
+== signature Assertions.assertEquals(1, |

@@ -1,0 +1,65 @@
+== file t/Shape.cl
+module t;
+
+public interface Shape {}
+== file t/Base.cl
+module t;
+
+public class Base {
+    public Int x;
+}
+== file t/Both.cl
+module t;
+
+public class Left {
+    public String where() { return "l"; }
+}
+
+public class Right {
+    public Int code;
+    public String where() { return "r"; }
+}
+
+public class Both extends Left, Right {
+    public String where() { return Left.super.where() + Right.super.where(); }
+}
+== file t/Main.cl
+entry t.Main;
+
+import coil.Logger;
+import coil.util.List;
+import coil.web.ResponseStatus;
+import coil.web.ExceptionHandler;
+
+@Logger
+public class Main {
+    static void main() {}
+
+    @ExceptionHandler(IllegalStateException.class)
+    @ResponseStatus(500)
+    public String wrong(IllegalStateException e) {
+        Int count = 0;
+        $$
+    }
+}
+== complete:lo lo|
+== complete log.|
+== complete:lo this.lo|
+== complete return "x" + |
+== complete if (count |
+== complete if (e in|
+== complete return e |
+== complete:cl String.cl|
+== complete:cl List.cl|
+== complete:Ru Runnable r = new Ru|
+== complete:Com new Com|
+== complete Int[] a = new In|
+== complete Function<Int, Int> f = Int::|
+== complete Runnable r = this::|
+== complete:ne Runnable r = Base::ne|
+== complete Both.|
+== complete String s = Left.|
+== complete @ return Left.super.where() + Right.super.|
+== complete @ return Left.su|
+== complete @ return Left.super.where() + |Right
+== complete:su su|

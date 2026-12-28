@@ -1,0 +1,33 @@
+shop.items.ItemApiTest
+  ok    settings
+  ok    addsAndFinds
+  ok    rolledBack
+  ok    nothingLeft
+  ok    realRates
+
+ItemService, with mocks
+  ok    a new item is saved, and announced
+  ok    negativePrice
+  ok    defaults
+  ok    consecutiveAnswers
+  ok    answers
+  ok    voidMethods
+  ok    captor
+  ok    abstractClass
+
+shop.items.MockBeanTest
+ INFO shop.Main : Starting Main v1.0 with PID <pid>
+ INFO shop.Main : Started Main in <t> seconds (process running for <t>)
+  ok    servedByTheMock
+  ok    resetBetweenTests
+
+shop.items.RollbackTest
+  ok    two
+  ok    onlyOne
+  ok    failing
+
+shop.items.UnchangedTest
+  ok    lenientJson
+
+19 tests: 19 passed, 0 failed, 0 skipped
+--- exit 0

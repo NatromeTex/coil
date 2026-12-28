@@ -11,12 +11,14 @@
 // SIGINT/SIGTERM, which close every application and exit 128 + signal.
 //
 // Properties, highest precedence first: --key=value arguments given to run,
-// the environment (relaxed names: SERVER_PORT for server.port), and
-// application.toml (compiled in by coil, see app_info()). Values may hold
+// the environment (relaxed names: SERVER_PORT for server.port), the
+// application-<profile>.toml and application.toml files found when run is
+// called, and those compiled in by coil (see load_config()). Values may hold
 // ${key}, ${key:default} and ${env.NAME} placeholders.
 #pragma once
 
 #include <coil/runtime.hpp>
+#include <coil/boot/config.hpp>
 #include <coil/boot/scheduling.hpp>
 
 #include <algorithm>
@@ -47,22 +49,6 @@
 
 namespace coil {
 namespace boot {
-
-struct Property {
-    const char *key;
-    const char *value;
-};
-
-struct AppInfo {
-    const char *name;         // the project's name (coil.application.name)
-    const char *version;      // "" when application.toml has none
-    const char *coil_version; // for the banner
-    std::vector<Property> props;
-};
-
-// Defined by the generated code of a program with an @Application class or a
-// [logs] section.
-const AppInfo &app_info();
 
 class Context;
 
@@ -102,14 +88,17 @@ struct InjectionError : Panic {
 inline const std::chrono::steady_clock::time_point process_start = std::chrono::steady_clock::now();
 
 // Spring's SystemEnvironmentPropertySource: "server.port" is found as
-// server.port, server_port, SERVER.PORT or SERVER_PORT; "a.b[0]" as A_B_0.
+// server.port, server_port, SERVER.PORT or SERVER_PORT; "a.b[0]" as A_B_0;
+// "max-size" as MAXSIZE or MAX_SIZE.
 inline bool env_lookup(const String &key, String &out) {
-    String relaxed;
+    String relaxed, dashes;
     for (char c : key) {
-        if (c == '.' || c == '[') relaxed += '_';
-        else if (c != ']' && c != '-') relaxed += c;
+        if (c == ']') continue;
+        bool part = c == '.' || c == '[';
+        if (c != '-') relaxed += part ? '_' : c;
+        dashes += part || c == '-' ? '_' : c;
     }
-    const String names[4] = {key, relaxed, upper(key), upper(relaxed)};
+    const String names[5] = {key, relaxed, upper(key), upper(relaxed), upper(dashes)};
     for (const String &n : names) {
         if (const char *v = std::getenv(n.c_str())) {
             out = v;
@@ -120,10 +109,14 @@ inline bool env_lookup(const String &key, String &out) {
 }
 
 // One application context.
-struct State {
+struct State : std::enable_shared_from_this<State> {
     const AppInfo *info = nullptr;
     String qualified, simple, bean_name, id;
     std::vector<std::pair<String, String>> args; // --key=value, in first-seen order
+    std::vector<std::pair<String, String>> test_props; // a test's own settings
+    std::map<String, std::function<std::shared_ptr<void>()>> replaced; // a test's mocks, by the name of their bean
+    std::vector<Source> sources;                 // files, highest precedence first: see load_config()
+    std::vector<String> profiles, default_profiles;    // the active ones
     std::atomic<bool> active{false};
     bool keep_alive = false;
     bool holds_process = false; // counted in keep_alive_open: keep-alive, a web server or @Scheduled
@@ -153,20 +146,50 @@ struct State {
                 return true;
             }
         }
-        for (const auto &a : args) {
-            if (a.first == key) {
-                out = a.second;
-                return true;
-            }
-        }
-        if (env_lookup(key, out)) return true;
-        for (const Property &p : info->props) {
-            if (key == p.key) {
-                out = p.value;
+        if (outside(key, out)) return true;
+        for (const Source &s : sources) {
+            if (const String *v = s.find(key)) {
+                out = *v;
                 return true;
             }
         }
         return false;
+    }
+    // From the arguments or the environment.
+    bool outside(const String &key, String &out) const {
+        for (const auto *given : {&test_props, &args}) {
+            for (const auto &a : *given) {
+                if (a.first == key) {
+                    out = a.second;
+                    return true;
+                }
+            }
+        }
+        return env_lookup(key, out);
+    }
+    // Every key that is set, but for those in the environment.
+    std::vector<String> keys() const {
+        std::vector<String> out;
+        for (const auto *given : {&test_props, &args}) {
+            for (const auto &a : *given) out.push_back(a.first);
+        }
+        for (const Source &s : sources) {
+            for (const auto &p : s.props) out.push_back(p.first);
+        }
+        return out;
+    }
+
+    // Does a profile expression (@Profile) match? Without active profiles,
+    // the default ones count.
+    bool accepts(const String &expression) const {
+        auto active_one = [](const void *ctx, const char *name, std::size_t length) {
+            const State &s = *static_cast<const State *>(ctx);
+            const std::vector<String> &on = s.profiles.empty() ? s.default_profiles : s.profiles;
+            return std::find(on.begin(), on.end(), String(name, length)) != on.end();
+        };
+        int r = coil_profile_matches(expression.c_str(), active_one, this);
+        if (r < 0) throw fail("IllegalArgumentException", "Malformed profile expression [" + expression + "]");
+        return r == 1;
     }
 
     // A placeholder's key: a property, else ${env.NAME} reads variable NAME.
@@ -248,6 +271,122 @@ struct State {
         return v.is_null() ? def : v.unchecked();
     }
 };
+
+// ---- Configuration files --------------------------------------------------------
+// As Spring Boot orders them, lowest first: application.toml compiled in, its
+// profiles' files, ./application.toml and ./config/application.toml, and their
+// profiles' files. coil.config.location names other places instead;
+// coil.config.additional-location names more, which come after these.
+
+struct ConfigPlace {
+    bool packaged = false;
+    std::vector<String> files; // "config/application.toml": a later one wins
+    std::vector<bool> optional;
+};
+
+inline ConfigPlace config_place(const String &location) {
+    ConfigPlace place;
+    for (String path : split_list(location, ';')) {
+        bool optional = path.compare(0, 9, "optional:") == 0;
+        if (optional) path = path.substr(9);
+        if (path.compare(0, 10, "classpath:") == 0) { // Spring's name for what is in the program
+            place.packaged = true;
+            continue;
+        }
+        if (path.compare(0, 5, "file:") == 0) path = path.substr(5);
+        if (path.empty()) continue;
+        bool dir = path.back() == '/' || path.back() == '\\' || is_directory(path);
+        if (dir && !optional && !is_directory(path)) {
+            throw fail("ConfigDataLocationNotFoundException", "Config data location '" + path + "' cannot be found");
+        }
+        if (dir) path += path.back() == '/' || path.back() == '\\' ? "application.toml" : "/application.toml";
+        place.files.push_back(path);
+        place.optional.push_back(optional || dir);
+    }
+    return place;
+}
+
+// "a/application.toml" -> "a/application-dev.toml"
+inline String profile_file(const String &path, const String &profile) {
+    std::size_t slash = path.find_last_of("/\\"), dot = path.rfind('.');
+    if (dot == String::npos || (slash != String::npos && dot < slash)) dot = path.size();
+    return path.substr(0, dot) + "-" + profile + path.substr(dot);
+}
+
+// The files of one place, highest precedence first; `profile` is "" for those
+// of no profile.
+inline void read_place(const State &s, const ConfigPlace &place, const String &profile, std::vector<Source> &out) {
+    for (std::size_t i = place.files.size(); i-- > 0;) {
+        String path = profile.empty() ? place.files[i] : profile_file(place.files[i], profile);
+        if (!read_config(path, profile, out) && profile.empty() && !place.optional[i]) {
+            throw fail("ConfigDataResourceNotFoundException", "Config data resource 'file [" + path + "]' does not exist");
+        }
+    }
+    if (!place.packaged) return;
+    const std::vector<Property> *props = profile.empty() ? &s.info->props : nullptr;
+    for (const ProfileProperties &p : s.info->profiles) {
+        if (profile == p.profile) props = &p.props;
+    }
+    if (!props) return;
+    Source source{"the program's application" + (profile.empty() ? String() : "-" + profile) + ".toml", profile, {}};
+    for (const Property &p : *props) source.props.emplace_back(p.key, p.value);
+    out.push_back(std::move(source));
+}
+
+inline void add_profile(const State &s, const String &name, std::vector<String> &out) {
+    if (!coil_profile_name(name.c_str())) {
+        throw fail("IllegalStateException", "Invalid profile '" + name + "': must contain only letters, digits, '-', '_', "
+                                            "'.', '+' or '@'");
+    }
+    if (std::find(out.begin(), out.end(), name) != out.end()) return;
+    out.push_back(name);
+    for (const String &member : split_list(s.property_or("coil.profiles.group." + name, ""), ',')) add_profile(s, member, out);
+}
+
+// Reads the files, and finds which profiles are active.
+inline void load_config(State &s) {
+    auto outside = [&s](const char *key, const String &def) {
+        String v;
+        return s.outside(key, v) ? v : def;
+    };
+    String locations = outside("coil.config.location", "classpath:/,optional:./;optional:config/");
+    std::vector<ConfigPlace> places;
+    for (const String &l : split_list(locations + "," + outside("coil.config.additional-location", ""), ',')) {
+        places.push_back(config_place(l));
+    }
+    // The name and version are the project's, wherever the settings are.
+    Source name{"the program", "", {}};
+    for (const Property &p : s.info->props) {
+        if (std::strncmp(p.key, "coil.application.", 17) == 0) name.props.emplace_back(p.key, p.value);
+    }
+    std::vector<Source> plain;
+    for (std::size_t i = places.size(); i-- > 0;) read_place(s, places[i], "", plain);
+    plain.push_back(name);
+
+    s.sources = plain;
+    s.profiles.clear();
+    s.default_profiles.clear();
+    for (const String &p : split_list(s.property_or("coil.profiles.active", ""), ',')) add_profile(s, p, s.profiles);
+    for (const String &p : split_list(s.property_or("coil.profiles.include", ""), ',')) add_profile(s, p, s.profiles);
+    for (const String &p : split_list(s.property_or("coil.profiles.default", "default"), ',')) {
+        add_profile(s, p, s.default_profiles);
+    }
+
+    const std::vector<String> &on = s.profiles.empty() ? s.default_profiles : s.profiles;
+    std::vector<Source> files;
+    for (std::size_t i = places.size(); i-- > 0;) {
+        for (std::size_t k = on.size(); k-- > 0;) read_place(s, places[i], on[k], files); // the last profile wins
+    }
+    for (const Source &f : files) {
+        for (const auto &p : f.props) {
+            if (p.first.compare(0, 14, "coil.profiles.") != 0) continue;
+            throw fail("InactiveConfigDataAccessException", "Property '" + p.first + "' in " + f.origin +
+                                                                " is invalid in a profile's file: it belongs in application.toml");
+        }
+    }
+    files.insert(files.end(), plain.begin(), plain.end());
+    s.sources = std::move(files);
+}
 
 // ---- Registry and shutdown ----------------------------------------------------
 
@@ -426,10 +565,7 @@ inline void apply_logging(const State &s) {
     static const String prefix = "logging.level.";
     rt::LogLevels levels;
     levels.root = parse_level(s.property_or(prefix + "root", "INFO"), prefix + "root");
-    std::vector<String> keys;
-    for (const auto &a : s.args) keys.push_back(a.first);
-    for (const Property &p : s.info->props) keys.push_back(p.key);
-    for (const String &k : keys) {
+    for (const String &k : s.keys()) {
         if (k.compare(0, prefix.size(), prefix) != 0 || k == prefix + "root") continue;
         String name = k.substr(prefix.size());
         bool seen = false;
@@ -597,12 +733,16 @@ public:
     // Creates every bean, in registration order, then binds the routes and
     // the @Scheduled methods.
     void refresh();
+    // Does @Profile's expression match?
+    bool accepts(const char *profiles) const { return s_.accepts(profiles); }
     bool has_routes() const { return has_routes_; }
     // Routes that only after_refresh() adds (coil.web.socket's).
     void serves() { has_routes_ = true; }
     detail::State &state() { return s_; }
     // Runs once every bean exists, with the routes and @Scheduled methods.
     void after_refresh(std::function<void()> f) { binders_.push_back(std::move(f)); }
+
+    void add(detail::BeanDef d);
 
 private:
     std::shared_ptr<void> instance(detail::BeanDef &d);
@@ -611,6 +751,7 @@ private:
 
     detail::State &s_;
     std::vector<std::function<void()>> binders_;
+    std::map<String, String> mappings_; // "GET /x" -> its handler
     bool has_routes_ = false;
 };
 
@@ -636,6 +777,7 @@ public:
     }
 
     const detail::State &state() const { return ctx_.state(); }
+    const String &bean() const { return bean_; }
 
     // An @Autowired field (Spring's AutowiredFieldElement): bean `bean`,
     // stored as B, created first if need be.
@@ -653,6 +795,25 @@ public:
     Nullable<D> copy(const char *where, const char *bean) {
         return Nullable<D>(*dependency<B>(bean, where));
     }
+    // Where profiles decide which bean there is: each B is how the bean of the
+    // same place in `names` is stored. `name` is the field's or parameter's.
+    template <class D, class... B>
+    Shared<D> shared_of(const char *where, const char *type, const char *name, std::initializer_list<const char *> names) {
+        Shared<D> out;
+        pick<B...>(where, type, name, names, [&](auto tag, const char *bean) {
+            out = shared<typename decltype(tag)::type, D>(where, bean);
+        });
+        return out;
+    }
+    template <class D, class... B>
+    Nullable<D> copy_of(const char *where, const char *type, const char *name, std::initializer_list<const char *> names) {
+        Nullable<D> out;
+        pick<B...>(where, type, name, names, [&](auto tag, const char *bean) {
+            out = copy<typename decltype(tag)::type, D>(where, bean);
+        });
+        return out;
+    }
+
     // A parameter with @Value.
     template <class F>
     Nullable<F> value(const char *where, const char *expr) {
@@ -672,6 +833,43 @@ public:
     }
 
 private:
+    template <class T>
+    struct Tag {
+        using type = T;
+    };
+    // The one that exists; of several, the @Primary one, or the one with the
+    // injection point's name.
+    template <class... B, class F>
+    void pick(const char *where, const char *type, const char *name, std::initializer_list<const char *> names, F &&use) {
+        const std::type_index types[] = {std::type_index(typeid(B))...};
+        std::vector<std::size_t> found, primary, named;
+        String all;
+        for (std::size_t i = 0; i < names.size(); i++) {
+            const char *bean = names.begin()[i];
+            for (const detail::BeanDef &d : ctx_.state().beans) {
+                if (d.name != bean || d.type != types[i]) continue;
+                found.push_back(i);
+                if (d.primary) primary.push_back(i);
+                if (d.name == name) named.push_back(i);
+                all += (all.empty() ? "" : ",") + d.name;
+            }
+        }
+        if (found.size() > 1 && !primary.empty()) found = primary;
+        if (found.size() > 1 && primary.empty() && !named.empty()) found = named;
+        if (found.size() != 1) {
+            String why = found.empty() ? String("NoSuchBeanDefinitionException: No qualifying bean of type '") + type +
+                                             "' available"
+                                       : String("NoUniqueBeanDefinitionException: No qualifying bean of type '") + type +
+                                             "' available: expected single matching bean but found " +
+                                             std::to_string(found.size()) + ": " + all;
+            throw detail::InjectionError(detail::fail("UnsatisfiedDependencyException",
+                                              "Error creating bean with name '" + bean_ +
+                                                  "': Unsatisfied dependency expressed through " + where + ": " + why));
+        }
+        std::size_t i = 0;
+        (void)((i++ == found[0] ? (use(Tag<B>(), names.begin()[found[0]]), true) : false) || ...);
+    }
+
     template <class D, class B>
     static Shared<D> share(std::shared_ptr<Nullable<B>> b) {
         if constexpr (std::is_same_v<D, B>) {
@@ -706,10 +904,21 @@ private:
 
 template <class T>
 void Context::define(const char *name, bool primary) {
-    s_.beans.push_back(detail::BeanDef{name, T::coil_qualified, std::type_index(typeid(T)), &Context::create<T>, nullptr,
-                                       false, false, nullptr, {}});
-    s_.beans.back().primary = primary;
-    s_.beans.back().poly = detail::poly_of<T>();
+    add(detail::BeanDef{name, T::coil_qualified, std::type_index(typeid(T)), &Context::create<T>, nullptr, false, primary,
+                        detail::poly_of<T>(), {}});
+}
+
+// Two beans can have one name only if no profile makes both.
+inline void Context::add(detail::BeanDef d) {
+    for (const detail::BeanDef &o : s_.beans) {
+        if (o.name != d.name) continue;
+        throw detail::fail("BeanDefinitionOverrideException", "Invalid bean definition with name '" + d.name + "' of type '" +
+                                                                  d.qualified + "': there is already one, of type '" +
+                                                                  o.qualified + "'");
+    }
+    const auto mock = s_.replaced.find(d.name);
+    if (mock != s_.replaced.end()) d.create = [make = mock->second](Context &, detail::BeanDef &) { return make(); };
+    s_.beans.push_back(std::move(d));
 }
 
 template <class R, class F>
@@ -727,9 +936,7 @@ void Context::define_factory(const char *name, const char *qualified, const char
                                                             e.what());
         }
     };
-    s_.beans.push_back(detail::BeanDef{name, qualified, std::type_index(typeid(R)), create, nullptr, false, false, nullptr, {}});
-    s_.beans.back().primary = primary;
-    s_.beans.back().poly = detail::poly_of<R>();
+    add(detail::BeanDef{name, qualified, std::type_index(typeid(R)), create, nullptr, false, primary, detail::poly_of<R>(), {}});
 }
 
 template <class B>
@@ -774,6 +981,12 @@ void Context::route(const char *method, const char *path, const char *produces, 
     has_routes_ = true;
     binders_.push_back([this, method, path, produces, handler, fn, cors] {
         std::shared_ptr<Nullable<T>> bean = get<T>();
+        const auto mapped = mappings_.emplace(String(method ? method : "*") + " " + path, handler);
+        if (!mapped.second) { // the compiler tells, but where profiles decide
+            throw detail::fail("IllegalStateException", String("Ambiguous mapping. Cannot map '") + handler + "' to {" +
+                                                            mapped.first->first + "}: There is already '" +
+                                                            mapped.first->second + "' mapped");
+        }
         s_.routes.push_back(web::make_route(method, path, produces, handler,
                                             [bean, fn, state = &s_](web::Exchange &x) {
                                                 x.settings = [state](const String &key) { return state->property(key); };
@@ -978,6 +1191,16 @@ public:
         return s_->resolve(rt::need(text, "resolveRequiredPlaceholders() argument is null"), true, visiting);
     }
 
+    Nullable<util::List<String>> getActiveProfiles() { return listed(s_->profiles); }
+    Nullable<util::List<String>> getDefaultProfiles() { return listed(s_->default_profiles); }
+    // True if one of these profile expressions matches.
+    Nullable<Boolean> matchesProfiles(const Nullable<util::List<String>> &expressions) {
+        for (const auto &e : rt::need(expressions, "matchesProfiles() argument is null").coil_items()) {
+            if (s_->accepts(rt::need(e, "matchesProfiles() argument is null"))) return true;
+        }
+        return false;
+    }
+
     String coil_str() const { return "Environment[application=" + s_->id + "]"; }
     bool coil_eq(const Environment &o) const { return s_ == o.s_; }
     Int coil_hash() const { return static_cast<Int>(s_->number); }
@@ -986,6 +1209,11 @@ public:
     Nullable<Boolean> equals(const Nullable<Environment> &o) { return !o.is_null() && coil_eq(o.unchecked()); }
 
 private:
+    static util::List<String> listed(const std::vector<String> &names) {
+        util::List<String> out;
+        for (const String &n : names) out.add(Nullable<String>(n));
+        return out;
+    }
     std::shared_ptr<detail::State> s_;
 };
 
@@ -1053,7 +1281,7 @@ struct class_of<Nullable<lang::Class<T>>> {
 };
 
 template <class T>
-inline ApplicationContext start(const std::vector<String> &argv) {
+inline ApplicationContext start(const std::vector<String> &argv, const std::function<void(State &)> &prepare = {}) {
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
     Registry &r = registry();
@@ -1069,9 +1297,11 @@ inline ApplicationContext start(const std::vector<String> &argv) {
     s->startup_date = std::chrono::duration_cast<std::chrono::milliseconds>(
                           std::chrono::system_clock::now().time_since_epoch())
                           .count();
+    if (prepare) prepare(*s);
     static const Logger log(T::coil_qualified);
     try {
         s->args = parse_args(argv);
+        load_config(*s);
         s->id = s->property_or("coil.application.name", "application");
         apply_logging(*s);
         if (apply_logs()) apply_logs()(*s);
@@ -1081,6 +1311,12 @@ inline ApplicationContext start(const std::vector<String> &argv) {
             String version = s->property_or("coil.application.version", "");
             log.info("Starting {}{} with PID {}", s->simple, version.empty() ? String() : " v" + version,
                      Int(process_id()));
+        }
+        if (startup_info && !s->profiles.empty()) {
+            String names;
+            for (const String &p : s->profiles) names += (names.empty() ? "\"" : ", \"") + p + "\"";
+            log.info("The following {} profile{} active: {}", Int(s->profiles.size()), String(s->profiles.size() == 1 ? " is" : "s are"),
+                     names);
         }
         Context ctx(*s);
         T::coil_boot_context(ctx);

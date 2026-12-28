@@ -107,13 +107,12 @@ inline data::JdbcTemplate jdbc_template(const detail::State &s) { return data::J
 
 // The bean of repository interface I, which the generated class Impl implements.
 template <class I, class Impl>
-void define_repository(Context &ctx, const char *name) {
+void define_repository(Context &ctx, const char *name, bool primary = false) {
     auto create = [](Context &c, detail::BeanDef &) -> std::shared_ptr<void> {
         return std::make_shared<Nullable<I>>(Impl(database_of(c.state())));
     };
-    ctx.state().beans.push_back(
-        detail::BeanDef{name, I::coil_qualified, std::type_index(typeid(I)), create, nullptr, false, false, nullptr, {}});
-    ctx.state().beans.back().poly = detail::poly_of<I>();
+    ctx.add(detail::BeanDef{name, I::coil_qualified, std::type_index(typeid(I)), create, nullptr, false, primary,
+                            detail::poly_of<I>(), {}});
 }
 
 } // namespace boot

@@ -1,0 +1,75 @@
+== check
+shop/Cart.cl:9:9: error: expression result is unused; not a statement
+error: no entry class: add 'entry <package>.<Class>;' to the file that declares main
+2 errors
+== hover Mockito.when(cart.size()).then|Return(3);
+code: OngoingStubbing<Int> thenReturn(Int)
+note: in class coil.test.OngoingStubbing
+at: shop/CartTest.cl:16:35 'thenReturn'
+== hover cart.si|ze();
+code: Int size()
+note: in class shop.Cart
+at: shop/CartTest.cl:16:14 'size'
+== definition cart.si|ze();
+shop/Cart.cl:7:16 'size'
+== complete Assertions.assertT|
+replace 7
+3 method assertEquals(Object, Object) : void  insert=assertEquals($0)
+3 method assertEquals(Object, Object, String) : void  insert=assertEquals($0)
+3 method assertEquals(Double, Double, Double) : void  insert=assertEquals($0)
+3 method assertEquals(Double, Double, Double, String) : void  insert=assertEquals($0)
+3 method assertNotEquals(Object, Object) : void  insert=assertNotEquals($0)
+3 method assertNotEquals(Object, Object, String) : void  insert=assertNotEquals($0)
+3 method assertArrayEquals(T[], T[]) : void  insert=assertArrayEquals($0)
+3 method assertTrue(Boolean) : void  insert=assertTrue($0)
+3 method assertTrue(Boolean, String) : void  insert=assertTrue($0)
+3 method assertFalse(Boolean) : void  insert=assertFalse($0)
+3 method assertFalse(Boolean, String) : void  insert=assertFalse($0)
+3 method assertNull(Object) : void  insert=assertNull($0)
+3 method assertNull(Object, String) : void  insert=assertNull($0)
+3 method assertNotNull(Object) : void  insert=assertNotNull($0)
+3 method assertNotNull(Object, String) : void  insert=assertNotNull($0)
+3 method assertInstanceOf(Class<T>, Object) : T  insert=assertInstanceOf($0)
+3 method assertThrows(Class<T>, Executable) : T  insert=assertThrows($0)
+3 method assertThrows(Class<T>, Executable, String) : T  insert=assertThrows($0)
+3 method assertDoesNotThrow(Executable) : void  insert=assertDoesNotThrow($0)
+3 method assertDoesNotThrow(Executable, String) : void  insert=assertDoesNotThrow($0)
+3 method assertAll(Executable...) : void  insert=assertAll($0)
+3 method fail() : void  insert=fail()
+3 method fail(String) : void  insert=fail($0)
+== complete Mockito.when(cart.size()).|
+replace 0
+3 method thenReturn(Int) : OngoingStubbing<Int>  insert=thenReturn($0)
+3 method thenReturn(Int, Int...) : OngoingStubbing<Int>  insert=thenReturn($0)
+3 method thenThrow(Throwable) : OngoingStubbing<Int>  insert=thenThrow($0)
+3 method thenAnswer(Answer) : OngoingStubbing<Int>  insert=thenAnswer($0)
+== complete client.get().uri("/").exchange().expectStatus().isO|
+replace 3
+3 method isEqualTo(Int) : RestTestClient.ResponseSpec  insert=isEqualTo($0)
+3 method isOk() : RestTestClient.ResponseSpec  insert=isOk()
+3 method isCreated() : RestTestClient.ResponseSpec  insert=isCreated()
+3 method isAccepted() : RestTestClient.ResponseSpec  insert=isAccepted()
+3 method isNoContent() : RestTestClient.ResponseSpec  insert=isNoContent()
+3 method isBadRequest() : RestTestClient.ResponseSpec  insert=isBadRequest()
+3 method isUnauthorized() : RestTestClient.ResponseSpec  insert=isUnauthorized()
+3 method isForbidden() : RestTestClient.ResponseSpec  insert=isForbidden()
+3 method isNotFound() : RestTestClient.ResponseSpec  insert=isNotFound()
+3 method is2xxSuccessful() : RestTestClient.ResponseSpec  insert=is2xxSuccessful()
+3 method is3xxRedirection() : RestTestClient.ResponseSpec  insert=is3xxRedirection()
+3 method is4xxClientError() : RestTestClient.ResponseSpec  insert=is4xxClientError()
+3 method is5xxServerError() : RestTestClient.ResponseSpec  insert=is5xxServerError()
+== complete:Mock,Assert @ Component;|
+replace 0
+== complete:Asser @         A|
+replace 1
+7 class AssertionError : coil.lang
+== complete:Asser Asser|
+replace 5
+7 class AssertionError : coil.lang
+7 class Assertions : coil.test
+== signature Assertions.assertEquals(1, |
+> static void assertEquals(Object, Object)
+  parameter 1: Object
+  static void assertEquals(Object, Object, String)
+  static void assertEquals(Double, Double, Double)
+  static void assertEquals(Double, Double, Double, String)

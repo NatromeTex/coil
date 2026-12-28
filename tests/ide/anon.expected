@@ -1,0 +1,145 @@
+== complete |
+replace 0
+1 variable times : Int
+1 variable names : List<String>
+1 variable base : Int
+3 field own : Int
+3 method run(Int times) : void  insert=run($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 field total : Int
+3 method start(Task t) : void  insert=start($0)
+3 method main() : void  insert=main()
+7 interface Task : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+5 keyword return
+5 keyword if
+5 keyword for
+5 keyword while
+5 keyword do
+5 keyword try
+5 keyword throw
+5 keyword var
+5 keyword final
+(369 from coil)
+== complete own.|
+replace 0
+5 field MAX_VALUE : Int
+5 field MIN_VALUE : Int
+5 method parseInt(String) : Int  insert=parseInt($0)
+5 method compare(Int, Int) : Int  insert=compare($0)
+3 method compareTo(Int) : Int  insert=compareTo($0)
+3 method equals(Int) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 method toString() : String  insert=toString()
+== complete base|
+replace 4
+1 variable times : Int
+1 variable names : List<String>
+1 variable base : Int
+3 field own : Int
+3 method run(Int times) : void  insert=run($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 field total : Int
+3 method start(Task t) : void  insert=start($0)
+3 method main() : void  insert=main()
+7 interface Task : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+5 keyword return
+5 keyword if
+5 keyword for
+5 keyword while
+5 keyword do
+5 keyword try
+5 keyword throw
+5 keyword var
+5 keyword final
+(369 from coil)
+== complete names.get(0).to|
+replace 2
+3 method length() : Int  insert=length()
+3 method charAt(Int) : Char  insert=charAt($0)
+3 method substring(Int) : String  insert=substring($0)
+3 method substring(Int, Int) : String  insert=substring($0)
+3 method indexOf(String) : Int  insert=indexOf($0)
+3 method indexOf(Char) : Int  insert=indexOf($0)
+3 method indexOf(String, Int) : Int  insert=indexOf($0)
+3 method indexOf(Char, Int) : Int  insert=indexOf($0)
+3 method lastIndexOf(String) : Int  insert=lastIndexOf($0)
+3 method lastIndexOf(Char) : Int  insert=lastIndexOf($0)
+3 method contains(String) : Boolean  insert=contains($0)
+3 method startsWith(String) : Boolean  insert=startsWith($0)
+3 method endsWith(String) : Boolean  insert=endsWith($0)
+3 method toUpperCase() : String  insert=toUpperCase()
+3 method toLowerCase() : String  insert=toLowerCase()
+3 method trim() : String  insert=trim()
+3 method strip() : String  insert=strip()
+3 method isEmpty() : Boolean  insert=isEmpty()
+3 method isBlank() : Boolean  insert=isBlank()
+3 method repeat(Int) : String  insert=repeat($0)
+3 method replace(String, String) : String  insert=replace($0)
+3 method replace(Char, Char) : String  insert=replace($0)
+3 method split(String) : List<String>  insert=split($0)
+3 method equals(String) : Boolean  insert=equals($0)
+3 method equalsIgnoreCase(String) : Boolean  insert=equalsIgnoreCase($0)
+3 method compareTo(String) : Int  insert=compareTo($0)
+3 method hashCode() : Int  insert=hashCode()
+3 method toString() : String  insert=toString()
+5 method join(String, String...) : String  insert=join($0)
+5 method join(String, Iterable<String>) : String  insert=join($0)
+5 method valueOf(T) : String  insert=valueOf($0)
+5 method format(String, Object...) : String  insert=format($0)
+== hover Int z = ti|mes;
+code: Int times
+note: parameter in shop.Main (anonymous Task).run
+at: shop/Main.cl:16:25 'times'
+== hover ow|n = 3;
+code: Int own
+note: in class shop.Main (anonymous Task)
+at: shop/Main.cl:16:17 'own'
+== definition ow|n = 3;
+shop/Main.cl:14:25 'own'
+== definition bas|e.toString();
+shop/Main.cl:11:13 'base'
+== hover to|tal = 1;
+code: static Int total
+note: in class shop.Main
+at: shop/Main.cl:16:17 'total'
+== hover thi|s.own = 1;
+code: Task
+note: anonymous class
+at: shop/Main.cl:16:17 'this'
+== signature start(|
+> static void start(Task t)
+  parameter 0: Task t
+== signature names.add(|
+> Boolean add(String)
+  parameter 0: String
+  void add(Int, String)

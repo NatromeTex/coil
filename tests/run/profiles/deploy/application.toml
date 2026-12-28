@@ -1,0 +1,13 @@
+# Read when the program starts.
+name = "ignored"
+
+[shop]
+from = "deploy"
+title = "Deployed"
+
+[mail]
+to = ["ops@x.org"]
+
+[[mail.servers]]
+host = 'deployed'
+port = +8_080

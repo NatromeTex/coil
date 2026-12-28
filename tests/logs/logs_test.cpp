@@ -58,6 +58,7 @@ static logs::Settings settings(const Args &args) {
     detail::State s;
     s.info = &app_info();
     s.args = args;
+    detail::load_config(s);
     return logs::read_settings(s);
 }
 

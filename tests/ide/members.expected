@@ -1,0 +1,204 @@
+== complete |
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete pri|
+replace 3
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete private |
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete private Str|
+replace 3
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete private String |
+replace 0
+== complete private List<|
+replace 0
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete public void go(|
+replace 0
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete public void go(String a, Str|
+replace 3
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+== complete public void go() { hidden = |
+replace 0
+2 field hidden : Int
+2 field made : Int
+3 method go() : void  insert=go()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+2 method hashCode() : Int  insert=hashCode()
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+(369 from coil)
+== complete public static void go() { |
+replace 0
+3 field made : Int
+3 method go() : void  insert=go()
+7 class Base : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword return
+5 keyword if
+5 keyword for
+5 keyword while
+5 keyword do
+5 keyword try
+5 keyword throw
+5 keyword var
+5 keyword final
+(369 from coil)
+== complete @Ov|
+replace 2
+(100 from coil)
+== complete class In { |
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+7 class Base : shop
+7 class In : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)

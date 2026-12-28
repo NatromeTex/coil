@@ -125,6 +125,15 @@ for dir in tests/sema/errors/*/; do
     compare "$dir" "$dir.err" "$tmp"
 done
 
+# The editor's queries: each file is a project and what is asked about it.
+for src in tests/ide/*.ide; do
+    mine "$src" || continue
+    "$COIL" ide test "$src" >"$tmp" 2>&1
+    code=$?
+    [ "$code" -eq 0 ] || bad "$src exited $code"
+    compare "$src" "${src%.ide}.expected" "$tmp"
+done
+
 # Codegen: the generated C++ for a multi-package app.
 if shared codegen/02_modules; then
     "$COIL" build --emit-cpp examples/02_modules >/dev/null 2>"$tmp" || { bad "emit 02_modules"; cat "$tmp"; }
@@ -412,6 +421,24 @@ for dir in tests/run/*/; do
     [ -f "$dir.args" ] && read -r -a args <"$dir.args"
     run_case "$dir" "$dir" ${args[@]+"${args[@]}"}
 done
+
+# coil test: the output of each project's tests, without times, and the exit
+# code. <dir>.args has more arguments, such as --tests x.
+for dir in tests/test/*/; do
+    dir=${dir%/}
+    mine_or_later "$dir" || continue
+    args=()
+    [ -f "$dir.args" ] && read -r -a args <"$dir.args"
+    out=$(mktemp)
+    "$COIL" test "$dir" ${args[@]+"${args[@]}"} >"$out" 2>&1
+    code=$?
+    {
+        mask "$out" | tr -d '\r' | sed -E 's/ \([0-9]+ ms\)$//'
+        echo "--- exit $code"
+    } >"$tmp"
+    rm -f "$out"
+    compare "test $dir" "$dir.expected" "$tmp"
+done
 unset COIL_CXXFLAGS
 
 # coil.data drivers: C++ tests against the runtime headers, compiled like Coil
@@ -639,6 +666,20 @@ for server in process static; do
         ok
     else
         bad "net/$server"
+        cat "$tmp"
+    fi
+done
+
+# coil lsp, the server editors talk to, and the annotation arguments that
+# completion offers, which must be those that the compiler takes.
+for script in tests/lsp/lsp.py tests/ide/args.py; do
+    mine_or_later "$script" || continue
+    if ! python3 -c '' </dev/null 2>/dev/null; then
+        echo "SKIP: $script (needs python3)"
+    elif python3 -I "$script" "$COIL" >"$tmp" 2>&1 </dev/null; then
+        ok
+    else
+        bad "$script"
         cat "$tmp"
     fi
 done

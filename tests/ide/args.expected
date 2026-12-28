@@ -1,0 +1,136 @@
+== complete @Column(|
+replace 0
+0 variable name : String  insert=name = $0
+0 variable nullable : Boolean  insert=nullable = $0
+0 variable unique : Boolean  insert=unique = $0
+0 variable length : Int  insert=length = $0
+== complete @Column(name = "n", |
+replace 0
+0 variable nullable : Boolean  insert=nullable = $0
+0 variable unique : Boolean  insert=unique = $0
+0 variable length : Int  insert=length = $0
+== complete @Column(name = "n", le|
+replace 2
+0 variable nullable : Boolean  insert=nullable = $0
+0 variable unique : Boolean  insert=unique = $0
+0 variable length : Int  insert=length = $0
+== complete @Column(length = |
+replace 0
+0 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @Column(nullable = |
+replace 0
+1 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @Table(|
+replace 0
+0 variable name : String  insert=name = $0
+0 variable uniqueConstraints : UniqueConstraint[]  insert=uniqueConstraints = $0
+0 variable indexes : Index[]  insert=indexes = $0
+== complete @Table(name = "x", in|
+replace 2
+0 variable uniqueConstraints : UniqueConstraint[]  insert=uniqueConstraints = $0
+0 variable indexes : Index[]  insert=indexes = $0
+== complete @Table(indexes = @Index(|
+replace 0
+0 variable name : String  insert=name = $0
+0 variable columnList : String  insert=columnList = $0
+0 variable unique : Boolean  insert=unique = $0
+== complete @Table(indexes = {@Index(columnList = "a"), @Index(|
+replace 0
+0 variable name : String  insert=name = $0
+0 variable columnList : String  insert=columnList = $0
+0 variable unique : Boolean  insert=unique = $0
+== complete:tr @Table(indexes = @Index(unique = |
+replace 0
+5 keyword true
+== complete @ManyToMany(|
+replace 0
+0 variable fetch : FetchType  insert=fetch = $0
+0 variable cascade : CascadeType  insert=cascade = $0
+0 variable mappedBy : String  insert=mappedBy = $0
+== complete @ManyToMany @JoinTable(joinColumns = @JoinColumn(|
+replace 0
+0 variable name : String  insert=name = $0
+== complete @JoinColumn(|
+replace 0
+0 variable name : String  insert=name = $0
+0 variable nullable : Boolean  insert=nullable = $0
+0 variable unique : Boolean  insert=unique = $0
+== complete @JdbcTypeCode(SqlTypes.|
+replace 0
+2 constant JSON
+== complete @JsonProperty(|
+replace 0
+0 variable value : String  insert=value = $0
+0 variable access : JsonProperty.Access  insert=access = $0
+1 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @JsonProperty(access = JsonProperty.|
+replace 0
+6 enum Access
+== complete @JsonProperty(access = JsonProperty.Access.|
+replace 0
+2 constant READ_ONLY
+2 constant WRITE_ONLY
+2 constant READ_WRITE
+2 constant AUTO
+== complete @CrossOrigin(or|
+replace 2
+0 variable origins : String  insert=origins = $0
+0 variable value : String  insert=value = $0
+0 variable originPatterns : String  insert=originPatterns = $0
+0 variable methods : String  insert=methods = $0
+0 variable allowedHeaders : String  insert=allowedHeaders = $0
+0 variable exposedHeaders : String  insert=exposedHeaders = $0
+0 variable allowCredentials : String  insert=allowCredentials = $0
+0 variable maxAge : Int  insert=maxAge = $0
+1 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @Get(|
+replace 0
+0 variable value : String  insert=value = $0
+0 variable path : String  insert=path = $0
+0 variable produces : String  insert=produces = $0
+1 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @Get(value = "/a", |
+replace 0
+0 variable produces : String  insert=produces = $0
+== complete public void f(@RequestParam(|
+replace 0
+0 variable value : String  insert=value = $0
+0 variable name : String  insert=name = $0
+0 variable required : Boolean  insert=required = $0
+0 variable defaultValue : String  insert=defaultValue = $0
+1 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)
+== complete @Size(min = 2, |
+replace 0
+0 variable max : Int  insert=max = $0
+0 variable message : String  insert=message = $0
+== complete @Scheduled(fixedRate = 2 * WI|
+replace 2
+0 field WIDTH : Int
+5 keyword true
+5 keyword false
+7 class User : t
+(368 from coil)

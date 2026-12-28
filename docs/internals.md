@@ -30,6 +30,10 @@ runtime/include/coil/*.hpp ─────────────────�
   declares the library's classes, as lists of signatures such as `"T set(Int, T)"`.
 - **`codegen.c`** assumes a valid program and writes one C++ file. If the C++ compiler reports
   an error in it, that is a bug in `coil`.
+- **`lsp.c`** is the language server, `coil lsp`: the protocol, the editor's unsaved files and
+  the projects they are in. It asks **`ide.c`**, which knows no protocol, what is at a place.
+  For completion, `ide.c` puts a placeholder name at the cursor, repairs the code around it
+  until it parses, and has `sema.c` note what is in scope where it checks that name.
 - **The runtime** implements the library classes that `sema.c` declares.
 
 To add a library method, add its signature to the table in `sema.c`, implement it in the
@@ -57,6 +61,10 @@ Look at it with `coil build --emit-cpp`. The main ideas:
   runtime throws must be in the table there.
 - Exception classes use virtual inheritance, so one with several superclasses has a single
   `Throwable`.
+- `coil test` compiles `src/` and `test/` to one program, whose `main` runs the tests
+  (`runtime/include/coil/test/`). A class that a test mocks gets a `coil_mock` member, which its
+  methods ask first. Interfaces and abstract classes get a subclass, `X_coil_mock`. None of this is
+  in what `coil build` generates.
 
 ## Working on the compiler
 
@@ -86,8 +94,12 @@ COIL=bin/coil.exe bash tests/run.sh
 | --- | --- |
 | `tests/lexer`, `tests/parser` | Tokens, syntax trees and syntax errors |
 | `tests/sema/errors/<case>/` | Small projects that must fail with the errors in `<case>.err` |
+| `tests/ide/*.ide` | What the editor is told: a project, and queries with the cursor at `\|` |
+| `tests/lsp/lsp.py` | The language server, over its pipes |
+| `tests/ide/fuzz.py` | Broken code at every query; not part of `make test`. Run it after changing the parser or `sema.c`, with a `make DEBUG=1` build |
 | `tests/codegen` | Generated C++ |
 | `tests/run/<case>/` | Programs, with their output and exit code in `<case>.expected` |
+| `tests/test/<case>/` | Projects for `coil test`, with its output in `<case>.expected` |
 | `tests/examples` | The output of programs in `examples/` |
 | `tests/data` | The database drivers and the schema tool. `run.sh` also runs `tests/run/repositories` on each server |
 

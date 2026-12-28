@@ -1,0 +1,12 @@
+name = "profiled"
+version = "1.0"
+
+[logging.level]
+root = "WARN"
+
+[database]
+url = "jdbc:sqlite::memory:"
+
+[app]
+name = "base"
+sizes = [1, 2]

@@ -3,6 +3,7 @@
  * Windows compiler/coil.manifest makes that the process's code page. */
 #ifndef _WIN32
 #define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE /* st_mtimespec */
 #endif
 
 #include "coil/fs.h"
@@ -49,6 +50,7 @@ static bool has_ext(const char *name, const char *ext) {
     return n > e && strcmp(name + n - e, ext) == 0;
 }
 
+/* depth < 0: not the directories in it */
 static bool collect(const char *dir, const char *ext, PathList *out, Diag *diag, int depth) {
     if (depth > FS_MAX_DEPTH) {
         diag_plain(diag, DIAG_ERROR, "directory nesting too deep at '%s'", dir);
@@ -71,7 +73,7 @@ static bool collect(const char *dir, const char *ext, PathList *out, Diag *diag,
             ok = false;
             free(path);
         } else if (S_ISDIR(st.st_mode)) {
-            ok = collect(path, ext, out, diag, depth + 1) && ok;
+            if (depth >= 0) ok = collect(path, ext, out, diag, depth + 1) && ok;
             free(path);
         } else if (S_ISREG(st.st_mode) && has_ext(e->d_name, ext)) {
             vec_push(out, path);
@@ -93,6 +95,12 @@ bool fs_collect_files(const char *dir, const char *ext, PathList *out, Diag *dia
     return ok;
 }
 
+bool fs_list_files(const char *dir, const char *ext, PathList *out, Diag *diag) {
+    bool ok = collect(dir, ext, out, diag, -1);
+    if (out->len > 1) qsort(out->items, out->len, sizeof *out->items, cmp_paths);
+    return ok;
+}
+
 void fs_free_paths(PathList *paths) {
     for (size_t i = 0; i < paths->len; i++) free(paths->items[i]);
     vec_free(paths);
@@ -101,6 +109,26 @@ void fs_free_paths(PathList *paths) {
 bool fs_is_file(const char *path) {
     struct stat st;
     return stat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+bool fs_stamp(const char *path, int64_t *mtime, int64_t *size) {
+#ifdef _WIN32
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExA(path, GetFileExInfoStandard, &a)) return false;
+    *mtime = (int64_t)((uint64_t)a.ftLastWriteTime.dwHighDateTime << 32 | a.ftLastWriteTime.dwLowDateTime);
+    *size = (int64_t)((uint64_t)a.nFileSizeHigh << 32 | a.nFileSizeLow);
+#else
+    struct stat st;
+    if (stat(path, &st) != 0) return false;
+#ifdef __APPLE__
+    struct timespec t = st.st_mtimespec;
+#else
+    struct timespec t = st.st_mtim;
+#endif
+    *mtime = (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+    *size = (int64_t)st.st_size;
+#endif
+    return true;
 }
 
 int fs_mkdirs(const char *path) {

@@ -521,18 +521,21 @@ public class Orders {
 
 ## Configuration
 
-Settings come from three places. The first that has a key wins:
+Settings come from these places. The first that has a key wins:
 
 1. **Command line**: `--server.port=9000`, if you passed the arguments to `run`
 2. **Environment variables**: `SERVER_PORT=9000`
-3. **`application.toml`**, compiled into the executable
+3. **[Files beside the program](#files-beside-the-program)**, read when it starts
+4. **`application.toml`**, compiled into the executable
+
+If a [profile](#profiles) is active, its files win over those without a profile, wherever they are.
 
 A setting's name is its path in the file: `port` under `[server]` is `server.port`. For the
 environment variable, replace dots with `_`, drop dashes and use upper case:
 `shop.max-items` is `SHOP_MAXITEMS`.
 
-`application.toml` is read when you build. To change a setting of a built program, use the
-command line or the environment.
+The project's `application.toml` is read when you build. To change a setting of a built program, use
+the command line, the environment or a file beside the program.
 
 ```toml
 [shop]
@@ -551,6 +554,102 @@ title = "${shop.name} (${server.port:8080})"
 
 **Keep secrets out of `application.toml`**, because its values can be read from the
 executable. Refer to them with `${env.NAME}`.
+
+### Files beside the program
+
+When an application starts, it looks in the directory it is run from for `application.toml` and
+`config/application.toml`. Settings in them replace those that were compiled in, and
+`config/` wins. The program doesn't need either file.
+
+```toml
+# config/application.toml on the server
+[database]
+url = "jdbc:postgresql://db.internal/shop"
+```
+
+`name`, `version` and `[compiler]` are ignored there. A mistake in a file stops startup, with its
+line: `InvalidConfigDataException: config/application.toml:3: unterminated string`.
+
+Two settings change where files are looked for. Set them on the command line or in the environment
+(`COIL_CONFIG_ADDITIONALLOCATION`):
+
+| Setting | Meaning |
+| --- | --- |
+| `coil.config.additional-location` | More places. They win over the usual ones |
+| `coil.config.location` | The places to use instead. `classpath:/` is what was compiled in |
+
+Both take files, and directories that contain an `application.toml`, separated by commas. A later one
+wins. The program stops if one is missing, unless you put `optional:` in front:
+`--coil.config.additional-location=/etc/shop/,optional:/run/secrets/shop.toml`.
+
+### Profiles
+
+A profile is a name for a way to run the program, such as `dev` or `prod`. Activate profiles with
+`coil.profiles.active`:
+
+```
+./shop --coil.profiles.active=prod,metrics
+COIL_PROFILES_ACTIVE=prod ./shop
+```
+
+**Settings.** A file `application-prod.toml` is used only if `prod` is active, and wins over
+`application.toml`. It can be in the project, where it is compiled in, or
+[beside the program](#files-beside-the-program). If several active profiles have a setting, the last
+one wins. These files can't contain `name`, `version`, `[compiler]` or `coil.profiles.active`.
+
+**Beans.** `@Profile` on a component, a `@Configuration` class or a `@Bean` method leaves it out
+unless the profile is active:
+
+```java
+// src/shop/DiskStorage.cl
+module shop;
+
+import coil.boot.Component;
+import coil.boot.Profile;
+
+@Component
+@Profile("prod")
+public class DiskStorage implements Storage {
+    public String place() {
+        return "disk";
+    }
+}
+```
+
+```java
+// src/shop/MemoryStorage.cl
+module shop;
+
+import coil.boot.Component;
+import coil.boot.Profile;
+
+@Component
+@Profile("!prod")
+public class MemoryStorage implements Storage {
+    public String place() {
+        return "memory";
+    }
+}
+```
+
+| `@Profile` | Active with |
+| --- | --- |
+| `"prod"`, `"!prod"` | The profile, or without it |
+| `{"prod", "staging"}` | Any of them |
+| `"eu & (prod \| staging)"` | An expression with `&`, `\|`, `!` and parentheses |
+
+It works on controllers, advice classes and classes with `@Scheduled` methods too. If a missing or
+second bean depends on the profile, you learn of it at startup, not when you compile.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `coil.profiles.active` | none | The active profiles, separated by commas |
+| `coil.profiles.default` | `default` | The profiles to use if none is active. So `application-default.toml` and `@Profile("default")` are for running without one |
+| `coil.profiles.include` | none | Profiles to activate in addition |
+| `coil.profiles.group.<name>` | none | Profiles that `<name>` activates too: `production = ["prod", "metrics"]` |
+
+In code, `Environment` has `getActiveProfiles()`, `getDefaultProfiles()` and
+`matchesProfiles("prod & !eu")`.
 
 ### Reading settings with `@Value`
 
@@ -586,6 +685,71 @@ A missing setting without a default, or a value that doesn't convert, stops star
 BeanCreationException: Error creating bean with name 'main': Injection of @Value field 'greeting' failed; IllegalArgumentException: Could not resolve placeholder 'missing.key' in value "${missing.key}"
 ```
 
+### Settings as an object
+
+`@ConfigurationProperties` makes a bean of all settings with a prefix:
+
+```java
+// src/shop/MailProperties.cl
+module shop;
+
+import coil.Getter;
+import coil.Setter;
+import coil.boot.ConfigurationProperties;
+import coil.util.Duration;
+import coil.util.List;
+import coil.util.Map;
+import coil.validation.NotBlank;
+import coil.validation.Validated;
+
+@Getter
+@Setter
+@Validated
+@ConfigurationProperties("mail")
+public class MailProperties {
+    @NotBlank
+    private String host;
+    private Int maxSize = 10;
+    private Duration retryDelay;
+    private List<MailServer> servers = List.of();
+    private Map<String, String> headers;
+}
+```
+
+```java
+// src/shop/MailServer.cl
+module shop;
+
+public record MailServer(String host, Int port) {}
+```
+
+```toml
+[mail]
+host = "smtp.example.org"
+max-size = 25
+retry-delay = "30s"
+
+[[mail.servers]]
+host = "one"
+port = 25
+
+[[mail.servers]]
+host = "two"
+
+[mail.headers]
+X-Sender = "shop"
+```
+
+Inject it like any component; it needs no `@Component`, and no `@EnableConfigurationProperties`.
+
+- `maxSize` is `max-size` in a file. `maxSize`, `max_size` and `MAIL_MAX_SIZE` work too.
+- A field without a setting keeps its value. In a class, the fields with a setter are filled; in a
+  record, all components are.
+- A field can be a builtin type, a `Duration`, an enum, another class or record, or a `List`, `Set`
+  or `Map<String, ...>` of those.
+- With `@Validated`, [constraints](web.md#validation) are checked at startup.
+- A value that doesn't convert stops startup, and names the setting.
+
 ### Reading settings in code
 
 `ctx.getEnvironment()` returns an `Environment`:
@@ -598,6 +762,8 @@ BeanCreationException: Error creating bean with name 'main': Injection of @Value
 | `containsProperty(key)` | Returns `false` |
 | `resolvePlaceholders(text)` | Leaves the placeholder as it is |
 | `resolveRequiredPlaceholders(text)` | Raises `IllegalArgumentException` |
+
+It also knows the active [profiles](#profiles).
 
 An element of an array is `shop.regions[0]`.
 
@@ -621,6 +787,8 @@ An element of an array is `shop.regions[0]`.
 | `logging.level.<package or class>` | root's | The same, for part of the program. See [Logging](#logging) |
 | `database.*` | no database | See [Databases](database.md#connecting) |
 | `logs.*` | console only | Where the log goes. See [Log files](#log-files) |
+| `coil.profiles.*` | | See [Profiles](#profiles) |
+| `coil.config.location`, `.additional-location` | | [Where files are read from](#files-beside-the-program) |
 | `coil.main.banner-mode` | `console` | `console`, `log` or `off` |
 | `coil.main.log-startup-info` | `true` | Log the `Starting` and `Started` lines |
 | `coil.main.keep-alive` | `false` | Keep running without a web server |

@@ -40,6 +40,7 @@ built in. It needs `lib/` and `runtime/` beside `bin/`, and no C++ compiler. Add
 coil init my-service --web   # a new project, in a new git repository
 cd my-service
 coil run      # build and run, like mvn spring-boot:run
+coil test     # run the tests in test/, like mvn test
 coil build    # build/<name>
 ```
 

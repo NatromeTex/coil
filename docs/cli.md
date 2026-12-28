@@ -5,11 +5,15 @@
 ```
 my-service/
 ├── application.toml        required
+├── application-prod.toml   settings of a profile
 ├── src/                    required: one directory per package
 │   └── shop/
 │       ├── ShopApp.cl      entry shop.ShopApp;
 │       └── orders/
 │           └── Order.cl    module shop.orders;
+├── test/                   tests, laid out like src/
+│   └── shop/orders/
+│       └── OrderTest.cl    module shop.orders;
 └── build/                  created by coil
     ├── my-service          the program (my-service.exe on Windows)
     └── gen/my-service.cpp  the generated C++
@@ -27,7 +31,9 @@ Commands that take a directory use the current one if you leave it out.
 | `coil run [dir] [-- args]` | Builds and runs the project. Everything after `--` goes to the program |
 | `coil build [dir]` | Builds `build/<name>` |
 | `coil build [dir] --emit-cpp` | Stops after writing the generated C++ |
-| `coil check [dir]` | Reports errors without building |
+| `coil test [dir] [--tests <text>]` | [Runs the tests](testing.md), or those whose name contains the text |
+| `coil check [dir]` | Reports errors in `src/` and `test/` without building |
+| `coil lsp` | [Serves an editor](#editors) |
 | `coil lex <file.cl>...` | Prints the tokens of each file (for work on the compiler) |
 | `coil parse <file.cl>...` | Prints the syntax tree of each file (for work on the compiler) |
 | `coil --help`, `coil --version` | |
@@ -36,7 +42,8 @@ To pass arguments to a project in the current directory, write `coil run -- args
 `coil run . -- args`.
 
 `coil` itself exits with 1 for errors in your code, and 2 for a wrong command line or a
-directory that isn't a project. `coil run` exits with the program's own code.
+directory that isn't a project. `coil run` exits with the program's own code, and `coil test` with 1
+if a test failed.
 
 Messages from `coil` start with `[ERROR]`, `[WARNING:]` or `[INFO]`, in colour in a terminal.
 Set `NO_COLOR=1` to turn the colours off. Errors in your code start with their position
@@ -72,6 +79,27 @@ my-service/
   files under `src/`, `coil init` stops with an error. An existing `.gitignore` gets a line
   added.
 
+### Editors
+
+`coil lsp` is a language server: an editor starts it and speaks the
+[Language Server Protocol](https://microsoft.github.io/language-server-protocol/) with it over
+standard input and output. It gives the editor
+
+- errors and warnings while you type, also in `application.toml` and `application-<profile>.toml`
+- completion, with automatic imports, and the parameters of the method you are calling
+- the type or declaration of what is under the cursor, and go to definition
+
+Any editor with a language client can use it. In Neovim 0.11 or later:
+
+```lua
+vim.filetype.add({ extension = { cl = "coil" } })
+vim.lsp.config("coil", { cmd = { "coil", "lsp" }, filetypes = { "coil" }, root_markers = { "application.toml" } })
+vim.lsp.enable("coil")
+```
+
+A file outside a project's `src/` and `test/` is only checked for syntax errors. In a file with syntax
+errors, other errors are shown once those are fixed.
+
 ## `application.toml`
 
 The compiler reads these keys. All are optional.
@@ -84,7 +112,8 @@ The compiler reads these keys. All are optional.
 
 Every other section holds your application's own settings, which are compiled into the
 executable. [Configuration](applications.md#configuration) explains how to read and override
-them.
+them. Files named `application-<profile>.toml` have such settings only, for a
+[profile](applications.md#profiles).
 
 ```toml
 name = "shop"
@@ -96,6 +125,12 @@ port = 8080
 [shop]
 currency = "EUR"
 regions = ["eu", "us"]
+
+[[shop.warehouses]]
+city = "Oslo"
+
+[[shop.warehouses]]
+city = "Lyon"
 
 [logs]
 file = true
@@ -111,7 +146,7 @@ std = "C++17"
 ```
 
 Coil reads a subset of TOML: strings, integers, floats, booleans, single-line arrays of
-those, comments, and dotted or quoted keys. Inline tables, nested arrays, multi-line values
+those, comments, dotted or quoted keys, and `[tables]` and `[[arrays of tables]]`. Inline tables, nested arrays, multi-line values
 and dates are errors.
 
 ## Environment variables

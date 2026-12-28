@@ -1,0 +1,82 @@
+tests/sema/errors/test_classes/test/t/BadTest.cl:19:5: error: @MockBean needs a @CoilBootTest class
+   19 |     @MockBean
+      |     ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:25:17: error: @Test method 'isStatic' must not be static
+   25 |     static void isStatic() {}
+      |                 ^~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:28:10: error: @BeforeAll method 'notStatic' must be static
+   28 |     void notStatic() {}
+      |          ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:31:18: error: @Test method 'hidden' must not be private
+   31 |     private void hidden() {}
+      |                  ^~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:34:10: error: @Test method 'parameter' must have no parameters
+   34 |     void parameter(Int a) {}
+      |          ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:37:9: error: @Test method 'result' must return void
+   37 |     Int result() { return 1; }
+      |         ^~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:40:5: error: a method can be only one of @Test, @BeforeEach, @AfterEach, @BeforeAll and @AfterAll
+   40 |     @BeforeEach
+      |     ^~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:43:5: error: @Test takes no arguments
+   43 |     @Test("name")
+      |     ^~~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:46:5: error: @DisplayName on a method needs @Test
+   46 |     @DisplayName("helper")
+      |     ^~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:65:1: error: @ActiveProfiles needs @CoilBootTest
+   65 | @ActiveProfiles("a")
+      | ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:84:1: error: @CoilBootTest needs a test class of its own: not abstract, generic, an inner class, an enum, a record or a component
+   84 | @CoilBootTest
+      | ^~~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:110:1: error: annotation '@Test' cannot be used on a class
+  110 | @Test
+      | ^~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:55:22: error: cannot mock 'String': it is not a class
+   55 |         Mockito.mock(String.class);
+      |                      ^~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:56:22: error: '.class' is only supported for builtin types, dates, UUID and project classes, not 'List'
+   56 |         Mockito.mock(List.class);
+      |                      ^~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:57:22: error: cannot mock 't.Pair': it is a record
+   57 |         Mockito.mock(Pair.class);
+      |                      ^~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:58:22: error: cannot mock 't.Color': it is an enum
+   58 |         Mockito.mock(Color.class);
+      |                      ^~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:59:22: error: cannot mock 't.Box': it is generic
+   59 |         Mockito.mock(Box.class);
+      |                      ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:60:22: error: cannot mock 't.Main': it is the application
+   60 |         Mockito.mock(Main.class);
+      |                      ^~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:61:25: error: no overload of 'thenReturn' accepts (String); candidates: thenReturn(T), thenReturn(T, T...)
+   61 |         Mockito.when(1).thenReturn("x");
+      |                         ^~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:50:5: error: @DisplayName needs a name
+   50 |     @DisplayName
+      |     ^~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:18:7: error: test class 't.BadTest' needs a constructor without parameters
+   18 | class BadTest {
+      |       ^~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:71:42: error: @CoilBootTest(classes) takes the application's class, such as Main.class
+   71 | @CoilBootTest(properties = {"a", "b=c"}, classes = Real.class)
+      |                                          ^~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:77:15: error: @CoilBootTest has no argument 'web' (it takes value/properties, args or classes)
+   77 | @CoilBootTest(web = "x")
+      |               ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:93:13: error: Field 'missing' in 't.BeansTest' required a bean of type 't.Missing' that could not be found: application 't.Main' scans package 't' and its subpackages
+   93 |     private Missing missing;
+      |             ^~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:95:13: error: Field 'other' in 't.BeansTest' required a bean of type 't.Missing' that could not be found: application 't.Main' scans package 't' and its subpackages
+   95 |     private Missing other;
+      |             ^~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:96:5: error: @MockBean cannot replace what the library provides ('RestTestClient')
+   96 |     @MockBean
+      |     ^~~~~~~~~
+tests/sema/errors/test_classes/test/t/BadTest.cl:106:7: warning: test class 't.EmptyTest' has no @Test methods
+  106 | class EmptyTest {}
+      |       ^~~~~~~~~
+[ERROR] 26 errors

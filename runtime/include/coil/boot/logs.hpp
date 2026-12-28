@@ -329,6 +329,13 @@ inline void apply(const detail::State &s) { sink().configure(read_settings(s), t
 inline void install(bool has_application) {
     detail::State s;
     s.info = &app_info();
+    try {
+        detail::load_config(s);
+    } catch (const Panic &) {
+        if (!has_application) throw;
+        s.sources.clear(); // run() reports it, to the log of what is compiled in
+        detail::read_place(s, detail::config_place("classpath:/"), "", s.sources);
+    }
     sink().configure(read_settings(s), !has_application, std::time(nullptr));
     rt::log_writer() = &write_line;
     detail::apply_logs() = &apply;

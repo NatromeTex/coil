@@ -1,0 +1,14 @@
+m.MachineTest
+  ok    defaults
+  ok    overloads
+  ok    inherited
+  ok    equalByFields
+  ok    varargs
+  ok    guarded
+  ok    notMocked
+  ok    subclass
+  ok    interfaces
+  ok    assertions
+
+10 tests: 10 passed, 0 failed, 0 skipped
+--- exit 0

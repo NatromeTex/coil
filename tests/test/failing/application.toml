@@ -1,0 +1,5 @@
+name = "failing"
+version = "1.0"
+
+[logging.level]
+root = "WARN"

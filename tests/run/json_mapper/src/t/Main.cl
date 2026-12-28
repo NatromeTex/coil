@@ -145,6 +145,12 @@ public class Main {
             log.info("{}", e.getMessage().length() < 500);
         }
         try {
+            Pair<String, Int> pair = mapper.readValue("{\"first\":\"a\",\"second\":2}", new TypeReference<Pair<String, Int>>() {});
+            log.info("{} {}", pair, mapper.writeValueAsString(pair));
+        } catch (JsonProcessingException e) {
+            log.info("{}", e);
+        }
+        try {
             mapper.readValue(null, Movie.class);
         } catch (Exception e) {
             log.info("{}", e);

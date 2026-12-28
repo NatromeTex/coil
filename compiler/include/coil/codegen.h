@@ -12,6 +12,8 @@ typedef struct {
     const char *version;
     const ConfigProp *props;
     size_t prop_count;
+    const ConfigProfile *profiles; /* application-<profile>.toml */
+    size_t profile_count;
 } CodegenApp;
 
 /* Emits a single C++ translation unit for a checked program. It includes

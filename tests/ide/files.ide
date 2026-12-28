@@ -1,0 +1,52 @@
+== file shop/util/Text.cl
+module shop.util;
+
+public class Text {
+    public static String trim(String s) { return s.trim(); }
+}
+== file shop/Base.cl
+module shop;
+
+public abstract class Base {
+    protected Int hidden;
+    public abstract String shout(String word);
+    public static Int made = 0;
+}
+== file shop/Shape.cl
+module shop;
+
+public interface Shape {
+    Double area();
+    default String describe() { return "shape"; }
+}
+== file shop/Square.cl
+module shop;
+$$
+public class Square extends Base implements Shape {
+}
+== file shop/Main.cl
+entry shop.Main;
+
+public class Main {
+    static void main() {}
+}
+== complete @ entry |shop.Main
+== complete:sh @ module sh|op.util
+== complete import |
+== complete import shop.|
+== complete import shop.util.|
+== complete import coil.|
+== complete:Li import coil.util.Li|
+== complete @ class Square |extends
+== complete @ extends |Base
+== complete @ implements |Shape
+== complete @ abstract class Base {\n|
+== complete:Str @ String shout(Str|
+== complete @ String shout(String word|
+== complete @ protected Int hid|den
+== complete @ public class Te|xt
+== complete:hi public void f() { hi| }\n
+== complete @Get| 
+== complete:Get @Get|
+== complete:Get @Get|\nprivate Int y;
+== complete:Aut @Aut|

@@ -1,0 +1,80 @@
+f.DiskTest
+  ok    mocked
+
+f.FailTest
+  FAIL  helper
+        calls ==> expected: <1> but was: <2>
+        at test/f/FailTest.cl:14
+        Exception: after
+        at test/f/FailTest.cl:114
+  FAIL  thrown
+        NullPointerException: 's' is null
+        at test/f/FailTest.cl:27
+  FAIL  custom
+        IllegalStateException: broken
+        Caused by: RuntimeException: cause
+        at test/f/FailTest.cl:31
+  FAIL  sameText
+        expected: String<1> but was: Int<1>
+        at test/f/FailTest.cl:34
+  FAIL  numbers
+        array contents differ at index [1], expected: <2> but was: <3>
+        at test/f/FailTest.cl:44
+  FAIL  wrongException
+        Unexpected exception type thrown, expected: <IllegalStateException> but was: <IllegalArgumentException: other>
+        at test/f/FailTest.cl:49
+  FAIL  noException
+        should fail ==> Expected IllegalStateException to be thrown, but nothing was thrown.
+        at test/f/FailTest.cl:53
+  FAIL  all
+        Multiple Failures (2 failures)
+          AssertionError: expected: <true> but was: <false>
+          AssertionError: no
+        at test/f/FailTest.cl:57
+  FAIL  notInvoked
+        Wanted but not invoked: Paint.use(f.Point@3, [f.Point@4], GREEN); the interactions with this mock were:
+          Paint.use(f.Point@5, [f.Point@6], RED)
+        at test/f/FailTest.cl:65
+  FAIL  nested
+        Paint.use(f.Point@8, null, null): wanted 2 times, but it was 1 time
+        at test/f/FailTest.cl:77
+  FAIL  neverWanted
+        Never wanted: Paint.where(); but it was invoked 1 time
+        at test/f/FailTest.cl:84
+  FAIL  moreInteractions
+        No more interactions wanted here, but there was: Paint.where()
+        at test/f/FailTest.cl:91
+  FAIL  halfMatchers
+        InvalidUseOfMatchersException: 3 matchers expected, 1 recorded: when one argument of use(f.Point, List<f.Point>, f.Color) is a matcher, all must be (use eq(value))
+        at test/f/FailTest.cl:97
+  FAIL  notAMock
+        NotAMockException: Argument passed to verify() is of type f.Paint and is not a mock
+        at test/f/FailTest.cl:101
+  FAIL  notACall
+        MissingMethodInvocationException: when() requires an argument which has to be 'a method call on a mock', as in when(mock.find(1)).thenReturn(item)
+        at test/f/FailTest.cl:104
+  FAIL  wrongType
+        WrongTypeOfReturnValue: String cannot be returned by where() of mock Paint, which returns f.Point
+        at test/f/FailTest.cl:110
+
+f.MemoryTest
+  ok    real
+
+f.NoContextTest
+ERROR coil.boot.CoilApplication : Application run failed
+  FAIL  a
+        IllegalStateException: Failed to load ApplicationContext: BeanCreationException: Error creating bean with name 'needs': Injection of @Value field 'value' failed; IllegalArgumentException: Could not resolve placeholder 'must.be.set' in value "${must.be.set}"
+  FAIL  b
+        IllegalStateException: Failed to load ApplicationContext: BeanCreationException: Error creating bean with name 'needs': Injection of @Value field 'value' failed; IllegalArgumentException: Could not resolve placeholder 'must.be.set' in value "${must.be.set}"
+
+f.OffTest
+  skip  a: the whole class
+
+f.OrderTest
+  ok    x
+  skip  off: not today
+  skip  offToo
+  ok    inherited
+
+25 tests: 4 passed, 18 failed, 3 skipped
+--- exit 1

@@ -1,0 +1,346 @@
+== complete |
+replace 0
+3 field depth : Int
+3 method look() : void  insert=look()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 field secret : Int
+3 field title : String
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+5 keyword return
+5 keyword if
+5 keyword for
+5 keyword while
+5 keyword do
+5 keyword try
+5 keyword throw
+5 keyword var
+5 keyword final
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete depth.|
+replace 0
+5 field MAX_VALUE : Int
+5 field MIN_VALUE : Int
+5 method parseInt(String) : Int  insert=parseInt($0)
+5 method compare(Int, Int) : Int  insert=compare($0)
+3 method compareTo(Int) : Int  insert=compareTo($0)
+3 method equals(Int) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 method toString() : String  insert=toString()
+== complete Outer.|
+replace 0
+3 field title : String
+6 class Inner
+6 class Nested
+5 keyword class
+== complete new Outer.|
+replace 0
+6 class Inner  insert=Inner($0)
+6 class Nested  insert=Nested($0)
+== complete Inner i = new Inner(); i.|
+replace 0
+3 field depth : Int
+3 method look() : void  insert=look()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete Point p = Point.origin(); p.|
+replace 0
+5 method origin() : Point  insert=origin()
+3 method x() : Int  insert=x()
+3 method y() : Int  insert=y()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete Point.|
+replace 0
+3 method origin() : Point  insert=origin()
+5 keyword class
+== complete Point p = new |
+replace 0
+6 class Point : shop  insert=Point($0)
+9 class Text : shop.util  insert=Text($0)  import=\nimport shop.util.Text;\n
+7 class Outer : shop  insert=Outer($0)
+7 class Inner : shop  insert=Inner($0)
+7 class Nested : shop  insert=Nested($0)
+7 class Main : shop  insert=Main($0)
+7 class Int  insert=Int[$0]
+7 class Float  insert=Float[$0]
+7 class Double  insert=Double[$0]
+7 class Boolean  insert=Boolean[$0]
+7 class Char  insert=Char[$0]
+7 class String  insert=String[$0]
+(237 from coil)
+shop/Outer.cl:2:1 ''
+== complete Color c = Color.|
+replace 0
+2 constant RED : Color
+2 constant GREEN : Color
+2 constant BLUE : Color
+3 method values() : Color[]  insert=values()
+2 method valueOf(String) : Color  insert=valueOf($0)
+5 keyword class
+== complete Color c = Color.RED; c.|
+replace 0
+3 method code() : String  insert=code()
+5 method values() : Color[]  insert=values()
+5 method valueOf(String) : Color  insert=valueOf($0)
+3 method name() : String  insert=name()
+3 method ordinal() : Int  insert=ordinal()
+3 method compareTo(Color) : Int  insert=compareTo($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete Color c = Color.RED; switch (c) { case |
+replace 0
+0 constant RED : Color
+0 constant GREEN : Color
+0 constant BLUE : Color
+== complete Color c = Color.RED; switch (c) { case RED, |
+replace 0
+0 constant RED : Color
+0 constant GREEN : Color
+0 constant BLUE : Color
+== complete Color c = Color.RED; switch (c) { case RED -> {} case |
+replace 0
+0 constant RED : Color
+0 constant GREEN : Color
+0 constant BLUE : Color
+== complete Color c = Color.RED; String s = switch (c) { case | };
+replace 0
+0 constant RED : Color
+0 constant GREEN : Color
+0 constant BLUE : Color
+== complete Color[] all = Color.values(); all.|
+replace 0
+3 field length : Int
+3 method clone() : Color[]  insert=clone()
+3 method toString() : String  insert=toString()
+3 method hashCode() : Int  insert=hashCode()
+3 method equals(Object) : Boolean  insert=equals($0)
+== complete Object o = new Object(); if (o instanceof Point pt) { pt.|
+replace 0
+5 method origin() : Point  insert=origin()
+3 method x() : Int  insert=x()
+3 method y() : Int  insert=y()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete Object o = new Object(); if (o instanceof | 
+replace 0
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete Object o = new Object(); if (o instanceof Poi|) {}
+replace 3
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete try { } catch (Exception e) { e.|
+replace 0
+3 method getMessage() : String  insert=getMessage()
+3 method getCause() : Throwable  insert=getCause()
+3 method toString() : String  insert=toString()
+3 method printStackTrace() : void  insert=printStackTrace()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete try { } catch (|
+replace 0
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete:Ex try { } catch (Exception e) {} finally { } Ex|
+replace 2
+7 class Exception : coil.lang
+7 class ExecutionException : coil.lang
+9 class ExceptionHandlingConfigurer : coil.security  import=\nimport coil.security.ExceptionHandlingConfigurer;\n
+9 class ExceptionTranslationFilter : coil.security  import=\nimport coil.security.ExceptionTranslationFilter;\n
+shop/Outer.cl:2:1 ''
+== complete for (Int i = 0; i < 10; i++) { |
+replace 0
+1 variable i : Int
+3 field depth : Int
+3 method look() : void  insert=look()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 field secret : Int
+3 field title : String
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+5 keyword return
+5 keyword if
+5 keyword for
+5 keyword while
+5 keyword do
+5 keyword try
+5 keyword throw
+5 keyword var
+5 keyword final
+5 keyword break
+5 keyword continue
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete var v = new Point(1, 2); v.|
+replace 0
+5 method origin() : Point  insert=origin()
+3 method x() : Int  insert=x()
+3 method y() : Int  insert=y()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete:Te Te|
+replace 2
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+9 interface TextEncryptor : coil.security  import=\nimport coil.security.TextEncryptor;\n
+9 class TextMessage : coil.web.socket  import=\nimport coil.web.socket.TextMessage;\n
+9 interface TextWebSocketHandler : coil.web.socket  import=\nimport coil.web.socket.TextWebSocketHandler;\n
+shop/Outer.cl:2:1 ''
+== complete:Te Te| x = null;
+replace 2
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+9 interface TextEncryptor : coil.security  import=\nimport coil.security.TextEncryptor;\n
+9 class TextMessage : coil.web.socket  import=\nimport coil.web.socket.TextMessage;\n
+9 interface TextWebSocketHandler : coil.web.socket  import=\nimport coil.web.socket.TextWebSocketHandler;\n
+shop/Outer.cl:2:1 ''
+== complete (|
+replace 0
+3 field depth : Int
+3 method look() : void  insert=look()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+3 field secret : Int
+3 field title : String
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete Int[] a = new Int[3]; a.|
+replace 0
+3 field length : Int
+3 method clone() : Int[]  insert=clone()
+3 method toString() : String  insert=toString()
+3 method hashCode() : Int  insert=hashCode()
+3 method equals(Object) : Boolean  insert=equals($0)
+== complete Map<String, |
+replace 0
+7 enum Color : shop
+7 class Point : shop
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Outer : shop
+7 class Inner : shop
+7 class Nested : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+shop/Outer.cl:2:1 ''
+== complete:Str List<Str|
+replace 3
+7 class StringIndexOutOfBoundsException : coil.lang
+9 interface StringKeyGenerator : coil.security  import=\nimport coil.security.StringKeyGenerator;\n
+9 interface StreamingResponseBody : coil.web  import=\nimport coil.web.StreamingResponseBody;\n
+7 class String
+shop/Outer.cl:2:1 ''
+== complete shop.util.|
+replace 0
+6 class Text : shop.util
+== complete shop.util.Text.|
+replace 0
+3 method trim(String s) : String  insert=trim($0)
+5 keyword class

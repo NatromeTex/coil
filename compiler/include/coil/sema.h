@@ -67,15 +67,18 @@ typedef struct {
     const char *qualifier;           /* its folded name */
     const Annotation *value_ann;     /* a parameter's @Value */
     const char *builtin;  /* what the container makes for it (HttpSecurity, ...): a C++ expression */
+    const struct BeanDef *choices; /* @Profile decides which of these it is; then `bean` is NULL */
+    size_t choice_count;
 } Wire;
 
 /* A bean of an application's context: a scanned class, or a @Bean method's result. */
-typedef struct {
+typedef struct BeanDef {
     const char *name;
     ClassSym *cls;      /* the class, or the @Configuration class of `factory` */
     MethodSym *factory; /* a @Bean method; NULL for a class */
     Type type;          /* how it is stored */
     bool primary;       /* @Primary */
+    const char *profile; /* @Profile, the class's and the method's: an expression, or NULL */
     int visit;          /* dependency-cycle state */
 } BeanDef;
 
@@ -125,6 +128,7 @@ struct FieldSym {
     bool autowired;              /* @Autowired: shares the container's bean */
     bool shared;                 /* set by a constructor from a shared parameter: shares that bean */
     Wire wire;                   /* @Autowired: its bean */
+    const Annotation *mock_ann;  /* @MockBean: autowired, and its bean is a mock */
     bool changes;                /* a method other than constructors and @PostConstruct can change it */
     const char *const_text;      /* library String constants (MediaType): the value */
     /* Entities (coil.data): the annotations, and the column they describe. */
@@ -155,6 +159,7 @@ struct FieldSym {
     const EnumConstant *constant;
     MethodSym *constant_ctor; /* the constructor that creates it */
     bool component; /* a record's component */
+    bool bound;     /* of a class that `binds`: its setting fills it */
 };
 
 typedef enum {
@@ -176,6 +181,14 @@ typedef enum {
     LIB_BEAN,         /* coil.boot.Bean */
     LIB_PRIMARY,      /* coil.boot.Primary */
     LIB_QUALIFIER,    /* coil.boot.Qualifier */
+    LIB_PROFILE,      /* coil.boot.Profile */
+    LIB_CONFIG_PROPERTIES, /* coil.boot.ConfigurationProperties */
+    LIB_TEST,         /* coil.test.Test / BeforeEach / AfterEach / BeforeAll / AfterAll (TestRole) */
+    LIB_DISPLAY_NAME, /* coil.test.DisplayName */
+    LIB_DISABLED,     /* coil.test.Disabled */
+    LIB_BOOT_TEST,    /* coil.test.CoilBootTest */
+    LIB_ACTIVE_PROFILES, /* coil.test.ActiveProfiles */
+    LIB_MOCK_BEAN,    /* coil.test.MockBean */
     LIB_REST_CONTROLLER, /* coil.web.RestController */
     LIB_ROUTE,        /* coil.web.RouteMapping, coil.web.httpMethod.Get / Post / ... */
     LIB_CROSS_ORIGIN, /* coil.web.CrossOrigin */
@@ -215,6 +228,16 @@ typedef enum {
     LIB_CONSTRAINT,        /* coil.validation.NotNull, Size, ... */
     LIB_VALID,             /* coil.validation.Valid / Validated */
 } LibraryKind;
+
+/* What a method of a test class is to `coil test`. */
+typedef enum { TEST_NONE, TEST_CASE, TEST_BEFORE_EACH, TEST_AFTER_EACH, TEST_BEFORE_ALL, TEST_AFTER_ALL } TestRole;
+
+/* Names a test class or method, and says if it is off. */
+typedef struct {
+    const Annotation *name_ann, *disabled_ann; /* @DisplayName, @Disabled */
+    const char *name;                          /* folded; NULL: its own */
+    const char *disabled;                      /* why; "" without a reason; NULL: it is on */
+} TestInfo;
 
 /* How a handler method's parameter gets its value. */
 typedef enum {
@@ -349,6 +372,8 @@ struct MethodSym {
     const Annotation *primary_ann; /* @Primary on a @Bean method */
     const Annotation *autowired_ann; /* @Autowired on a constructor */
     const char *bean_name;         /* @Bean methods: the bean's name */
+    const Annotation *profile_ann; /* @Profile on a @Bean method */
+    const char *profile;           /* its expression, folded */
     /* Handler methods of a @RestController. */
     const Annotation **param_anns; /* per parameter: its coil.web annotation, or NULL */
     const Annotation *route_ann;   /* @Get, @RouteMapping, ... */
@@ -381,6 +406,8 @@ struct MethodSym {
     const char *checks_name;        /* that property's name */
     Checks *param_checks;           /* per parameter, or NULL */
     bool validated;                 /* a @Validated component's: they are checked on each call */
+    TestRole test_role;             /* of a test class */
+    TestInfo test;
 };
 
 /* "#order.owner" or "returnObject.owner" in a security expression: a
@@ -523,7 +550,25 @@ struct ClassSym {
     bool takes_security_errors;     /* a library class whose lambdas get an AuthenticationException, ... */
     bool lib_extendable;            /* a library class a project class may extend (OncePerRequestFilter) */
     const Annotation *primary_ann;  /* @Primary */
+    const Annotation *profile_ann;  /* @Profile */
+    const char *profile;            /* its expression, folded */
+    const Annotation *config_ann;   /* @ConfigurationProperties */
+    const char *config_prefix;      /* its prefix, folded */
+    bool binds;                     /* settings can fill its objects: coil_bind() */
     bool is_configuration;          /* @Configuration */
+    /* Tests: classes of the project's test/ directory. */
+    bool is_test;
+    const Annotation *boot_test_ann, *active_profiles_ann; /* @CoilBootTest, @ActiveProfiles */
+    TestInfo test;
+    ClassSym *test_app;             /* @CoilBootTest: the application whose beans it gets */
+    const char **test_settings;     /* key, value, key, value, ... */
+    size_t test_setting_count;      /* pairs */
+    const char **test_args;
+    size_t test_arg_count;
+    MethodSym **test_methods;       /* those with a role, superclasses' first; tests in order */
+    size_t test_method_count;
+    bool mocked;                    /* a test makes mocks of it: coil_mock_new() */
+    bool mock_hooks;                /* mocked, or a superclass of one: its methods ask the mock */
     const Annotation *entity_ann;   /* @Entity */
     const Annotation *table_ann;    /* @Table */
     const char *table;              /* entities: the table's name (SINGLE_TABLE: the root's) */
@@ -587,6 +632,7 @@ typedef struct AnonCapture {
 typedef struct {
     const CompilationUnit *unit;
     const char *rel_path; /* relative to the project's src/, '/'-separated */
+    bool is_test;         /* relative to its test/, instead */
 } SemaInput;
 
 typedef struct {
@@ -613,10 +659,85 @@ typedef struct {
     bool mvc_configurer; /* a class implements coil.web.WebMvcConfigurer */
     bool uses_jdbc; /* names JdbcTemplate, RowMapper or ResultSet */
     bool uses_validation; /* has constraints: classes get coil_validate() */
+    bool uses_binding; /* has @ConfigurationProperties classes */
+    bool has_tests;        /* there are test files: main() runs the tests */
+    bool uses_boot_tests;  /* has @CoilBootTest classes */
+    bool uses_test_client; /* names RestTestClient */
+    ClassSym **tests;      /* the test classes, by name */
+    size_t test_count;
 } Program;
 
 /* Returns true if no errors were reported. `out` is valid only on success. */
 bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, Program *out);
+
+/* Can a setting fill this field? (FieldSym.bound: one does.) */
+bool sema_binds_field(const FieldSym *f);
+
+/* ---- For editors (ide.c) -------------------------------------------------- */
+
+/* A .cl file as sema saw it: what its names can mean. */
+typedef struct {
+    const CompilationUnit *unit;
+    const char *package;
+    ClassSym **imports;
+    size_t import_count;
+    bool prelude;
+} SemaFile;
+
+typedef struct {
+    StrView name; /* a view into the source: where it is declared */
+    Type type;
+} SemaLocal;
+
+typedef enum {
+    PROBE_NONE,
+    PROBE_NAME,   /* a plain name in code */
+    PROBE_MEMBER, /* `type`.name */
+    PROBE_TYPE,   /* a type name */
+    PROBE_CASE,   /* a case label of a switch on `type` */
+} SemaProbeKind;
+
+/* What was in scope where sema checked the probed name. */
+typedef struct {
+    SemaProbeKind kind;
+    Type type;
+    ClassSym *cls;
+    bool is_static;
+    const SemaLocal *locals; /* in order of declaration */
+    size_t local_count;
+} SemaProbe;
+
+typedef struct {
+    /* In: a place in a source's text. The name that covers it is described in
+     * `hit`; then only the bodies of that file are checked, and nothing after. */
+    const char *probe;
+    const SourceFile *only;
+    /* Out. */
+    SemaProbe hit;
+    Arena *arena;
+    ClassSym **classes; /* all, with coil.lang's */
+    size_t class_count;
+    ClassSym **libs;
+    size_t lib_count;
+    SemaFile *files; /* those given, then coil.lang's */
+    size_t file_count;
+    ClassSym *builtins[TY_PARAM + 1];
+    ClassSym *object_cls, *array_cls, *comparable_cls;
+} SemaWorld;
+
+/* sema_check for an editor: also checks partial trees, and lambdas that
+ * nothing gives a type. `world` must be zero but for probe and only. */
+bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *diag, Program *out, SemaWorld *world);
+/* Makes `world` the one that the functions below work on. */
+void sema_use(const SemaWorld *world);
+/* t, from a member of `owner`, as seen through receiver type recv (which may
+ * be TY_ERROR), with the type arguments of generic method m (or NULL). */
+Type sema_type_in(Type t, const ClassSym *owner, Type recv, const MethodSym *m, const Type *margs);
+/* Whether X.class works for c. */
+bool sema_class_literal(const ClassSym *c);
+bool sema_assignable(Type from, Type to);
+/* Can code in class `from` use a member of `owner` with `mods`? */
+bool sema_accessible(ClassSym *from, ClassSym *owner, unsigned mods);
 
 /* "Int", "String", "coil.Logger", ... */
 const char *type_name(Type t);

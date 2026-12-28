@@ -1,0 +1,67 @@
+tests/sema/errors/profile_config/src/t/Main.cl:14:1: error: @Profile cannot be used on the @Application class: it always runs
+   14 | @Profile("dev")
+      | ^~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:25:1: error: duplicate annotation '@Profile'
+   25 | @Profile("prod")
+      | ^~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:44:1: error: @Profile is only supported on a component, or a @Bean method
+   44 | @Profile("dev")
+      | ^~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:46:5: error: @Profile on a method needs @Bean
+   46 |     @Profile("x")
+      |     ^~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:49:5: error: annotation '@Profile' cannot be used on a field
+   49 |     @Profile("x")
+      |     ^~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:67:5: error: annotation '@ConfigurationProperties' cannot be used on a method
+   67 |     @ConfigurationProperties("x")
+      |     ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:82:1: error: @ConfigurationProperties needs a class or a record whose objects the container can create, and 't.Face' is an interface
+   82 | @ConfigurationProperties("a")
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:85:1: error: @ConfigurationProperties needs a class or a record whose objects the container can create, and 't.Abstract' is abstract
+   85 | @ConfigurationProperties("a")
+      | ^~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:29:1: error: @Profile takes profiles: @Profile("dev"), @Profile("!prod") or @Profile({"dev", "test"})
+   29 | @Profile
+      | ^~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:33:10: error: malformed profile expression "a & b | c": it has names, '!', '&', '|' and parentheses, which '&' and '|' need to mix
+   33 | @Profile("a & b | c")
+      |          ^~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:37:17: error: malformed profile expression "(open": it has names, '!', '&', '|' and parentheses, which '&' and '|' need to mix
+   37 | @Profile({"ok", "(open"})
+      |                 ^~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:41:10: error: @Profile argument must be a constant String (a literal or a static final String)
+   41 | @Profile(1)
+      |          ^
+tests/sema/errors/profile_config/src/t/Main.cl:56:14: error: malformed profile expression "": it has names, '!', '&', '|' and parentheses, which '&' and '|' need to mix
+   56 |     @Profile("")
+      |              ^~
+tests/sema/errors/profile_config/src/t/Main.cl:73:1: error: @ConfigurationProperties needs the settings' prefix, in lower case with '-' between words: @ConfigurationProperties("app.mail-server")
+   73 | @ConfigurationProperties
+      | ^~~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:76:26: error: @ConfigurationProperties needs the settings' prefix, in lower case with '-' between words: @ConfigurationProperties("app.mail-server")
+   76 | @ConfigurationProperties("App.Mail")
+      |                          ^~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:79:26: error: @ConfigurationProperties needs the settings' prefix, in lower case with '-' between words: @ConfigurationProperties("app.mail-server")
+   79 | @ConfigurationProperties("a.")
+      |                          ^~~~
+tests/sema/errors/profile_config/src/t/Main.cl:95:24: error: settings cannot be made into 't.NeedsArg'; use a builtin type, an enum, a Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those
+   95 | record Types(NoArg ok, NeedsArg bad, Map<Int, String> keys, List<NeedsArg> list, Object any, Plain plain) {}
+      |                        ^~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:95:38: error: settings cannot be made into 'Map<Int, String>'; use a builtin type, an enum, a Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those
+   95 | record Types(NoArg ok, NeedsArg bad, Map<Int, String> keys, List<NeedsArg> list, Object any, Plain plain) {}
+      |                                      ^~~~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:95:61: error: settings cannot be made into 'List<t.NeedsArg>'; use a builtin type, an enum, a Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those
+   95 | record Types(NoArg ok, NeedsArg bad, Map<Int, String> keys, List<NeedsArg> list, Object any, Plain plain) {}
+      |                                                             ^~~~~~~~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:95:82: error: settings cannot be made into 'Object'; use a builtin type, an enum, a Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those
+   95 | record Types(NoArg ok, NeedsArg bad, Map<Int, String> keys, List<NeedsArg> list, Object any, Plain plain) {}
+      |                                                                                  ^~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:100:13: error: settings cannot be made into 't.NeedsArg'; use a builtin type, an enum, a Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those
+  100 |     private NeedsArg shown;
+      |             ^~~~~~~~
+tests/sema/errors/profile_config/src/t/Main.cl:18:13: error: Field 'later' in 't.Main' required a bean of type 't.Later' that could not be found: application 't.Main' scans package 't' and its subpackages
+   18 |     private Later later;
+      |             ^~~~~
+[ERROR] 22 errors

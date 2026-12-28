@@ -4,10 +4,16 @@
 #include <string.h>
 
 #include "coil/source.h"
+#include "../../runtime/include/coil/boot/profile.h"
 
 typedef enum { VAL_STRING, VAL_INT, VAL_FLOAT, VAL_BOOL, VAL_ARRAY } ValueKind;
 
 typedef Vec(char *) StrVec;
+
+typedef struct {
+    const char *name;
+    size_t count;
+} TableCount;
 
 typedef struct {
     const SourceFile *src;
@@ -15,7 +21,9 @@ typedef struct {
     Diag *diag;
     AppConfig *cfg;
     bool ok;
-    StrView section;
+    const char *section; /* "server", "servers[1]" */
+    bool profile;        /* the file is a profile's */
+    Vec(TableCount) tables; /* those of [[name]] headers */
     /* keys seen so far, "section.key", for duplicate detection */
     StrVec seen;
     Vec(ConfigProp) props;
@@ -301,6 +309,12 @@ static void store(Loader *l, const char *full, size_t key_off, size_t key_len, V
 
     bool root = strchr(full, '.') == NULL;
     bool compiler_owned = root || strncmp(full, "compiler.", 9) == 0;
+    if (l->profile && (compiler_owned || strncmp(full, "coil.profiles.", 14) == 0)) {
+        diag_at(l->diag, DIAG_ERROR, l->src, key_off, key_len, "'%s' cannot be in a profile's file; it belongs in "
+                "application.toml", full);
+        l->ok = false;
+        return;
+    }
     if (!compiler_owned) {
         /* Application settings ([server], [database], ...) become properties. */
         if (strncmp(full, "logs.", 5) == 0) check_logs(l, full, key_off, key_len, kind, value, value_off, value_len);
@@ -509,25 +523,39 @@ static void parse_line(Loader *l, size_t i, size_t end) {
 
     if (s[i] == '[') {
         size_t open = i++;
+        bool array = i < end && s[i] == '[';
+        if (array) i++;
         skip_ws(s, &i, end);
         size_t name_start = i;
         while (i < end && (is_bare_key_char(s[i]) || s[i] == '.')) i++;
         size_t name_end = i;
         skip_ws(s, &i, end);
-        if (name_end == name_start || i >= end || s[i] != ']') {
+        if (name_end == name_start || i >= end || s[i] != ']' || (array && (i + 1 >= end || s[i + 1] != ']'))) {
             err(l, open, end - open, "malformed table header", none);
             return;
         }
-        l->section.ptr = s + name_start;
-        l->section.len = name_end - name_start;
-        expect_line_end(l, i + 1, end);
+        const char *name = arena_strndup(l->arena, s + name_start, name_end - name_start);
+        l->section = name;
+        if (array) {
+            /* [[servers]]: servers[0], then servers[1], ... */
+            size_t t = 0;
+            while (t < l->tables.len && strcmp(l->tables.items[t].name, name) != 0) t++;
+            if (t == l->tables.len) {
+                TableCount first = {name, 0};
+                vec_push(&l->tables, first);
+            }
+            StrBuf b = {0};
+            sb_printf(&b, "%s[%zu]", name, l->tables.items[t].count++);
+            l->section = arena_strdup(l->arena, b.data);
+            sb_free(&b);
+        }
+        expect_line_end(l, i + (array ? 2 : 1), end);
         return;
     }
 
     size_t key_start = i;
     StrBuf full = {0};
-    sb_append_sv(&full, l->section);
-    if (l->section.len) sb_append(&full, ".");
+    if (l->section) sb_printf(&full, "%s.", l->section);
     if (!scan_key(l, &i, end, &full)) {
         sb_free(&full);
         return;
@@ -546,6 +574,49 @@ static void parse_line(Loader *l, size_t i, size_t end) {
     sb_free(&full);
 }
 
+static const char *file_name(const char *path) {
+    const char *name = path;
+    for (const char *p = path; *p; p++) {
+        if (*p == '/' || *p == '\\') name = p + 1;
+    }
+    return name;
+}
+
+char *config_profile_of(const char *name) {
+    size_t n = strlen(name);
+    if (n < 18 || strncmp(name, "application-", 12) != 0 || strcmp(name + n - 5, ".toml") != 0) return NULL;
+    char *profile = xstrdup(name + 12);
+    profile[n - 17] = '\0';
+    if (coil_profile_name(profile)) return profile;
+    free(profile);
+    return NULL;
+}
+
+static bool load(const SourceFile *src, Arena *arena, Diag *diag, AppConfig *out) {
+    Loader l = {0};
+    l.src = src;
+    l.arena = arena;
+    l.diag = diag;
+    l.cfg = out;
+    l.ok = true;
+    char *profile = config_profile_of(file_name(src->path));
+    l.profile = profile != NULL;
+    free(profile);
+    for (unsigned line = 1; line <= src->line_count; line++) {
+        StrView text = source_line(src, line);
+        size_t start = (size_t)(text.ptr - src->text);
+        parse_line(&l, start, start + text.len);
+    }
+    if (!l.profile) finish_logs(&l); /* else application.toml has the rest */
+    out->props = arena_memdup(arena, l.props.items, l.props.len * sizeof *l.props.items);
+    out->prop_count = l.props.len;
+    vec_free(&l.seen);
+    vec_free(&l.tables);
+    vec_free(&l.props);
+    if (!out->cxx_std) out->cxx_std = "c++17";
+    return l.ok;
+}
+
 bool config_load(const char *path, Arena *arena, Diag *diag, AppConfig *out) {
     memset(out, 0, sizeof *out);
     SourceFile *src = arena_alloc(arena, sizeof *src);
@@ -554,22 +625,12 @@ bool config_load(const char *path, Arena *arena, Diag *diag, AppConfig *out) {
         diag_plain(diag, DIAG_ERROR, "cannot read '%s': %s", path, strerror(e));
         return false;
     }
-    Loader l = {0};
-    l.src = src;
-    l.arena = arena;
-    l.diag = diag;
-    l.cfg = out;
-    l.ok = true;
-    for (unsigned line = 1; line <= src->line_count; line++) {
-        StrView text = source_line(src, line);
-        size_t start = (size_t)(text.ptr - src->text);
-        parse_line(&l, start, start + text.len);
-    }
-    finish_logs(&l);
-    out->props = arena_memdup(arena, l.props.items, l.props.len * sizeof *l.props.items);
-    out->prop_count = l.props.len;
-    vec_free(&l.seen);
-    vec_free(&l.props);
-    if (!out->cxx_std) out->cxx_std = "c++17";
-    return l.ok;
+    return load(src, arena, diag, out);
+}
+
+bool config_load_text(const char *path, const char *text, size_t len, Arena *arena, Diag *diag, AppConfig *out) {
+    memset(out, 0, sizeof *out);
+    SourceFile *src = arena_alloc(arena, sizeof *src);
+    source_from_text(src, arena, path, text, len);
+    return load(src, arena, diag, out);
 }

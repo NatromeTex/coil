@@ -1,6 +1,7 @@
 #include "coil/sema.h"
 
 #include "../../runtime/include/coil/boot/cron.h"
+#include "../../runtime/include/coil/boot/profile.h"
 #include "../../runtime/include/coil/validation/regex.h"
 
 #include "coil/json.h"
@@ -29,6 +30,7 @@ struct FileScope {
     const char *package; /* from the directory: "hello", "" for src/ itself */
     StrView stem;        /* file name without ".cl" */
     bool prelude;        /* coil.lang's exception classes (prelude.c) */
+    bool is_test;        /* under test/ */
     ImportBinding *imports;
     size_t import_count;
 };
@@ -108,6 +110,8 @@ typedef struct {
     ClassSym *io_exc_cls, *limit_exc_cls; /* what coil.web.socket throws */
     bool prelude_used;          /* the project names an exception class */
     bool uses_validation;       /* it has constraints */
+    bool uses_binding;          /* it has @ConfigurationProperties classes */
+    bool uses_test_client;      /* a test names RestTestClient */
     LocalVec locals;
     MethodSym *tp_method;  /* generic method whose type parameters are in scope */
     unsigned next_local_id;
@@ -125,6 +129,7 @@ typedef struct {
     const ClassSym *method_security_cls;
     bool pre_post_enabled, secured_enabled, jsr250_enabled;
     Vec(const Annotation *) security_warned; /* method security annotations already warned about */
+    SemaWorld *world; /* checking for an editor; else NULL */
 } Sema;
 
 /* Types built during checking (substitutions) live in this arena. */
@@ -409,6 +414,7 @@ static ClassSym *note_class(Sema *S, ClassSym *c) {
         mark_used(S, S->json_exc_cls); /* the runtime throws it */
     }
     if (c->needs_client && !S->file->prelude) S->uses_client = S->uses_json = true;
+    if (c->needs_client && !strncmp(c->qualified, "coil.test.", 10)) S->uses_test_client = true;
     if (c->needs_tasks && !S->file->prelude) {
         S->uses_tasks = true;
         mark_used(S, S->rejected_exc_cls); /* the runtime throws it */
@@ -490,6 +496,7 @@ static ClassSym *lookup_class_name(Sema *S, const FileScope *f, StrView name) {
 /* A dotted class name: fully qualified, or a member class of a class in
  * scope (Map.Entry with Map imported). */
 static ClassSym *lookup_qualname_class(Sema *S, const QualName *q) {
+    if (!q->count) return NULL; /* after a syntax error */
     if (q->count == 1) return lookup_class_name(S, S->file, q->parts[0]);
     ClassSym *c = find_class(S, qualname_str(S, q));
     if (c) return note_class(S, c);
@@ -509,6 +516,28 @@ static ClassSym *lookup_qualname_class(Sema *S, const QualName *q) {
 static Type set_type(Expr *e, Type t) {
     e->type = t;
     return t;
+}
+
+static bool is_probe(const Sema *S, StrView name) {
+    const char *p = S->world ? S->world->probe : NULL;
+    return p && name.ptr && p >= name.ptr && p < name.ptr + name.len;
+}
+
+/* The editor's cursor is on the name being checked: note what is in scope. */
+static void probe_hit(Sema *S, SemaProbeKind kind, Type t) {
+    SemaProbe *h = &S->world->hit;
+    if (h->kind != PROBE_NONE && h->type.kind != TY_ERROR) return;
+    SemaLocal *locals = arena_alloc(S->arena, (S->locals.len + 1) * sizeof *locals);
+    for (size_t i = 0; i < S->locals.len; i++) {
+        locals[i].name = S->locals.items[i].name;
+        locals[i].type = S->locals.items[i].type;
+    }
+    h->kind = kind;
+    h->type = t;
+    h->cls = S->cls;
+    h->is_static = S->is_static;
+    h->locals = locals;
+    h->local_count = S->locals.len;
 }
 
 static bool is_static_field(const FieldSym *f) { return (f->modifiers & MOD_STATIC) != 0; }
@@ -655,6 +684,10 @@ static Type resolve_type(Sema *S, const TypeRef *t) {
 
 static Type resolve_type_base(Sema *S, const TypeRef *t) {
     Type out;
+    if (!t->name.count) return ty(TY_ERROR); /* after a syntax error */
+    for (size_t i = 0; S->world && i < t->name.count; i++) {
+        if (is_probe(S, t->name.parts[i])) probe_hit(S, PROBE_TYPE, ty(TY_ERROR));
+    }
     if (t->name.count == 1 && lookup_tparam(S, t->name.parts[0], &out)) {
         if (t->arg_count) {
             error(S, t->span, "type parameter '" SV_FMT "' does not take type arguments", SV_ARG(t->name.parts[0]));
@@ -1061,6 +1094,7 @@ static void note_anon_capture(Sema *S, Expr *e, const Local *l) {
         v->as.name = l->name;
         v->ref = REF_LOCAL;
         v->local_id = l->id;
+        v->local_decl = l->name.ptr;
         v->anon_capture = a->prev && l->lambda < a->prev->depth;
         v->shared = l->shared && !v->anon_capture; /* the anonymous object keeps a copy */
         set_type(v, l->type);
@@ -1073,9 +1107,14 @@ static void note_anon_capture(Sema *S, Expr *e, const Local *l) {
 }
 
 static Type check_member(Sema *S, Expr *e);
+static size_t qualified_super(Sema *S, Expr *sup, bool interfaces);
 
 static Type check_name(Sema *S, Expr *e) {
     StrView name = e->as.name;
+    if (is_probe(S, name)) {
+        probe_hit(S, PROBE_NAME, ty(TY_ERROR));
+        return set_type(e, ty(TY_ERROR));
+    }
     Local *l = find_local(S, name);
     if (l) {
         if (S->lambda_depth && l->lambda < S->lambda_depth && !capture_ok(S, l, e->span)) {
@@ -1083,6 +1122,7 @@ static Type check_name(Sema *S, Expr *e) {
         }
         e->ref = REF_LOCAL;
         e->local_id = l->id;
+        e->local_decl = l->name.ptr;
         e->shared = l->shared;
         if (S->anon && l->lambda < S->anon->depth) {
             note_anon_capture(S, e, l);
@@ -1206,12 +1246,24 @@ static Type check_member(Sema *S, Expr *e) {
     StrView name = e->as.member.name;
     Span nsp = e->as.member.name_span;
     if (e->as.member.object->kind == EXPR_SUPER) {
+        if (is_probe(S, name) && S->cls->superclass) {
+            Type st = *S->cls->superclass;
+            if (e->as.member.object->as.super_.qual) { /* A.super.name */
+                size_t at = qualified_super(S, e->as.member.object, true);
+                if (at != (size_t)-1) st = S->cls->supers[at];
+            }
+            probe_hit(S, PROBE_MEMBER, st);
+        }
         error(S, e->span, "'super." SV_FMT "' is not supported; fields are inherited, so use '" SV_FMT "'",
               SV_ARG(name), SV_ARG(name));
         return set_type(e, ty(TY_ERROR));
     }
     Type ot = builtin_type_as_class(S, e->as.member.object) ? e->as.member.object->type
                                                             : check_expr(S, e->as.member.object);
+    if (is_probe(S, name)) {
+        probe_hit(S, PROBE_MEMBER, ot);
+        return set_type(e, ty(TY_ERROR));
+    }
     if (ot.kind == TY_ERROR) return set_type(e, ot);
     if (ot.kind == TY_PARAM) {
         error(S, nsp, "type parameter '%s' has no fields; it is not known to be a class with field '" SV_FMT "'",
@@ -1535,6 +1587,7 @@ static bool more_specific(const Cand *a, const Cand *b, bool var) {
 typedef Vec(Cand) CandVec;
 
 static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret);
+static void loose_lambdas(Sema *S, Expr **exprs, size_t n);
 
 /* After choosing c: checks the lambda arguments against their parameter
  * types, binding the method type parameters their results determine. */
@@ -1599,6 +1652,37 @@ static bool method_bounds_ok(Sema *S, const Cand *c, Span sp) {
         }
     }
     return true;
+}
+
+static void mute(void *ctx, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
+                 const char *message) {
+    (void)ctx, (void)level, (void)src, (void)offset, (void)length, (void)message;
+}
+
+/* For an editor: no overload fits (the call is being typed), but the bodies of
+ * its lambdas should still be checked, with the parameter types of the method
+ * that is most likely meant. Says nothing: the call was reported. */
+static void typed_lambdas(Sema *S, const MethodVec *cands, Type recv, const Type *args, Expr **arg_exprs,
+                          size_t argc) {
+    MethodSym *best = NULL;
+    for (size_t i = 0; i < cands->len; i++) {
+        MethodSym *m = cands->items[i];
+        if (!best || (best->param_count != argc && m->param_count == argc)) best = m;
+    }
+    Diag quiet = {0}, *saved = S->diag;
+    quiet.sink = mute;
+    size_t mark = S->thrown.len;
+    for (size_t i = 0; best && i < argc && i < best->param_count; i++) {
+        if (args[i].kind != TY_LAMBDA) continue;
+        Type pt = best->params[i];
+        if (recv.kind != TY_ERROR) pt = subst(pt, best->owner, owner_args(recv, best->owner));
+        if (pt.kind != TY_OBJECT || !pt.cls->is_functional) continue;
+        S->diag = &quiet;
+        check_lambda(S, arg_exprs[i], pt, true);
+        S->diag = saved;
+    }
+    S->thrown.len = mark;
+    loose_lambdas(S, arg_exprs, argc);
 }
 
 /* Picks the overload of `name` among `list` for the given arguments, or
@@ -1713,6 +1797,7 @@ static bool resolve_in(Sema *S, MethodSym **list, size_t n, StrView name, Span s
         sb_free(&names);
     }
 done:
+    if (!found && S->world) typed_lambdas(S, &cands, recv, args, arg_exprs, argc);
     vec_free(&cands);
     vec_free(&fits);
     return found;
@@ -1901,10 +1986,19 @@ static Type check_this_call(Sema *S, Expr *e) {
 static bool is_value_class(const ClassSym *c) {
     static const char *const values[] = {"Object", "Date", "DateTime", "Instant", "Duration", "UUID",
                                          "JsonNode", "ObjectNode", "ArrayNode"};
-    for (size_t i = 0; c->library != LIB_NONE && i < sizeof values / sizeof *values; i++) {
+    for (size_t i = 0; c->library != LIB_NONE && c->display && i < sizeof values / sizeof *values; i++) {
         if (strcmp(c->display, values[i]) == 0) return true;
     }
     return false;
+}
+
+static bool is_filter_class(const ClassSym *c) {
+    return c->library != LIB_NONE && strncmp(c->qualified, "coil.security.", 14) == 0 && strlen(c->qualified) > 6 &&
+           strcmp(c->qualified + strlen(c->qualified) - 6, "Filter") == 0;
+}
+
+bool sema_class_literal(const ClassSym *c) {
+    return c->library == LIB_NONE || c->library == LIB_BUILTIN || is_value_class(c) || is_filter_class(c);
 }
 
 /* X.class: a Class<X>. */
@@ -1933,9 +2027,7 @@ static Type check_class_lit(Sema *S, Expr *e) {
         error(S, t->span, "cannot find class '%s'", path ? path : "?");
         return set_type(e, ty(TY_ERROR));
     }
-    bool filter_class = c->library != LIB_NONE && strncmp(c->qualified, "coil.security.", 14) == 0 &&
-                        strlen(c->qualified) > 6 && strcmp(c->qualified + strlen(c->qualified) - 6, "Filter") == 0;
-    if (c->library != LIB_NONE && !filter_class && !is_value_class(c)) {
+    if (c->library != LIB_NONE && !is_filter_class(c) && !is_value_class(c)) {
         error(S, e->span, "'.class' is only supported for builtin types, dates, UUID and project classes, not '%s'", class_label(c));
         return set_type(e, ty(TY_ERROR));
     }
@@ -1946,6 +2038,30 @@ static Type check_class_lit(Sema *S, Expr *e) {
     c->class_lit_used = true;
     Type arg = ty_cls(TY_OBJECT, c);
     return set_type(e, ty_generic(S->class_cls, &arg, 1));
+}
+
+/* A test makes mocks of t: its methods, and its superclasses', ask the mock. */
+static bool mark_mocked(Sema *S, Type t, const FileScope *file, Span span) {
+    if (t.kind == TY_ERROR) return false;
+    ClassSym *c = t.kind == TY_OBJECT ? t.cls : NULL;
+    const char *why = !c                                         ? "it is not a class"
+                      : c->library != LIB_NONE || c->prelude     ? "it is not a class of the project"
+                      : c->is_enum                               ? "it is an enum"
+                      : c->is_record                             ? "it is a record"
+                      : c->is_throwable                          ? "it is an exception class"
+                      : c->is_inner || c->is_anon                ? "it is an inner class"
+                      : c->tparam_count                          ? "it is generic"
+                      : c->is_application                        ? "it is the application"
+                                                                 : NULL;
+    if (why) {
+        error_in(S, file, span, "cannot mock '%s': %s", type_name(t), why);
+        return false;
+    }
+    c->mocked = true;
+    for (ClassSym *s = c; s && !s->is_interface; s = s->superclass ? s->superclass->cls : NULL) {
+        if (s->library == LIB_NONE) s->mock_hooks = true;
+    }
+    return true;
 }
 
 /* new C(args) */
@@ -2435,6 +2551,7 @@ static Type check_call(Sema *S, Expr *e) {
             break;
         }
     }
+    if (callee->kind == EXPR_NAME && is_probe(S, callee->as.name)) probe_hit(S, PROBE_NAME, ty(TY_ERROR));
     if (callee->kind == EXPR_NAME) {
         name = callee->as.name;
         if (has_method(S->cls, name)) {
@@ -2482,6 +2599,7 @@ static Type check_call(Sema *S, Expr *e) {
         } else {
             ot = builtin_type_as_class(S, object) ? object->type : check_expr(S, object);
         }
+        if (is_probe(S, name)) probe_hit(S, PROBE_MEMBER, ot);
         Type orecv;
         ClassSym *oc = ot.kind == TY_ERROR ? NULL : receiver_class(S, ot, name, &orecv);
         if (ot.kind == TY_ERROR) {
@@ -2513,6 +2631,8 @@ static Type check_call(Sema *S, Expr *e) {
         Span where = callee->kind == EXPR_MEMBER ? nsp : e->span;
         const Type *expect = S->expect_expr == e ? &S->expect : NULL;
         found = resolve_in(S, ms, n, name, where, recv, expect, types, args->items, args->count, &r);
+    } else {
+        loose_lambdas(S, args->items, args->count);
     }
     free(types);
     if (!found) return set_type(e, ty(TY_ERROR));
@@ -2548,6 +2668,9 @@ static Type check_call(Sema *S, Expr *e) {
                   "'%s' has none", type_name(el));
             return set_type(e, ty(TY_ERROR));
         }
+    }
+    if (r.margs && sv_eq_cstr(name, "mock") && strcmp(target->qualified, "coil.test.Mockito") == 0) {
+        mark_mocked(S, r.margs[0], S->file, args->items[0]->span);
     }
     if (target == S->coil_app_cls && sv_eq_cstr(name, "run") && r.targs) {
         Type app = r.targs[0];
@@ -2980,7 +3103,7 @@ static bool has_arity(Sema *S, const Expr *path, StrView name, size_t n, bool wa
         c = builtin_class(S, bt);
     } else {
         const char *p = expr_path(S, path);
-        c = strchr(p, '.') ? find_class(S, p) : lookup_class_name(S, S->file, sv_from_cstr(p));
+        c = !p ? NULL : strchr(p, '.') ? find_class(S, p) : lookup_class_name(S, S->file, sv_from_cstr(p));
     }
     if (!c) return false;
     size_t cnt;
@@ -3063,12 +3186,77 @@ static Expr *lower_mref(Sema *S, Expr *e, size_t arity) {
     return lam;
 }
 
+/* For an editor: checks the bodies of lambdas that have no type, with
+ * parameters of unknown type (or their declared one). */
+static void loose_lambdas(Sema *S, Expr **exprs, size_t n) {
+    for (size_t i = 0; S->world && i < n; i++) {
+        Expr *e = exprs[i];
+        if (e->kind != EXPR_LAMBDA || e->as.lambda.info) continue;
+        Diag quiet = {0}, *saved_diag = S->diag;
+        quiet.sink = mute;
+        S->diag = &quiet;
+        LambdaInfo *li = ZNEW(S, LambdaInfo);
+        MethodSym *ms = ZNEW(S, MethodSym);
+        ms->kind = MK_LAMBDA;
+        ms->name = sv_from_cstr("lambda");
+        ms->ret = li->ret = ty(TY_ERROR);
+        li->infer_ret = true;
+        li->inferred = ty(TY_VOID);
+        ms->lambda = li;
+        ms->owner = S->cls;
+        li->sym = ms;
+        size_t mark = S->locals.len, thrown = S->thrown.len, labels = S->label_base;
+        MethodSym *saved_m = S->method;
+        LambdaInfo *saved_l = S->lambda;
+        FieldSym *saved_f = S->field;
+        unsigned saved_loop = S->loop_depth, saved_break = S->break_depth;
+        struct YieldCtx *saved_yield = S->yield;
+        const Expr *saved_ee = S->expect_expr;
+        Type saved_et = S->expect;
+        for (size_t k = 0; k < e->as.lambda.param_count; k++) {
+            const LambdaParam *lp = &e->as.lambda.params[k];
+            Local l = {0};
+            l.name = lp->name;
+            l.type = lp->type ? resolve_type(S, lp->type) : ty(TY_ERROR);
+            l.lambda = S->lambda_depth + 1;
+            vec_push(&S->locals, l);
+        }
+        S->method = ms;
+        S->lambda = li;
+        S->field = NULL;
+        S->loop_depth = S->break_depth = 0;
+        S->label_base = S->labels.len;
+        S->yield = NULL;
+        S->expect_expr = NULL;
+        S->lambda_depth++;
+        if (e->as.lambda.expr) check_expr(S, e->as.lambda.expr);
+        else if (e->as.lambda.block) check_stmt(S, e->as.lambda.block);
+        S->lambda_depth--;
+        S->locals.len = mark;
+        S->thrown.len = thrown;
+        S->label_base = labels;
+        S->method = saved_m;
+        S->lambda = saved_l;
+        S->field = saved_f;
+        S->loop_depth = saved_loop;
+        S->break_depth = saved_break;
+        S->yield = saved_yield;
+        S->expect_expr = saved_ee;
+        S->expect = saved_et;
+        S->diag = saved_diag;
+    }
+}
+
 /* Checks a lambda (or method reference) against its target type. Returns
  * the target, or with infer_ret the type its body produces (the target's
  * result mentions a type parameter still being inferred). */
 static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
-    if (target.kind == TY_ERROR) return set_type(e, target);
+    if (target.kind == TY_ERROR) {
+        loose_lambdas(S, &e, 1);
+        return set_type(e, target);
+    }
     if (target.kind != TY_OBJECT || !target.cls->is_functional) {
+        loose_lambdas(S, &e, 1);
         error(S, e->span, "a %s needs a functional interface type (an interface with one abstract method), not '%s'",
               e->kind == EXPR_LAMBDA ? "lambda" : "method reference", type_name(target));
         return set_type(e, ty(TY_ERROR));
@@ -3086,6 +3274,7 @@ static Type check_lambda(Sema *S, Expr *e, Type target, bool infer_ret) {
     if (n != sam->param_count) {
         error(S, e->span, "lambda has %zu parameter%s, but '%s' takes %zu", n, n == 1 ? "" : "s",
               signature(S, sam), sam->param_count);
+        loose_lambdas(S, &e, 1);
         return set_type(e, ty(TY_ERROR));
     }
     const Type *targs = owner_args(target, sam->owner);
@@ -3390,6 +3579,7 @@ static Type infer_var(Sema *S, Stmt *s) {
         return ty(TY_ERROR);
     }
     if (t.kind == TY_LAMBDA) {
+        loose_lambdas(S, &init, 1);
         error(S, init->span, "'var' cannot take its type from a %s; write the interface it implements",
               init->kind == EXPR_METHOD_REF ? "method reference" : "lambda");
         return ty(TY_ERROR);
@@ -3495,6 +3685,11 @@ static void check_case_label(Sema *S, SwitchBody *sw, Expr *l) {
         return;
     }
     Type sel = sw->sel;
+    if (l->kind == EXPR_NAME && is_probe(S, l->as.name)) {
+        probe_hit(S, PROBE_CASE, sel);
+        set_type(l, ty(TY_ERROR));
+        return;
+    }
     if (is_enum_type(sel)) {
         /* case RED, or case Color.RED */
         FieldSym *f = NULL;
@@ -4240,6 +4435,7 @@ static const char *const environment_members[] = {
     "String getProperty(String)", "String getProperty(String, String)", "Boolean containsProperty(String)",
     "String getRequiredProperty(String)", "String resolvePlaceholders(String)",
     "String resolveRequiredPlaceholders(String)",
+    "List<String> getActiveProfiles()", "List<String> getDefaultProfiles()", "Boolean matchesProfiles(String...)",
     "String toString()", "Int hashCode()", "Boolean equals(Environment)", NULL,
 };
 
@@ -4953,6 +5149,134 @@ static const LibDef client_defs[] = {
 #undef CLIENT_CLASS
 #undef SPEC_MEMBERS
 #undef CLIENT
+
+/* coil.test (runtime/include/coil/test/): JUnit's assertions, Mockito, and
+ * Spring's RestTestClient. */
+#define TEST_CLASS(NAME, MEMBERS) \
+    {NAME, NAME, "coil.test." NAME, "::coil::test::" NAME, {0}, 0, NULL, false, MEMBERS, false, NULL, false}
+#define TEST_STATIC(NAME, MEMBERS) \
+    {NAME, NAME, "coil.test." NAME, "::coil::test::" NAME, {0}, 0, NULL, true, MEMBERS, true, NULL, false}
+static const char *const executable_members[] = {"abstract void execute() throws Throwable", NULL};
+static const char *const assertions_members[] = {
+    "static void assertEquals(Object, Object)", "static void assertEquals(Object, Object, String)",
+    "static void assertEquals(Double, Double, Double)", "static void assertEquals(Double, Double, Double, String)",
+    "static void assertNotEquals(Object, Object)", "static void assertNotEquals(Object, Object, String)",
+    "static <T> void assertArrayEquals(Array<T>, Array<T>)",
+    "static void assertTrue(Boolean)", "static void assertTrue(Boolean, String)",
+    "static void assertFalse(Boolean)", "static void assertFalse(Boolean, String)",
+    "static void assertNull(Object)", "static void assertNull(Object, String)",
+    "static void assertNotNull(Object)", "static void assertNotNull(Object, String)",
+    "static <T> T assertInstanceOf(Class<T>, Object)",
+    "static <T> T assertThrows(Class<T>, Executable)", "static <T> T assertThrows(Class<T>, Executable, String)",
+    "static void assertDoesNotThrow(Executable)", "static void assertDoesNotThrow(Executable, String)",
+    "static void assertAll(Executable...)", "static void fail()", "static void fail(String)", NULL,
+};
+static const char *const answer_members[] = {"abstract Object answer(InvocationOnMock) throws Throwable", NULL};
+static const char *const invocation_members[] = {
+    "Object getArgument(Int)", "<T> T getArgument(Int, Class<T>)", "List<Object> getArguments()", "String getMethodName()", NULL,
+};
+static const char *const stubbing_members[] = {
+    "OngoingStubbing<T> thenReturn(T)", "OngoingStubbing<T> thenReturn(T, T...)", "OngoingStubbing<T> thenThrow(Throwable)",
+    "OngoingStubbing<T> thenAnswer(Answer)", NULL,
+};
+static const char *const stubber_members[] = {
+    "<T> T when(T)", "Stubber doReturn(Object)", "Stubber doNothing()", "Stubber doThrow(Throwable)", "Stubber doAnswer(Answer)",
+    NULL,
+};
+static const char *const verification_members[] = {NULL};
+#define MATCHER_MEMBERS                                                                                              \
+    "static null any()", "static <T> T any(Class<T>)", "static Int anyInt()", "static Double anyDouble()",           \
+        "static Float anyFloat()", "static Boolean anyBoolean()", "static Char anyChar()", "static String anyString()", \
+        "static null isNull()", "static null notNull()", "static <T> T eq(T)",                                       \
+        "static <T> T argThat(Class<T>, Predicate<T>)", "static String startsWith(String)",                          \
+        "static String endsWith(String)", "static String contains(String)"
+static const char *const matchers_members[] = {MATCHER_MEMBERS, NULL};
+static const char *const mockito_members[] = {
+    "static <T> T mock(Class<T>)", "static <T> OngoingStubbing<T> when(T)", "static Stubber doReturn(Object)",
+    "static Stubber doNothing()", "static Stubber doThrow(Throwable)", "static Stubber doAnswer(Answer)",
+    "static <T> T verify(T)", "static <T> T verify(T, VerificationMode)", "static VerificationMode times(Int)",
+    "static VerificationMode never()", "static VerificationMode atLeastOnce()", "static VerificationMode atLeast(Int)",
+    "static VerificationMode atMost(Int)", "static <T> void verifyNoInteractions(T)",
+    "static <T> void verifyNoMoreInteractions(T)", "static <T> void reset(T)", MATCHER_MEMBERS, NULL,
+};
+static const char *const captor_members[] = {
+    "static ArgumentCaptor<T> forClass(Class<T>)", "T capture()", "T getValue()", "List<T> getAllValues()", NULL,
+};
+static const LibDef test_defs[] = {
+    {"Executable", "Executable", "coil.test.Executable", "::coil::test::Executable", {0}, 0, NULL, true, executable_members,
+     false, NULL, true},
+    TEST_STATIC("Assertions", assertions_members),
+    TEST_CLASS("InvocationOnMock", invocation_members),
+    {"Answer", "Answer", "coil.test.Answer", "::coil::test::Answer", {0}, 0, NULL, true, answer_members, false, NULL, true},
+    {"OngoingStubbing", "OngoingStubbing", "coil.test.OngoingStubbing", "::coil::test::OngoingStubbing", {"T"}, 1, NULL,
+     false, stubbing_members, false, NULL, false},
+    TEST_CLASS("Stubber", stubber_members),
+    TEST_CLASS("VerificationMode", verification_members),
+    TEST_STATIC("ArgumentMatchers", matchers_members),
+    {"ArgumentCaptor", "ArgumentCaptor", "coil.test.ArgumentCaptor", "::coil::test::ArgumentCaptor", {"T"}, 1, NULL, false,
+     captor_members, false, NULL, false},
+    TEST_STATIC("Mockito", mockito_members),
+};
+
+#define TC "RestTestClient"
+static const char *const test_client_members[] = {
+    TC ".RequestSpec get()", TC ".RequestSpec head()", TC ".RequestSpec post()", TC ".RequestSpec put()",
+    TC ".RequestSpec patch()", TC ".RequestSpec delete()", TC ".RequestSpec options()", NULL,
+};
+static const char *const test_request_members[] = {
+    TC ".RequestSpec uri(String, Object...)", TC ".RequestSpec header(String, String...)", TC ".RequestSpec accept(String)",
+    TC ".RequestSpec contentType(String)", TC ".RequestSpec cookie(String, String)", TC ".RequestSpec basicAuth(String, String)",
+    TC ".RequestSpec body(Object)", TC ".ResponseSpec exchange()", NULL,
+};
+static const char *const test_response_members[] = {
+    TC ".StatusAssertions expectStatus()", TC ".HeaderAssertions expectHeader()", TC ".BodyContentSpec expectBody()",
+    "<T> " TC ".BodySpec<T> expectBody(Class<T>)", "<T> " TC ".BodySpec<List<T>> expectBodyList(Class<T>)", NULL,
+};
+static const char *const test_status_members[] = {
+    TC ".ResponseSpec isEqualTo(Int)", TC ".ResponseSpec isOk()", TC ".ResponseSpec isCreated()", TC ".ResponseSpec isAccepted()",
+    TC ".ResponseSpec isNoContent()", TC ".ResponseSpec isBadRequest()", TC ".ResponseSpec isUnauthorized()",
+    TC ".ResponseSpec isForbidden()", TC ".ResponseSpec isNotFound()", TC ".ResponseSpec is2xxSuccessful()",
+    TC ".ResponseSpec is3xxRedirection()", TC ".ResponseSpec is4xxClientError()", TC ".ResponseSpec is5xxServerError()", NULL,
+};
+static const char *const test_header_members[] = {
+    TC ".ResponseSpec valueEquals(String, String)", TC ".ResponseSpec exists(String)", TC ".ResponseSpec doesNotExist(String)",
+    TC ".ResponseSpec contentType(String)", NULL,
+};
+static const char *const test_body_members[] = {
+    TC ".BodySpec<T> isEqualTo(T)", TC ".ExchangeResult<T> returnResult()", NULL,
+};
+static const char *const test_content_members[] = {
+    TC ".ExchangeResult<String> isEmpty()", TC ".BodyContentSpec json(String)", TC ".BodyContentSpec json(String, Boolean)",
+    TC ".JsonPathAssertions jsonPath(String)", TC ".ExchangeResult<String> returnResult()", NULL,
+};
+static const char *const test_json_members[] = {
+    TC ".BodyContentSpec isEqualTo(Object)", TC ".BodyContentSpec exists()", TC ".BodyContentSpec doesNotExist()",
+    TC ".BodyContentSpec isArray()", TC ".BodyContentSpec isEmpty()", TC ".BodyContentSpec isNotEmpty()",
+    TC ".BodyContentSpec hasSize(Int)", NULL,
+};
+static const char *const test_result_members[] = {
+    "Int getStatus()", "String getResponseHeader(String)", "T getResponseBody()", NULL,
+};
+#define TEST_PART(NAME, MEMBERS) \
+    {TC "." NAME, NAME, "coil.test." TC "." NAME, "::coil::test::" NAME, {0}, 0, NULL, false, MEMBERS, false, NULL, false}
+#define TEST_PART_OF(NAME, MEMBERS) \
+    {TC "." NAME, NAME, "coil.test." TC "." NAME, "::coil::test::" NAME, {"T"}, 1, NULL, false, MEMBERS, false, NULL, false}
+static const LibDef test_client_defs[] = {
+    TEST_CLASS(TC, test_client_members),
+    TEST_PART("RequestSpec", test_request_members),
+    TEST_PART("ResponseSpec", test_response_members),
+    TEST_PART("StatusAssertions", test_status_members),
+    TEST_PART("HeaderAssertions", test_header_members),
+    TEST_PART_OF("BodySpec", test_body_members),
+    TEST_PART("BodyContentSpec", test_content_members),
+    TEST_PART("JsonPathAssertions", test_json_members),
+    TEST_PART_OF("ExchangeResult", test_result_members),
+};
+#undef TEST_PART
+#undef TEST_PART_OF
+#undef TEST_CLASS
+#undef TEST_STATIC
+#undef TC
 
 /* coil.web.socket (runtime/include/coil/web/websocket.hpp). A "shared"
  * parameter takes the bean itself, not a copy. */
@@ -5905,6 +6229,18 @@ static const struct {
     {"coil.boot.Bean", LIB_BEAN},
     {"coil.boot.Primary", LIB_PRIMARY},
     {"coil.boot.Qualifier", LIB_QUALIFIER},
+    {"coil.boot.Profile", LIB_PROFILE},
+    {"coil.boot.ConfigurationProperties", LIB_CONFIG_PROPERTIES},
+    {"coil.test.Test", LIB_TEST},
+    {"coil.test.BeforeEach", LIB_TEST},
+    {"coil.test.AfterEach", LIB_TEST},
+    {"coil.test.BeforeAll", LIB_TEST},
+    {"coil.test.AfterAll", LIB_TEST},
+    {"coil.test.DisplayName", LIB_DISPLAY_NAME},
+    {"coil.test.Disabled", LIB_DISABLED},
+    {"coil.test.CoilBootTest", LIB_BOOT_TEST},
+    {"coil.test.ActiveProfiles", LIB_ACTIVE_PROFILES},
+    {"coil.test.MockBean", LIB_MOCK_BEAN},
     {"coil.web.RestController", LIB_REST_CONTROLLER},
     {"coil.web.RouteMapping", LIB_ROUTE},
     {"coil.web.CrossOrigin", LIB_CROSS_ORIGIN},
@@ -6087,6 +6423,7 @@ static Type sig_type(SigParser *sp) {
         }
     }
     if (sv_eq_cstr(w, "void")) return ty(TY_VOID);
+    if (sv_eq_cstr(w, "null")) return ty(TY_NULL); /* any(): goes with every type */
     if (builtin_type(w, &t)) return t;
     ClassSym *c = sv_eq_cstr(w, "Array") ? array_class : NULL;
     for (size_t i = 0; i < sp->S->libs.len && !c; i++) {
@@ -6276,7 +6613,7 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
         c->needs_data = defs == data_defs && (strcmp(d->display, "JdbcTemplate") == 0 || strcmp(d->display, "RowMapper") == 0 ||
                                               strcmp(d->display, "ResultSet") == 0);
         c->needs_json = defs == json_defs;
-        c->needs_client = defs == client_defs;
+        c->needs_client = defs == client_defs || defs == test_client_defs;
         c->needs_tasks = defs == task_defs;
         c->needs_websocket = defs == socket_defs;
         c->needs_concurrent = defs == concurrent_defs && strcmp(d->display, "CompletableFuture") == 0;
@@ -6715,7 +7052,7 @@ static void declare_class(Sema *S, FileScope *f, ClassDecl *d, ClassSym *outer, 
     } else {
         sb_printf(&q, "%s%s" SV_FMT, f->package, f->package[0] ? "." : "", SV_ARG(d->name));
     }
-    c->qualified = arena_strdup(S->arena, q.data);
+    c->qualified = arena_strdup(S->arena, q.data ? q.data : ""); /* "": no name, at the root */
     sb_free(&q);
     if (outer) {
         StrBuf b = {0};
@@ -6803,9 +7140,11 @@ static void declare_class(Sema *S, FileScope *f, ClassDecl *d, ClassSym *outer, 
     }
     ClassSym *dup = find_class(S, c->qualified);
     if (dup && dup->decl) {
-        error(S, d->name_span, "duplicate class '%s' (also declared in src/%s)", c->qualified, dup->file->rel_path);
+        error(S, d->name_span, "duplicate class '%s' (also declared in %s/%s)", c->qualified,
+              dup->file->is_test ? "test" : "src", dup->file->rel_path);
         return;
     }
+    c->is_test = f->is_test;
     vec_push(&S->classes, c);
 
     if (!outer && entry_class->ptr && sv_eq(*entry_class, d->name)) {
@@ -6840,7 +7179,7 @@ static void declare_file(Sema *S, FileScope *f) {
     f->stem.len = strlen(base) - 3; /* ".cl" */
 
     if (f->package[0] == '\0') {
-        error(S, start_of_file(), "source files must be inside a package directory under src/");
+        error(S, start_of_file(), "source files must be inside a package directory under %s/", f->is_test ? "test" : "src");
     } else if (f->prelude) {
         /* coil.lang itself */
     } else if (strcmp(f->package, "coil") == 0 || strncmp(f->package, "coil.", 5) == 0) {
@@ -6869,8 +7208,8 @@ static void declare_file(Sema *S, FileScope *f) {
             p.count = pkg_parts;
             const char *declared = qualname_str(S, &p);
             if (strcmp(declared, f->package) != 0) {
-                error(S, h->span, "package '%s' does not match the file's directory 'src/%s'",
-                      declared, slash ? arena_strndup(S->arena, f->rel_path, (size_t)(slash - f->rel_path)) : "");
+                error(S, h->span, "package '%s' does not match the file's directory '%s/%s'",
+                      declared, f->is_test ? "test" : "src", slash ? arena_strndup(S->arena, f->rel_path, (size_t)(slash - f->rel_path)) : "");
             }
         }
     }
@@ -6903,6 +7242,10 @@ static void resolve_imports(Sema *S, FileScope *f) {
             } else {
                 error(S, imp->name.span, "cannot find class '%s'", q);
             }
+            continue;
+        }
+        if (c->library != LIB_NONE && strncmp(q, "coil.test.", 10) == 0 && !f->is_test) {
+            error(S, imp->name.span, "'%s' is only for tests: files under the project's test/ directory", q);
             continue;
         }
         if (c->library == LIB_NONE && !c->is_public && strcmp(c->package, f->package) != 0) {
@@ -7109,6 +7452,7 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
         }
         for (size_t i = 0; i < sizeof annotation_defs / sizeof annotation_defs[0] && !hint; i++) {
             const char *q = annotation_defs[i].qualified, *simple = strrchr(q, '.') + 1;
+            if (strncmp(q, "coil.test.", 10) == 0 && !S->file->is_test) continue;
             if (strcmp(simple, name) == 0) hint = arena_strndup(S->arena, q, (size_t)(simple - q));
         }
         if (hint) {
@@ -7135,7 +7479,8 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
                          : sv_eq_cstr(arg->name, "joinColumns") || sv_eq_cstr(arg->name, "inverseJoinColumns") ||
                                sv_eq_cstr(arg->name, "uniqueConstraints");
         if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN ||
-             c->library == LIB_EXCEPTION_HANDLER) &&
+             c->library == LIB_EXCEPTION_HANDLER || c->library == LIB_PROFILE ||
+             c->library == LIB_BOOT_TEST || c->library == LIB_ACTIVE_PROFILES) &&
             arg->is_list) {
             continue;
         }
@@ -7770,6 +8115,32 @@ static bool check_method_security(Sema *S, const ClassSym *c, const MethodSym *m
     return true;
 }
 
+/* @Test and the methods around tests, as JUnit checks them. */
+static void check_test_method(Sema *S, const ClassSym *c, MethodSym *m, const Annotation *a) {
+    static const char *const names[] = {"Test", "BeforeEach", "AfterEach", "BeforeAll", "AfterAll"};
+    const char *an = arena_strndup(S->arena, annotation_simple(a).ptr, annotation_simple(a).len);
+    TestRole role = TEST_NONE;
+    for (int i = 0; i < 5; i++) role = strcmp(an, names[i]) == 0 ? (TestRole)(TEST_CASE + i) : role;
+    bool all = role == TEST_BEFORE_ALL || role == TEST_AFTER_ALL;
+    Span at = m->decl->name_span;
+    if (c->is_interface || c->is_enum || c->is_record || c->is_inner || c->tparam_count) {
+        error(S, at, "@%s method '" SV_FMT "' must be in a class of its own: not an interface, enum, record, generic or inner "
+              "class", an, SV_ARG(m->name));
+    } else if (all != is_static_method(m)) {
+        error(S, at, "@%s method '" SV_FMT "' must %sbe static", an, SV_ARG(m->name), all ? "" : "not ");
+    } else if (m->modifiers & MOD_PRIVATE) {
+        error(S, at, "@%s method '" SV_FMT "' must not be private", an, SV_ARG(m->name));
+    } else if (m->is_abstract) {
+        error(S, at, "@%s method '" SV_FMT "' must not be abstract", an, SV_ARG(m->name));
+    } else if (m->param_count) {
+        error(S, at, "@%s method '" SV_FMT "' must have no parameters", an, SV_ARG(m->name));
+    } else if (m->ret.kind != TY_VOID) {
+        error(S, at, "@%s method '" SV_FMT "' must return void", an, SV_ARG(m->name));
+    } else {
+        m->test_role = role;
+    }
+}
+
 static void check_autowired_field(Sema *S, ClassSym *c, FieldSym *f, const Annotation *a, bool has_value) {
     if (!needs_component(S, c, a, "the container injects its fields")) return;
     if (a->arg_count) {
@@ -7806,8 +8177,8 @@ static void check_bean_method(Sema *S, ClassSym *c, MethodSym *m, const Annotati
     } else if (m->ret.kind == TY_ERROR) {
         /* reported */
     } else if (m->ret.kind != TY_OBJECT) {
-        error(S, m->decl->type->span, "@Bean method '" SV_FMT "' must return an object, not '%s'", SV_ARG(m->name),
-              type_name(m->ret));
+        error(S, m->decl->type ? m->decl->type->span : m->decl->name_span, /* NULL: void */
+              "@Bean method '" SV_FMT "' must return an object, not '%s'", SV_ARG(m->name), type_name(m->ret));
     } else {
         m->bean_ann = a;
     }
@@ -8051,6 +8422,21 @@ static void declare_members(Sema *S, ClassSym *c) {
             c->is_configuration = sv_eq_cstr(annotation_simple(a), "Configuration");
             continue;
         }
+        if (k == LIB_BOOT_TEST || k == LIB_ACTIVE_PROFILES || k == LIB_DISPLAY_NAME || k == LIB_DISABLED) {
+            const Annotation **slot = k == LIB_BOOT_TEST         ? &c->boot_test_ann
+                                      : k == LIB_ACTIVE_PROFILES ? &c->active_profiles_ann
+                                      : k == LIB_DISPLAY_NAME    ? &c->test.name_ann
+                                                                 : &c->test.disabled_ann;
+            if (*slot) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            *slot = a;
+            continue;
+        }
+        if (k == LIB_PROFILE || k == LIB_CONFIG_PROPERTIES) {
+            const Annotation **slot = k == LIB_PROFILE ? &c->profile_ann : &c->config_ann;
+            if (*slot) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            *slot = a;
+            continue;
+        }
         if (k == LIB_PRIMARY) {
             if (a->arg_count) error(S, a->span, "@Primary takes no arguments");
             if (c->primary_ann) error(S, a->span, "duplicate annotation '@Primary'");
@@ -8121,7 +8507,8 @@ static void declare_members(Sema *S, ClassSym *c) {
             k == LIB_JOIN_TABLE || k == LIB_EMBEDDED || k == LIB_OVERRIDES || k == LIB_JDBC_TYPE ||
             k == LIB_JSON_IGNORE || k == LIB_JSON_PROPERTY || k == LIB_JSON_ALIAS ||
             k == LIB_BEAN || k == LIB_QUALIFIER || k == LIB_AUTH_PRINCIPAL || k == LIB_PAGEABLE_DEFAULT || k == LIB_EXCEPTION_HANDLER ||
-            k == LIB_CONSTRAINT || k == LIB_VALID || k == LIB_UNIQUE_CONSTRAINT || k == LIB_INDEX || k == LIB_ASYNC) {
+            k == LIB_CONSTRAINT || k == LIB_VALID || k == LIB_UNIQUE_CONSTRAINT || k == LIB_INDEX || k == LIB_ASYNC ||
+            k == LIB_TEST || k == LIB_MOCK_BEAN) {
             error(S, a->span, "annotation '@%s' cannot be used on a class", qualname_str(S, &a->name));
             continue;
         }
@@ -8144,6 +8531,44 @@ static void declare_members(Sema *S, ClassSym *c) {
     }
     if (c->prefix_ann && !c->is_controller) {
         error(S, c->prefix_ann->span, "@RouteMapping on a class needs @RestController");
+    }
+    if (c->boot_test_ann) {
+        /* The container injects its fields, but it is a bean of no application. */
+        if (c->is_abstract || c->is_enum || c->is_record || c->is_inner || c->tparam_count || c->is_application ||
+            c->is_component || c->config_ann) {
+            error(S, c->boot_test_ann->span, "@CoilBootTest needs a test class of its own: not abstract, generic, an inner "
+                  "class, an enum, a record or a component");
+            c->boot_test_ann = NULL;
+        } else {
+            c->is_component = true;
+        }
+    }
+    if (c->active_profiles_ann && !c->boot_test_ann) {
+        error(S, c->active_profiles_ann->span, "@ActiveProfiles needs @CoilBootTest");
+        c->active_profiles_ann = NULL;
+    }
+    if (c->config_ann) {
+        /* Its object is a bean, without @Component too, as Spring's
+         * @ConfigurationPropertiesScan has it. */
+        if (c->is_interface || c->is_enum || c->is_abstract || c->is_inner || c->tparam_count || c->is_application) {
+            error(S, c->config_ann->span, "@ConfigurationProperties needs a class or a record whose objects the "
+                  "container can create, and '%s' is %s", c->qualified,
+                  c->is_interface     ? "an interface"
+                  : c->is_enum        ? "an enum"
+                  : c->is_abstract    ? "abstract"
+                  : c->is_inner       ? "an inner class (make it static)"
+                  : c->is_application ? "the @Application class"
+                                      : "generic");
+            c->config_ann = NULL;
+        } else {
+            c->is_component = true;
+        }
+    }
+    if (c->profile_ann && !c->is_component && !c->is_repository) {
+        error(S, c->profile_ann->span, c->is_application
+              ? "@Profile cannot be used on the @Application class: it always runs"
+              : "@Profile is only supported on a component, or a @Bean method");
+        c->profile_ann = NULL;
     }
     if (c->primary_ann && !c->is_component && !c->is_repository) {
         error(S, c->primary_ann->span, "@Primary is only supported on a component, or a @Bean method");
@@ -8178,7 +8603,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
                          *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *post_security = NULL, *cross_origin = NULL,
-                         *handles = NULL, *status = NULL, *async = NULL;
+                         *handles = NULL, *status = NULL, *async = NULL, *profile = NULL, *mock_bean = NULL, *test = NULL;
+        TestInfo test_info = {0};
         const Annotation *embedded = NULL, *json_type = NULL;
         Vec(const Annotation *) overrides = {0};
         JsonInfo json = {0};
@@ -8212,6 +8638,18 @@ static void declare_members(Sema *S, ClassSym *c) {
                 if (async) error(S, a->span, "duplicate annotation '@%s'", an);
                 if (a->arg_count) error(S, a->span, "@Async takes no arguments");
                 async = a;
+            } else if (lk == LIB_MOCK_BEAN && m->kind == MEMBER_FIELD) {
+                if (mock_bean) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (a->arg_count) error(S, a->span, "@MockBean takes no arguments; use @Qualifier to name the bean");
+                mock_bean = a;
+            } else if (lk == LIB_TEST && m->kind == MEMBER_METHOD) {
+                if (test) error(S, a->span, "a method can be only one of @Test, @BeforeEach, @AfterEach, @BeforeAll and @AfterAll");
+                if (a->arg_count) error(S, a->span, "@%s takes no arguments", an);
+                test = a;
+            } else if ((lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED) && m->kind == MEMBER_METHOD) {
+                const Annotation **slot = lk == LIB_DISPLAY_NAME ? &test_info.name_ann : &test_info.disabled_ann;
+                if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
+                *slot = a;
             } else if (lk == LIB_AUTOWIRED && m->kind == MEMBER_FIELD) {
                 if (autowired) error(S, a->span, "duplicate annotation '@%s'", an);
                 autowired = a;
@@ -8226,6 +8664,9 @@ static void declare_members(Sema *S, ClassSym *c) {
                 const Annotation **slot = lk == LIB_BEAN ? &bean : &primary;
                 if (*slot) error(S, a->span, "duplicate annotation '@%s'", an);
                 *slot = a;
+            } else if (lk == LIB_PROFILE && m->kind == MEMBER_METHOD) {
+                if (profile) error(S, a->span, "duplicate annotation '@%s'", an);
+                profile = a;
             } else if (lk == LIB_OVERRIDE && m->kind == MEMBER_METHOD) {
                 if (override_ann) error(S, a->span, "duplicate annotation '@%s'", an);
                 if (a->arg_count) error(S, a->span, "@Override takes no arguments");
@@ -8306,7 +8747,9 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_JSON_ALIAS || lk == LIB_SCHEDULED || lk == LIB_BEAN || lk == LIB_PRIMARY ||
                        lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN ||
                        lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS ||
-                       lk == LIB_UNIQUE_CONSTRAINT || lk == LIB_INDEX) {
+                       lk == LIB_UNIQUE_CONSTRAINT || lk == LIB_INDEX || lk == LIB_PROFILE ||
+                       lk == LIB_CONFIG_PROPERTIES || lk == LIB_TEST || lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED ||
+                       lk == LIB_BOOT_TEST || lk == LIB_ACTIVE_PROFILES || lk == LIB_MOCK_BEAN) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
             } else {
@@ -8402,6 +8845,12 @@ static void declare_members(Sema *S, ClassSym *c) {
                       "constraints on a static field are never checked");
             }
             if (value_ann) check_value_field(S, c, f, value_ann);
+            if (mock_bean && !c->boot_test_ann) {
+                error(S, mock_bean->span, "@MockBean needs a @CoilBootTest class");
+            } else if (mock_bean) {
+                f->mock_ann = mock_bean;
+                autowired = mock_bean;
+            }
             if (autowired) check_autowired_field(S, c, f, autowired, value_ann != NULL);
             if (qualifier && !autowired) {
                 error(S, qualifier->span, "@Qualifier on a field needs @Autowired");
@@ -8447,6 +8896,12 @@ static void declare_members(Sema *S, ClassSym *c) {
                 S->uses_tasks = true;
                 mark_used(S, S->rejected_exc_cls);
             }
+            if (test) check_test_method(S, c, ms, test);
+            ms->test = test_info;
+            if ((test_info.name_ann || test_info.disabled_ann) && ms->test_role != TEST_CASE && !test) {
+                const Annotation *a = test_info.name_ann ? test_info.name_ann : test_info.disabled_ann;
+                error(S, a->span, "@%s on a method needs @Test", qualname_str(S, &a->name));
+            }
             if (bean) check_bean_method(S, c, ms, bean);
             if (primary && !ms->bean_ann) {
                 if (bean) {
@@ -8458,6 +8913,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                 if (primary->arg_count) error(S, primary->span, "@Primary takes no arguments");
                 ms->primary_ann = primary;
             }
+            if (profile && ms->bean_ann) ms->profile_ann = profile;
+            else if (profile && !bean) error(S, profile->span, "@Profile on a method needs @Bean");
             if ((m->modifiers & MOD_SYNCHRONIZED) && ms->is_abstract) {
                 error(S, m->name_span, "%s method '" SV_FMT "' cannot be 'synchronized'",
                       c->is_interface ? "interface" : "abstract", SV_ARG(m->name));
@@ -8468,7 +8925,9 @@ static void declare_members(Sema *S, ClassSym *c) {
             ms->modifying_ann = modifying;
             if (transactional) {
                 if (check_transactional(S, c, ms, transactional)) ms->transactional_ann = transactional;
-            } else if (all_transactional && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) && !ms->is_abstract &&
+            } else if (all_transactional && ms->test_role == TEST_CASE) {
+                ms->transactional_ann = c->transactional_ann;
+            } else if (all_transactional && !ms->test_role && (ms->modifiers & MOD_PUBLIC) && !is_static_method(ms) && !ms->is_abstract &&
                        !post && !pre) {
                 ms->transactional_ann = c->transactional_ann; /* like Spring's proxies: the public methods */
             }
@@ -8546,7 +9005,7 @@ static void declare_members(Sema *S, ClassSym *c) {
         vec_push(&ctors, m);
     }
     for (size_t k = 0; k < ctors.len; k++) ctors.items[k]->overload = (unsigned)k + 1;
-    if (is_bean_class(c) && !c->is_repository) {
+    if (is_bean_class(c) && !c->is_repository && !(c->config_ann && c->is_record)) { /* those: from the settings */
         /* Like Spring: the @Autowired constructor, else the only one, else
          * the no-argument one. The application class is a bean too. */
         for (size_t k = 0; k < ctors.len; k++) {
@@ -8933,7 +9392,7 @@ static void link_class(Sema *S, ClassSym *c) {
     }
     if (bridges.len) {
         MethodSym **all = arena_alloc(S->arena, (c->method_count + bridges.len) * sizeof *all);
-        memcpy(all, c->methods, c->method_count * sizeof *all);
+        if (c->method_count) memcpy(all, c->methods, c->method_count * sizeof *all);
         memcpy(all + c->method_count, bridges.items, bridges.len * sizeof *all);
         c->methods = all;
         c->method_count += bridges.len;
@@ -11678,6 +12137,114 @@ static void fold_method_security(Sema *S, MethodSym *m, const Annotation **slot)
     if (!n) error(S, a->span, "@%s needs at least one %s", qualname_str(S, &a->name), jsr ? "role" : "authority");
 }
 
+static bool any_profile(const void *ctx, const char *name, size_t length) {
+    (void)ctx, (void)name, (void)length;
+    return true;
+}
+
+/* @Profile("dev"), @Profile({"dev", "!eu"}): any of them. NULL after an error. */
+static const char *fold_profile(Sema *S, const Annotation *a) {
+    const AnnotationArg *arg = a->arg_count ? &a->args[0] : NULL;
+    size_t n = !arg ? 0 : arg->is_list ? arg->list_count : 1;
+    if (!n || a->arg_count > 1 || (arg->name.len && !sv_eq_cstr(arg->name, "value"))) {
+        error(S, a->span, "@Profile takes profiles: @Profile(\"dev\"), @Profile(\"!prod\") or @Profile({\"dev\", \"test\"})");
+        return NULL;
+    }
+    StrBuf all = {0};
+    bool ok = true;
+    for (size_t i = 0; i < n; i++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+        const char *e = one->nested || one->is_list ? NULL : fold_string(S, a, one->value);
+        if (!e) {
+            ok = false;
+        } else if (coil_profile_matches(e, any_profile, NULL) < 0) {
+            error(S, one->span, "malformed profile expression \"%s\": it has names, '!', '&', '|' and parentheses, "
+                  "which '&' and '|' need to mix", e);
+            ok = false;
+        }
+        if (ok) sb_printf(&all, n > 1 ? "%s(%s)" : "%s%s", i ? " | " : "", e);
+    }
+    const char *out = ok ? arena_strdup(S->arena, all.data) : NULL;
+    sb_free(&all);
+    return out;
+}
+
+bool sema_binds_field(const FieldSym *f) {
+    return f->decl && !is_static_field(f) && (f->owner->is_record || !(f->modifiers & MOD_FINAL)) && !f->autowired &&
+           !f->value_ann && !f->shared;
+}
+
+static bool has_accessor(const ClassSym *c, const FieldSym *f) {
+    for (size_t i = 0; i < c->method_count; i++) {
+        StrView n = c->methods[i]->name;
+        size_t p = n.len > 3 && (!strncmp(n.ptr, "get", 3) || !strncmp(n.ptr, "set", 3)) ? 3
+                   : n.len > 2 && !strncmp(n.ptr, "is", 2)                               ? 2
+                                                                                         : 0;
+        if (!p || n.len - p != f->name.len) continue;
+        char first = f->name.ptr[0];
+        if (first >= 'a' && first <= 'z') first = (char)(first - 'a' + 'A');
+        if (n.ptr[p] == first && !strncmp(n.ptr + p + 1, f->name.ptr + 1, f->name.len - 1)) return true;
+    }
+    return false;
+}
+
+static void bind_class(Sema *S, ClassSym *c);
+
+/* What a setting, or those below one, can be made into. */
+static bool bindable(Sema *S, Type t, int depth) {
+    if (is_builtin_kind(t) || t.kind == TY_ERROR) return true;
+    if (t.kind != TY_OBJECT || depth > 8) return false;
+    if (t.cls->is_enum || t.cls == find_class(S, "coil.util.Duration")) return true;
+    if (t.cls == S->list_cls || t.cls == S->set_cls) return t.nargs == 1 && bindable(S, t.args[0], depth + 1);
+    if (t.cls == S->map_cls) return t.nargs == 2 && t.args[0].kind == TY_STRING && bindable(S, t.args[1], depth + 1);
+    ClassSym *c = t.cls;
+    if (c->library != LIB_NONE || c->is_interface || c->is_abstract || c->is_inner || c->tparam_count || c->prelude ||
+        (is_bean_class(c) && !c->config_ann)) {
+        return false;
+    }
+    bool created = c->is_record;
+    for (size_t i = 0; i < c->ctor_count; i++) created = created || c->ctors[i]->param_count == 0;
+    if (created) bind_class(S, c);
+    return created;
+}
+
+/* Marks a class that settings fill, and those that its fields have. */
+static void bind_class(Sema *S, ClassSym *c) {
+    if (c->binds) return;
+    c->binds = S->uses_binding = true;
+    if (c->superclass && c->superclass->cls->library == LIB_NONE) bind_class(S, c->superclass->cls);
+    for (size_t i = 0; i < c->field_count; i++) {
+        FieldSym *f = c->fields[i];
+        f->bound = sema_binds_field(f) && bindable(S, f->type, 0);
+        if (f->bound || !sema_binds_field(f)) continue;
+        if (!c->is_record && !has_accessor(c, f)) continue; /* the class's own business */
+        error_in(S, c->file, f->decl->type->span, "settings cannot be made into '%s'; use a builtin type, an enum, a "
+                 "Duration, a class or record with a constructor to call, or a List, Set or Map<String, ...> of those",
+                 type_name(f->type));
+    }
+}
+
+/* @ConfigurationProperties("app.mail"), or prefix = "app.mail". */
+static void fold_config_properties(Sema *S, ClassSym *c) {
+    const Annotation *a = c->config_ann;
+    ArgSpec spec[] = {{"value", "prefix", NULL}};
+    if (!annotation_args(S, a, spec, 1)) return;
+    const char *prefix = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    if (spec[0].value && !prefix) return;
+    bool ok = prefix && prefix[0] >= 'a' && prefix[0] <= 'z';
+    for (const char *p = prefix; ok && *p; p++) {
+        ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') ||
+             ((*p == '-' || *p == '.') && ((p[1] >= 'a' && p[1] <= 'z') || (p[1] >= '0' && p[1] <= '9')));
+    }
+    if (!ok) {
+        error(S, spec[0].value ? spec[0].value->span : a->span, "@ConfigurationProperties needs the settings' prefix, in "
+              "lower case with '-' between words: @ConfigurationProperties(\"app.mail-server\")");
+        return;
+    }
+    c->config_prefix = prefix;
+    bind_class(S, c);
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -11706,6 +12273,12 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     }
     fold_injection(S, c);
     c->route_prefix = "";
+    if (c->profile_ann) c->profile = fold_profile(S, c->profile_ann);
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        if (m->owner == c && m->profile_ann) m->profile = fold_profile(S, m->profile_ann);
+    }
+    if (c->config_ann) fold_config_properties(S, c);
     if (c->cross_origin_ann && c->is_controller) c->cors = fold_cross_origin(S, c->cross_origin_ann);
     if (c->prefix_ann) {
         ArgSpec spec[] = {{"value", "path", NULL}};
@@ -12017,6 +12590,31 @@ typedef struct {
     ClassSym *app;
 } Beans;
 
+/* Where profiles decide which beans there are: the program chooses. */
+static void set_choices(Sema *S, const Beans *bs, Wire *w, const BeanDef *const *found, size_t n, const FileScope *file,
+                        Span span, const char *what) {
+    BeanDef *all = arena_alloc(S->arena, n * sizeof *all);
+    size_t count = 0;
+    for (size_t i = 0; i < n; i++) {
+        bool same = false;
+        for (size_t k = 0; k < count; k++) {
+            same = same || (strcmp(all[k].name, found[i]->name) == 0 && type_eq(all[k].type, found[i]->type));
+        }
+        if (!same) all[count++] = *found[i];
+    }
+    bool differs = w->bean != NULL || (w->choices && w->choice_count != count);
+    for (size_t i = 0; w->choices && !differs && i < count; i++) {
+        differs = strcmp(w->choices[i].name, all[i].name) != 0 || !type_eq(w->choices[i].type, all[i].type);
+    }
+    if (differs) {
+        error_in(S, file, span, "%s gets other beans in application '%s' than in another; the applications must agree",
+                 what, bs->app->qualified);
+        return;
+    }
+    w->choices = all;
+    w->choice_count = count;
+}
+
 /* Resolves one injection point of type t, as Spring does: by @Qualifier name;
  * else the only bean of that type; else the @Primary one; else the one named
  * like the field or parameter. `what` says where it is, as Spring's messages do. */
@@ -12046,7 +12644,9 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
     }
     if (!w->qualifier && (t.cls->needs_tasks || t.cls->needs_client)) {
         /* Spring Boot's TaskScheduler and RestClient.Builder. */
-        const char *builtin = strcmp(t.cls->display, "TaskScheduler") == 0
+        const char *builtin = strcmp(t.cls->display, "RestTestClient") == 0
+                                  ? "::coil::test::RestTestClient(coil_inject.state())"
+                              : strcmp(t.cls->display, "TaskScheduler") == 0
                                   ? "::coil::boot::detail::task_scheduler(coil_inject.state())"
                               : strcmp(t.cls->display, "RestClient.Builder") == 0 ? "::coil::web::RestClientBuilder()"
                                                                                  : NULL;
@@ -12060,9 +12660,18 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
     const char *tn = type_name(t);
     const BeanDef *chosen = NULL;
     if (w->qualifier) {
-        for (size_t i = 0; i < bs->count && !chosen; i++) {
-            if (strcmp(bs->defs[i].name, w->qualifier) == 0) chosen = &bs->defs[i];
+        Vec(const BeanDef *) same = {0};
+        bool profiles = false;
+        for (size_t i = 0; i < bs->count; i++) {
+            if (strcmp(bs->defs[i].name, w->qualifier) != 0) continue;
+            if (!chosen || !is_subtype(chosen->type, t)) chosen = &bs->defs[i];
+            if (!is_subtype(bs->defs[i].type, t)) continue;
+            vec_push(&same, &bs->defs[i]);
+            profiles = profiles || bs->defs[i].profile;
         }
+        if (profiles) set_choices(S, bs, w, same.items, same.len, file, span, what);
+        vec_free(&same);
+        if (profiles) return;
         if (!chosen) {
             error_in(S, file, span, "%s required a bean of type '%s' named '%s' that could not be found in "
                      "application '%s'", what, tn, w->qualifier, bs->app->qualified);
@@ -12075,8 +12684,16 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
         }
     } else {
         Vec(const BeanDef *) found = {0};
+        bool profiles = false;
         for (size_t i = 0; i < bs->count; i++) {
-            if (is_subtype(bs->defs[i].type, t)) vec_push(&found, &bs->defs[i]);
+            if (!is_subtype(bs->defs[i].type, t)) continue;
+            vec_push(&found, &bs->defs[i]);
+            profiles = profiles || bs->defs[i].profile;
+        }
+        if (profiles) {
+            set_choices(S, bs, w, found.items, found.len, file, span, what);
+            vec_free(&found);
+            return;
         }
         if (found.len == 1) chosen = found.items[0];
         for (size_t i = 0; found.len > 1 && i < found.len; i++) {
@@ -12105,9 +12722,10 @@ static void resolve_wire(Sema *S, const Beans *bs, Wire *w, Type t, StrView name
         vec_free(&found);
         if (!chosen) return;
     }
-    if (w->bean && (strcmp(w->bean, chosen->name) != 0 || !type_eq(w->type, chosen->type))) {
+    if (w->choices || (w->bean && (strcmp(w->bean, chosen->name) != 0 || !type_eq(w->type, chosen->type)))) {
         error_in(S, file, span, "%s gets bean '%s' in application '%s', but '%s' in another; the applications must "
-                 "agree (choose one with @Qualifier(\"name\"))", what, chosen->name, bs->app->qualified, w->bean);
+                 "agree (choose one with @Qualifier(\"name\"))", what, chosen->name, bs->app->qualified,
+                 w->choices ? w->choices[0].name : w->bean);
         return;
     }
     w->bean = chosen->name;
@@ -12200,7 +12818,7 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
     for (size_t i = 0; i < classes->len; i++) {
         ClassSym *c = classes->items[i];
         if (!c->bean_name) continue;
-        BeanDef d = {c->bean_name, c, NULL, ty_cls(TY_OBJECT, c), c->primary_ann != NULL, 0};
+        BeanDef d = {c->bean_name, c, NULL, ty_cls(TY_OBJECT, c), c->primary_ann != NULL, c->profile, 0};
         vec_push(&defs, d);
     }
     for (size_t i = 0; i < classes->len; i++) {
@@ -12210,7 +12828,10 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
             if (m->owner != c || !m->bean_ann || !m->bean_name) continue;
             const BeanDef *same = NULL;
             for (size_t j = 0; j < defs.len && !same; j++) {
-                if (strcmp(defs.items[j].name, m->bean_name) == 0) same = &defs.items[j];
+                /* With @Profile there may be one at a time: the program checks. */
+                if (strcmp(defs.items[j].name, m->bean_name) == 0 && !defs.items[j].profile && !m->profile && !c->profile) {
+                    same = &defs.items[j];
+                }
             }
             if (same) {
                 error_in(S, c->file, m->bean_ann->span,
@@ -12220,7 +12841,14 @@ static void define_beans(Sema *S, ClassSym *app, const ClassVec *classes) {
                          same->factory ? same->factory->owner->qualified : same->cls->qualified, app->qualified);
                 continue;
             }
-            BeanDef d = {m->bean_name, c, m, m->ret, m->primary_ann != NULL, 0};
+            const char *profile = m->profile ? m->profile : c->profile;
+            if (m->profile && c->profile) {
+                StrBuf both = {0};
+                sb_printf(&both, "(%s) & (%s)", c->profile, m->profile);
+                profile = arena_strdup(S->arena, both.data);
+                sb_free(&both);
+            }
+            BeanDef d = {m->bean_name, c, m, m->ret, m->primary_ann != NULL, profile, 0};
             vec_push(&defs, d);
         }
     }
@@ -12276,7 +12904,7 @@ static void wire_application(Sema *S, ClassSym *app) {
     vec_push(&beans, app);
     for (size_t i = 0; i < S->classes.len; i++) {
         ClassSym *c = S->classes.items[i];
-        if ((c->is_component || c->is_repository) && !c->is_application && in_package(c->package, app->package)) {
+        if ((c->is_component || c->is_repository) && !c->is_application && !c->boot_test_ann && in_package(c->package, app->package)) {
             vec_push(&scanned, c);
         }
     }
@@ -12288,7 +12916,9 @@ static void wire_application(Sema *S, ClassSym *app) {
         ClassSym *b = beans.items[i];
         for (size_t j = 0; j < i; j++) {
             ClassSym *o = beans.items[j];
-            if (!b->bean_name || !o->bean_name || strcmp(b->bean_name, o->bean_name) != 0) continue;
+            if (!b->bean_name || !o->bean_name || strcmp(b->bean_name, o->bean_name) != 0 || b->profile || o->profile) {
+                continue;
+            }
             error_in(S, b->file, b->component_ann ? b->component_ann->span : b->decl->name_span,
                      "bean name '%s' for class '%s' conflicts with class '%s' in application '%s'; name one "
                      "with @%s(\"...\")",
@@ -12317,7 +12947,9 @@ static void wire_application(Sema *S, ClassSym *app) {
                 MethodSym *o = routes.items[j];
                 bool same_method = (!m->http_method && !o->http_method) ||
                                    (m->http_method && o->http_method && strcmp(m->http_method, o->http_method) == 0);
-                if (!same_method || !same_route_shape(m->route_path, o->route_path)) continue;
+                if (!same_method || !same_route_shape(m->route_path, o->route_path) || b->profile || o->owner->profile) {
+                    continue;
+                }
                 error_in(S, b->file, m->route_ann->span,
                          "ambiguous mapping: '%s %s' of '%s." SV_FMT "' is already mapped by '%s." SV_FMT "'",
                          m->http_method ? m->http_method : "*", m->route_path, b->qualified, SV_ARG(m->name),
@@ -12391,7 +13023,7 @@ static void find_monitors(Sema *S) {
             if (is_static_method(m)) c->has_class_monitor = true;
             else c->has_monitor = true;
         }
-        if (!(is_bean_class(c) || is_socket_shared(S, c)) || c->is_repository) continue;
+        if (!(is_bean_class(c) || is_socket_shared(S, c)) || c->is_repository || c->boot_test_ann) continue;
         bool changes = false;
         for (const ClassSym *s = c; s; s = s->superclass ? s->superclass->cls : NULL) {
             for (size_t k = 0; k < s->field_count; k++) {
@@ -12403,6 +13035,174 @@ static void find_monitors(Sema *S) {
         for (ClassSym *s = c; changes && s; s = s->superclass ? s->superclass->cls : NULL) {
             s->guarded = s->has_monitor = true;
         }
+    }
+}
+
+static MethodSym *find_no_arg_ctor(ClassSym *c);
+
+/* The strings of an annotation's list: @ActiveProfiles({"a", "b"}). */
+static const char **fold_strings(Sema *S, const Annotation *a, const AnnotationArg *arg, size_t *count) {
+    size_t n = arg->is_list ? arg->list_count : 1;
+    const char **out = zalloc(S, (n + 1) * sizeof *out);
+    *count = 0;
+    for (size_t i = 0; i < n; i++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[i] : arg;
+        if (one->nested || one->is_list) {
+            error(S, one->span, "@%s takes Strings here", qualname_str(S, &a->name));
+            continue;
+        }
+        const char *s = fold_string(S, a, one->value);
+        if (s) out[(*count)++] = s;
+    }
+    return out;
+}
+
+static void fold_test_info(Sema *S, TestInfo *t) {
+    const Annotation *anns[] = {t->name_ann, t->disabled_ann};
+    for (int i = 0; i < 2; i++) {
+        if (!anns[i]) continue;
+        ArgSpec spec[] = {{"value", NULL, NULL}};
+        const char *s = NULL;
+        if (!annotation_args(S, anns[i], spec, 1)) continue;
+        if (spec[0].value) s = fold_string(S, anns[i], spec[0].value);
+        if (i) t->disabled = s ? s : "";
+        else if (s && s[0]) t->name = s;
+        else if (!spec[0].value || s) error(S, anns[i]->span, "@DisplayName needs a name");
+    }
+}
+
+/* @CoilBootTest: its application, and the settings to start it with. */
+static void fold_boot_test(Sema *S, ClassSym *c) {
+    const Annotation *a = c->boot_test_ann;
+    const char **props = NULL, **profiles = NULL;
+    size_t prop_count = 0, profile_count = 0;
+    for (size_t i = 0; i < a->arg_count; i++) {
+        const AnnotationArg *arg = &a->args[i];
+        bool classes = sv_eq_cstr(arg->name, "classes");
+        if (!arg->name.len || sv_eq_cstr(arg->name, "value") || sv_eq_cstr(arg->name, "properties")) {
+            props = fold_strings(S, a, arg, &prop_count);
+        } else if (sv_eq_cstr(arg->name, "args")) {
+            c->test_args = fold_strings(S, a, arg, &c->test_arg_count);
+        } else if (classes) {
+            Type t = arg->is_list || arg->nested ? ty(TY_VOID) : check_value(S, arg->value);
+            if (t.kind == TY_ERROR) return;
+            if (t.kind != TY_OBJECT || t.cls != S->class_cls || arg->value->kind != EXPR_CLASS_LIT ||
+                t.args[0].kind != TY_OBJECT || !t.args[0].cls->is_application) {
+                error(S, arg->span, "@CoilBootTest(classes) takes the application's class, such as Main.class");
+                return;
+            }
+            c->test_app = t.args[0].cls;
+        } else {
+            error(S, arg->span, "@CoilBootTest has no argument '" SV_FMT "' (it takes value/properties, args or classes)",
+                  SV_ARG(arg->name));
+        }
+    }
+    if (c->active_profiles_ann) {
+        const Annotation *p = c->active_profiles_ann;
+        if (p->arg_count != 1 || (p->args[0].name.len && !sv_eq_cstr(p->args[0].name, "value"))) {
+            error(S, p->span, "@ActiveProfiles takes profiles: @ActiveProfiles(\"test\")");
+        } else {
+            profiles = fold_strings(S, p, &p->args[0], &profile_count);
+        }
+    }
+    c->test_settings = zalloc(S, (prop_count + 1) * 2 * sizeof *c->test_settings);
+    for (size_t i = 0; i < prop_count; i++) {
+        const char *eq = strchr(props[i], '=');
+        if (!eq || eq == props[i]) {
+            error(S, a->span, "@CoilBootTest's properties are \"key=value\", not \"%s\"", props[i]);
+            continue;
+        }
+        c->test_settings[2 * c->test_setting_count] = arena_strndup(S->arena, props[i], (size_t)(eq - props[i]));
+        c->test_settings[2 * c->test_setting_count++ + 1] = arena_strdup(S->arena, eq + 1);
+    }
+    if (profile_count) {
+        StrBuf all = {0};
+        for (size_t i = 0; i < profile_count; i++) sb_printf(&all, "%s%s", i ? "," : "", profiles[i]);
+        c->test_settings[2 * c->test_setting_count] = "coil.profiles.active";
+        c->test_settings[2 * c->test_setting_count++ + 1] = arena_strdup(S->arena, all.data);
+        sb_free(&all);
+    }
+    /* The application of the package, or of the nearest one around it. */
+    size_t best = 0;
+    for (size_t i = 0; i < S->classes.len && !c->test_app; i++) {
+        ClassSym *app = S->classes.items[i];
+        size_t n = strlen(app->package) + 1;
+        if (app->is_application && in_package(c->package, app->package) && n > best) best = n;
+    }
+    for (size_t i = 0; i < S->classes.len && best && !c->test_app; i++) {
+        ClassSym *app = S->classes.items[i];
+        if (!app->is_application || strlen(app->package) + 1 != best || !in_package(c->package, app->package)) continue;
+        c->test_app = app;
+    }
+    if (!c->test_app) {
+        error(S, a->span, "@CoilBootTest finds no @Application class in package '%s' or those around it; name it with "
+              "@CoilBootTest(classes = Main.class)", c->package);
+    }
+}
+
+/* A test class: what its methods are, and its dependencies. */
+static void fold_test_class(Sema *S, ClassSym *c) {
+    S->file = c->file;
+    S->cls = c;
+    S->method = NULL;
+    S->field = NULL;
+    S->is_static = true;
+    S->locals.len = 0;
+    fold_test_info(S, &c->test);
+    for (size_t i = 0; i < c->method_count; i++) {
+        if (c->methods[i]->owner == c) fold_test_info(S, &c->methods[i]->test);
+    }
+    if (c->boot_test_ann) fold_boot_test(S, c);
+    if (c->is_abstract) return; /* its methods are for its subclasses */
+
+    ClassVec chain = {0};
+    for (ClassSym *s = c; s && s->library == LIB_NONE; s = s->superclass ? s->superclass->cls : NULL) vec_push(&chain, s);
+    MethodVec all = {0};
+    bool tests = false;
+    for (size_t k = chain.len; k-- > 0;) {
+        for (size_t i = 0; i < chain.items[k]->method_count; i++) {
+            MethodSym *m = chain.items[k]->methods[i];
+            if (m->owner != chain.items[k] || !m->test_role) continue;
+            bool overridden = false;
+            for (size_t j = k; j-- > 0 && !overridden;) {
+                for (size_t n = 0; n < chain.items[j]->method_count && !overridden; n++) {
+                    const MethodSym *o = chain.items[j]->methods[n];
+                    overridden = o->owner == chain.items[j] && sv_eq(o->name, m->name) && !o->param_count;
+                }
+            }
+            if (overridden) continue;
+            vec_push(&all, m);
+            tests = tests || m->test_role == TEST_CASE;
+        }
+    }
+    vec_free(&chain);
+    if (tests) {
+        c->test_methods = arena_memdup(S->arena, all.items, all.len * sizeof *all.items);
+        c->test_method_count = all.len;
+        if (!c->boot_test_ann && !find_no_arg_ctor(c)) {
+            error(S, c->decl->name_span, "test class '%s' needs a constructor without parameters", c->qualified);
+        }
+    } else if (c->boot_test_ann || c->test.name_ann) {
+        warning_in(S, c->file, c->decl->name_span, "test class '%s' has no @Test methods", c->qualified);
+    }
+    vec_free(&all);
+    if (!c->test_app) return;
+    Beans bs = {c->test_app->bean_defs, c->test_app->bean_def_count, c->test_app};
+    if (c->boot_ctor && c->boot_ctor->decl) resolve_params(S, &bs, c->boot_ctor);
+    for (size_t k = 0; k < c->field_count; k++) {
+        FieldSym *f = c->fields[k];
+        if (!f->autowired) continue;
+        StrBuf what = {0};
+        sb_printf(&what, "Field '" SV_FMT "' in '%s'", SV_ARG(f->name), c->qualified);
+        resolve_wire(S, &bs, &f->wire, f->type, f->name, c->file, f->decl->type->span, what.data);
+        sb_free(&what);
+        if (!f->mock_ann) continue;
+        if (f->wire.builtin) {
+            error(S, f->mock_ann->span, "@MockBean cannot replace what the library provides ('%s')", type_name(f->type));
+            continue;
+        }
+        if (f->wire.bean) mark_mocked(S, f->wire.type, c->file, f->decl->type->span);
+        for (size_t i = 0; i < f->wire.choice_count; i++) mark_mocked(S, f->wire.choices[i].type, c->file, f->decl->type->span);
     }
 }
 
@@ -12531,9 +13331,82 @@ static void throws_future(Sema *S) {
     }
 }
 
+static void fill_world(Sema *S, SemaWorld *w) {
+    w->arena = S->arena;
+    w->classes = arena_memdup(S->arena, S->classes.items, S->classes.len * sizeof *S->classes.items);
+    w->class_count = S->classes.len;
+    w->libs = arena_memdup(S->arena, S->libs.items, S->libs.len * sizeof *S->libs.items);
+    w->lib_count = S->libs.len;
+    w->file_count = S->files.len;
+    w->files = arena_alloc(S->arena, (S->files.len + 1) * sizeof *w->files);
+    for (size_t i = 0; i < S->files.len; i++) {
+        const FileScope *f = S->files.items[i];
+        SemaFile *out = &w->files[i];
+        out->unit = f->unit;
+        out->package = f->package;
+        out->prelude = f->prelude;
+        out->import_count = f->import_count;
+        out->imports = arena_alloc(S->arena, (f->import_count + 1) * sizeof *out->imports);
+        for (size_t k = 0; k < f->import_count; k++) out->imports[k] = f->imports[k].cls;
+    }
+    memcpy(w->builtins, S->builtin_cls, sizeof w->builtins);
+    w->object_cls = object_class;
+    w->array_cls = array_class;
+    w->comparable_cls = comparable_class;
+}
+
+void sema_use(const SemaWorld *w) {
+    type_arena = w->arena;
+    object_class = w->object_cls;
+    array_class = w->array_cls;
+    comparable_class = w->comparable_cls;
+}
+
+Type sema_type_in(Type t, const ClassSym *owner, Type recv, const MethodSym *m, const Type *margs) {
+    const Type *cargs = owner && recv.kind != TY_ERROR ? owner_args(recv, owner) : NULL;
+    return subst_in(t, owner, cargs, m, margs);
+}
+
+bool sema_assignable(Type from, Type to) { return assignable(from, to, NULL); }
+
+bool sema_accessible(ClassSym *from, ClassSym *owner, unsigned mods) {
+    if (owner == from || owner->library != LIB_NONE || (mods & MOD_PUBLIC)) return true;
+    if (!from) return false;
+    if (top_class(owner) == top_class(from)) return true;
+    if (mods & MOD_PRIVATE) return false;
+    Type up;
+    if ((mods & MOD_PROTECTED) && as_super(self_type(from), owner, &up)) return true;
+    return strcmp(owner->package, from->package) == 0;
+}
+
+static void free_sema(Sema *S) {
+    for (size_t i = 0; i < S->classes.len; i++) {
+        ClassSym *c = S->classes.items[i];
+        for (size_t k = 0; k < c->field_count; k++) {
+            free(c->fields[k]->deps);
+            c->fields[k]->deps = NULL;
+            c->fields[k]->dep_count = c->fields[k]->dep_cap = 0;
+        }
+    }
+    vec_free(&S->classes);
+    vec_free(&S->files);
+    vec_free(&S->libs);
+    vec_free(&S->locals);
+    vec_free(&S->labels);
+    vec_free(&S->slots);
+    vec_free(&S->thrown);
+    vec_free(&S->security_warned);
+    vec_free(&S->entity_kin);
+}
+
 bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, Program *out) {
+    return sema_check_ide(files, count, arena, diag, out, NULL);
+}
+
+bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *diag, Program *out, SemaWorld *world) {
     size_t errors_before = diag->errors;
     Sema S = {0};
+    S.world = world;
     S.arena = arena;
     S.diag = diag;
     type_arena = arena;
@@ -12584,6 +13457,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         FileScope *f = ZNEW(&S, FileScope);
         f->unit = files[i].unit;
         f->rel_path = files[i].rel_path;
+        f->is_test = files[i].is_test;
         vec_push(&S.files, f);
         declare_file(&S, f);
     }
@@ -12612,6 +13486,8 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     make_lib_classes(&S, concurrent_defs, sizeof concurrent_defs / sizeof concurrent_defs[0], LIB_UTIL);
     make_lib_classes(&S, task_defs, sizeof task_defs / sizeof task_defs[0], LIB_UTIL);
     make_lib_classes(&S, client_defs, sizeof client_defs / sizeof client_defs[0], LIB_UTIL);
+    make_lib_classes(&S, test_defs, sizeof test_defs / sizeof test_defs[0], LIB_UTIL);
+    make_lib_classes(&S, test_client_defs, sizeof test_client_defs / sizeof test_client_defs[0], LIB_UTIL);
     make_lib_classes(&S, socket_defs, sizeof socket_defs / sizeof socket_defs[0], LIB_UTIL);
     throws_future(&S);
     make_lib_classes(&S, concurrency_defs, sizeof concurrency_defs / sizeof concurrency_defs[0], LIB_UTIL);
@@ -12649,7 +13525,7 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) check_throwable(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) {
         ClassSym *c = S.classes.items[i];
-        c->in_hierarchy = c->is_interface || c->has_subclasses || c->super_count > 0;
+        c->in_hierarchy = c->is_abstract || c->has_subclasses || c->super_count > 0; /* interfaces are abstract */
         c->is_poly = c->is_interface || c->is_abstract || c->has_subclasses || c->is_throwable;
         Type up;
         if (c->is_interface && !c->tparam_count && as_super(self_type(c), S.crud_cls, &up)) {
@@ -12677,7 +13553,17 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         vec_free(&anon);
     }
     check_entry(&S);
-    for (size_t i = 0; i < S.classes.len; i++) check_bodies(&S, S.classes.items[i]);
+    for (size_t i = 0; i < S.classes.len; i++) {
+        if (world && world->only && S.classes.items[i]->src != world->only) continue;
+        check_bodies(&S, S.classes.items[i]);
+    }
+    if (world && world->probe) { /* completion: what follows says nothing about it */
+        fill_world(&S, world);
+        vec_free(&def_order);
+        free_sema(&S);
+        return diag->errors == errors_before;
+    }
+    if (world) fill_world(&S, world);
     fold_method_security_flags(&S);
     for (size_t i = 0; i < S.classes.len; i++) fold_annotations(&S, S.classes.items[i]);
     for (size_t i = 0; i < S.classes.len; i++) link_entity(&S, S.classes.items[i]);
@@ -12698,6 +13584,14 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
     for (size_t i = 0; i < S.classes.len; i++) check_handler_types(&S, S.classes.items[i]);
     check_wiring(&S);
     find_monitors(&S);
+    ClassVec tests = {0};
+    for (size_t i = 0; i < S.classes.len; i++) {
+        ClassSym *c = S.classes.items[i];
+        if (!c->is_test) continue;
+        fold_test_class(&S, c);
+        if (c->test_method_count) vec_push(&tests, c);
+    }
+    if (tests.len) qsort(tests.items, tests.len, sizeof *tests.items, scan_cmp);
 
     FieldVec statics = {0};
     for (size_t i = 0; i < S.classes.len; i++) {
@@ -12706,15 +13600,6 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
             if (is_static_field(c->fields[k])) order_static(&S, c->fields[k], &statics);
         }
     }
-    for (size_t i = 0; i < S.classes.len; i++) {
-        ClassSym *c = S.classes.items[i];
-        for (size_t k = 0; k < c->field_count; k++) {
-            free(c->fields[k]->deps);
-            c->fields[k]->deps = NULL;
-            c->fields[k]->dep_count = c->fields[k]->dep_cap = 0;
-        }
-    }
-
     memset(out, 0, sizeof *out);
     ClassVec exceptions = {0};
     for (size_t i = 0; i < S.classes.len; i++) {
@@ -12769,17 +13654,18 @@ bool sema_check(const SemaInput *files, size_t count, Arena *arena, Diag *diag, 
         }
     }
     out->uses_validation = S.uses_validation;
+    out->uses_binding = S.uses_binding;
+    out->uses_test_client = S.uses_test_client;
+    out->tests = arena_memdup(arena, tests.items, tests.len * sizeof *tests.items);
+    out->test_count = tests.len;
+    vec_free(&tests);
+    for (size_t i = 0; i < count; i++) out->has_tests = out->has_tests || files[i].is_test;
+    for (size_t i = 0; i < out->test_count; i++) out->uses_boot_tests = out->uses_boot_tests || out->tests[i]->boot_test_ann;
     vec_free(&def_order);
     out->static_fields = arena_memdup(arena, statics.items, statics.len * sizeof *statics.items);
     out->static_field_count = statics.len;
 
     vec_free(&statics);
-    vec_free(&S.classes);
-    vec_free(&S.files);
-    vec_free(&S.libs);
-    vec_free(&S.locals);
-    vec_free(&S.slots);
-    vec_free(&S.thrown);
-    vec_free(&S.security_warned);
+    free_sema(&S);
     return diag->errors == errors_before;
 }

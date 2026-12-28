@@ -1,0 +1,45 @@
+== file t/Shape.cl
+module t;
+
+public interface Shape {}
+== file t/Base.cl
+module t;
+
+public class Base {
+    public Int x;
+}
+== file t/Main.cl
+entry t.Main;
+
+import coil.util.List;
+
+$$
+
+public class Main {
+    static void main() {}
+}
+== complete class A |
+== complete public class A |
+== complete class A ex|
+== complete class A extends Base |
+== complete class A<T> |
+== complete class A implements Shape |
+== complete interface I |
+== complete enum E |
+== complete record R(Int x) |
+== complete:In record R(In|
+== complete:St record R(Int x, St|
+== complete class A { |
+== complete class A { void f() |
+== complete class A { void f(Int a) th|
+== complete class A { public A() |
+== complete interface I { void f() |
+== complete class A { List<Int> get() |
+== complete class A { @Base() |
+== complete:pr class A { @Base(x = 1)\n pr|
+== complete:vo class A { @Base(x = "a", y = {1})\n vo|
+== complete:ret class A { @ExceptionHandler(Base.class) String f() { ret|
+== complete:ret class A { @ExceptionHandler({Base.class}) String f() { ret|
+== complete class A extends List<|
+== complete class A implements CrudRepository<Base, |
+== complete class Box<|

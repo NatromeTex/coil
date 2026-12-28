@@ -1,0 +1,20 @@
+p.BetaTest
+  ok    name
+  ok    controller
+  ok    advice
+  ok    scheduled
+
+p.DefaultTest
+  ok    name
+ WARN coil.web.DefaultHandlerExceptionResolver : Resolved [NoHandlerFoundException: No endpoint GET /beta.]
+  ok    noBetaController
+ERROR coil.web.DispatcherServlet : Request processing failed: IllegalStateException: failed [GET /fail]
+  ok    noAdvice
+
+p.QuietTest
+ERROR coil.web.DispatcherServlet : Request processing failed: IllegalStateException: failed [GET /fail]
+  ok    noAdvice
+  ok    mockOfAnyProfile
+
+9 tests: 9 passed, 0 failed, 0 skipped
+--- exit 0

@@ -1,0 +1,141 @@
+== complete:lo lo|
+replace 2
+3 field log : Logger
+== complete log.|
+replace 0
+3 method debug(String, Object...) : void  insert=debug($0)
+3 method info(String, Object...) : void  insert=info($0)
+3 method warn(String, Object...) : void  insert=warn($0)
+3 method error(String, Object...) : void  insert=error($0)
+== complete:lo this.lo|
+replace 2
+5 field log : Logger
+== complete return "x" + |
+replace 0
+1 variable count : Int
+1 variable e : IllegalStateException
+3 field log : Logger
+3 method main() : void  insert=main()
+3 method wrong(IllegalStateException e) : String  insert=wrong($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+7 interface Shape : t
+7 class Base : t
+7 class Left : t
+7 class Right : t
+7 class Both : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+(369 from coil)
+== complete if (count |
+replace 0
+5 keyword instanceof
+== complete if (e in|
+replace 2
+5 keyword instanceof
+== complete return e |
+replace 0
+5 keyword instanceof
+== complete:cl String.cl|
+replace 2
+5 keyword class
+== complete:cl List.cl|
+replace 2
+== complete:Ru Runnable r = new Ru|
+replace 2
+7 class RuntimeException : coil.lang  insert=RuntimeException($0)
+6 interface Runnable : coil.lang  insert=Runnable() {$0}
+== complete:Com new Com|
+replace 3
+7 class CompletionException : coil.lang  insert=CompletionException($0)
+11 interface Comparable : coil.lang  insert=Comparable<$1>() {$0}
+13 interface Comparator : coil.util  insert=Comparator<$1>() {$0}  import=import coil.util.Comparator;\n
+t/Main.cl:7:1 ''
+== complete Int[] a = new In|
+replace 2
+7 class Base : t  insert=Base($0)
+7 class Left : t  insert=Left($0)
+7 class Right : t  insert=Right($0)
+7 class Both : t  insert=Both($0)
+7 class Main : t  insert=Main($0)
+7 class Int  insert=Int[$0]
+7 class Float  insert=Float[$0]
+7 class Double  insert=Double[$0]
+7 class Boolean  insert=Boolean[$0]
+7 class Char  insert=Char[$0]
+7 class String  insert=String[$0]
+(237 from coil)
+== complete Function<Int, Int> f = Int::|
+replace 0
+3 method parseInt(String) : Int
+3 method compare(Int, Int) : Int
+3 method compareTo(Int) : Int
+3 method equals(Int) : Boolean
+3 method hashCode() : Int
+3 method toString() : String
+== complete Runnable r = this::|
+replace 0
+3 method main() : void
+3 method wrong(IllegalStateException e) : String
+3 method toString() : String
+3 method equals(Object) : Boolean
+3 method hashCode() : Int
+== complete:ne Runnable r = Base::ne|
+replace 2
+5 keyword new
+== complete Both.|
+replace 0
+5 keyword class
+== complete String s = Left.|
+replace 0
+5 keyword class
+== complete @ return Left.super.where() + Right.super.|
+replace 5
+3 method where() : String
+3 method toString() : String
+3 method equals(Object) : Boolean
+3 method hashCode() : Int
+== complete @ return Left.su|
+replace 5
+5 keyword class
+5 keyword super
+== complete @ return Left.super.where() + |Right
+replace 5
+3 method where() : String  insert=where()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+7 interface Shape : t
+7 class Base : t
+7 class Left : t
+7 class Right : t
+7 class Both : t
+7 class Main : t
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+5 keyword new
+5 keyword true
+5 keyword false
+5 keyword null
+5 keyword switch
+5 keyword this
+5 keyword super
+(369 from coil)
+== complete:su su|
+replace 2

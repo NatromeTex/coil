@@ -1,0 +1,82 @@
+== file shop/User.cl
+module shop;
+
+import coil.Getter;
+import coil.Setter;
+
+@Getter
+@Setter
+public class User {
+    public static final Int MAX = 10;
+    private String name;
+    private Int age;
+    private Boolean active;
+
+    public User() {}
+
+    public User(String name, Int age) {
+        this.name = name;
+        this.age = age;
+    }
+
+    public String greet(String other) { return name + other; }
+    public String greet() { return greet("you"); }
+    public static User of(String name) { return new User(name, 1); }
+    private void secret() {}
+}
+== file shop/Main.cl
+entry shop.Main;
+
+import coil.util.List;
+
+public class Main {
+    private User current;
+    private static Int counter = 0;
+
+    public void run(String title, Int count) {
+        List<User> users = new List<>();
+        User user = new User("a", 1);
+        $$
+    }
+
+    public void helper() {}
+
+    static void main() {}
+}
+== complete user.|
+== complete user.gr|
+== complete user.|\n
+== complete foo(user.|
+== complete if (user.|
+== complete return user.|
+== complete String s = user.getName().|
+== complete users.get(0).|
+== complete users.|
+== complete user.| = 3;
+== complete user.ge|tName();
+== complete User.|
+== complete this.|
+== complete us|
+== complete |
+== complete Int n = |
+== complete String s = |
+== complete User u = new |
+== complete current = new |
+== complete:Li Li|
+== complete:Arr Arr|
+== complete user.getName().length(|
+== complete "text user.|"
+== complete // user.|
+== complete Int x = 12|
+== complete User us|
+== complete Int x = count + |
+== complete for (User u : users) { u.|
+== complete users.forEach(u -> u.|)
+== complete users.forEach(u -> u.|
+== complete users.forEach(u -> { u.|
+== complete String.|
+== complete Int.|
+== complete List.|
+== complete new Runnable() { public void run() { user.|
+== complete while (user.getAge() > |
+== complete user.getAge().|

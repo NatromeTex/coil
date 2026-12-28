@@ -1,0 +1,74 @@
+== complete |
+replace 0
+5 keyword import
+5 keyword module shop.util;
+5 keyword entry shop.util.Empty;
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete im|
+replace 2
+5 keyword import
+5 keyword module shop.util;
+5 keyword entry shop.util.Empty;
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete mo|
+replace 2
+5 keyword import
+5 keyword module shop.util;
+5 keyword entry shop.util.Empty;
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete en|
+replace 2
+5 keyword import
+5 keyword module shop.util;
+5 keyword entry shop.util.Empty;
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete module |
+replace 0
+2 package shop.util
+== complete entry |
+replace 0
+6 class shop.util.Empty
+== complete module shop.util;\n|
+replace 0
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+== complete module shop.util;\nen|
+replace 2
+5 keyword import
+5 keyword public
+5 keyword abstract
+5 keyword final
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record

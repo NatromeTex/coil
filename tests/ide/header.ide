@@ -1,0 +1,21 @@
+== file shop/Empty.cl
+== file shop/Items.cl
+module shop;
+
+import coil.util.List;
+$$
+public class Items {
+}
+== file shop/Main.cl
+entry shop.Main;
+
+public class Main {
+    static void main() {}
+}
+== complete @ |import coil.util.List;
+== complete @ |public class Items
+== complete |
+== complete @ module shop;\n\n|
+== complete:im im|
+== complete @ |module shop;
+== complete:mo @ mo|dule shop;

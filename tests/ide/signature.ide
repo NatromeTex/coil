@@ -1,0 +1,65 @@
+== file shop/User.cl
+module shop;
+
+public class User {
+    public User() {}
+    public User(String name, Int age) {}
+    public void move(Int x) {}
+    public void move(Int x, Int y) {}
+    public void move(String to) {}
+    public static String join(String sep, String... parts) { return sep; }
+    public <T> T pick(T first, T second) { return first; }
+}
+== file shop/Color.cl
+module shop;
+
+public enum Color {
+    RED(1), GREEN(2);
+    private final Int code;
+    Color(Int code) { this.code = code; }
+}
+== file shop/Main.cl
+entry shop.Main;
+
+import coil.util.List;
+import coil.util.Map;
+
+public class Main {
+    static void main() {
+        User u = new User();
+        List<User> users = new List<>();
+        Map<String, Int> ages = new Map<>();
+        $$
+    }
+    void after() {}
+}
+== signature u.move(|
+== signature u.move(1|
+== signature u.move(1, |
+== signature u.move(1, 2|);
+== signature u.move("a|");
+== signature u.move(|)
+== signature new User(|
+== signature new User("a", |
+== signature new User("a,b", 1|)
+== signature User.join(",", "a", "b", |
+== signature User.join(|
+== signature u.pick("a", |
+== signature ages.put("a", |
+== signature users.add(|
+== signature users.forEach(x -> u.move(x.hashCode(), |
+== signature users.forEach(x -> { u.move(|
+== signature u.move(u.pick(1, |
+== signature u.move(u.pick(1, 2), |
+== signature if (u.move(|
+== signature Int n = String.valueOf(|
+== signature System.out.println(|
+== signature print(|
+== signature u.move(new int[] {1, |
+== signature u.pick(new List<Map<String, Int>>(), |
+== signature u.move((1 + |
+== signature while (true) { |
+== signature if (|
+== signature new Color(|
+== signature Object o = new Runnable() { public void run(|
+== signature u.move(x, |

@@ -1,0 +1,67 @@
+== file shop/User.cl
+module shop;
+
+import coil.Getter;
+import coil.Setter;
+import coil.data.Entity;
+import coil.data.Id;
+
+@Entity
+@Getter
+@Setter
+public class User {
+    @Id private Int id;
+    private String email;
+}
+== file shop/UserRepository.cl
+module shop;
+
+import coil.data.JpaRepository;
+import coil.util.List;
+import coil.util.Optional;
+
+public interface UserRepository extends JpaRepository<User, Int> {
+    List<User> findByEmail(String email);
+    Optional<User> findFirstByIdGreaterThan(Int id);
+}
+== file shop/UserService.cl
+module shop;
+
+import coil.boot.Autowired;
+import coil.boot.Service;
+
+@Service
+public class UserService {
+    @Autowired private UserRepository users;
+
+    public void touch() {
+        $$
+    }
+}
+== file shop/Main.cl
+entry shop.Main;
+
+import coil.boot.Application;
+import coil.boot.SpringApplication;
+
+@Application
+public class Main {
+    static void main() { SpringApplication.run(Main.class); }
+}
+== complete users.|
+== complete users.findById(1).|
+== complete users.findByEmail("x").get(0).|
+== complete users.findAll().forEach(x -> x.getE|)
+== complete users.findById(1).ifPresent(x -> x.setE|
+== complete users.findById(1).map(x -> x.|
+== hover users.sa|ve(null);
+== hover users.sa|ve(new User());
+== hover users.findByI|d(1);
+== hover users.findAl|l();
+== hover var found = users.findByEmai|l("a");
+== definition users.findByEmai|l("a");
+== definition use|rs.count();
+== signature users.save(|
+== signature users.findByEmail(|
+== signature new User(|
+== complete:find users.find|

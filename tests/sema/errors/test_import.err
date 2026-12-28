@@ -1,0 +1,10 @@
+tests/sema/errors/test_import/src/t/Main.cl:3:8: error: 'coil.test.Test' is only for tests: files under the project's test/ directory
+    3 | import coil.test.Test;
+      |        ^~~~~~~~~~~~~~
+tests/sema/errors/test_import/src/t/Main.cl:6:5: error: cannot find annotation '@Test'
+    6 |     @Test
+      |     ^~~~~
+tests/sema/errors/test_import/src/t/Main.cl:9:5: error: cannot find annotation '@BeforeEach'
+    9 |     @BeforeEach
+      |     ^~~~~~~~~~~
+[ERROR] 3 errors

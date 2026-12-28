@@ -1,0 +1,17 @@
+name = "x"
+
+[compiler]
+standard = "c++20"
+
+[coil.profiles]
+include = "x"
+
+[[servers]
+host = "x"
+
+[[servers]]
+host = "a"
+
+[[servers]]
+host = "b"
+host = "c"

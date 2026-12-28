@@ -156,6 +156,8 @@ struct Expr {
     unsigned char outer;
     /* REF_LOCAL: a parameter that shares a bean (a ::coil::Shared). */
     bool shared;
+    /* REF_LOCAL: the declared name, a view into the source (ide.c). */
+    const char *local_decl;
     /* Calls: the inferred type arguments of a generic method; super.m() calls. */
     const Type *margs;
     bool super_call;

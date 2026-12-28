@@ -55,6 +55,7 @@
  INFO t.Main : JsonProcessingException: Document nesting depth exceeds the maximum allowed (512) at [line: 1, column: 514]
  INFO t.Main : Cannot construct instance of `t.Point`, problem: x is negative at [line: 1, column: 1]
  INFO t.Main : true
+ INFO t.Main : Pair[first=a, second=2] {"first":"a","second":2}
  INFO t.Main : IllegalArgumentException: argument "content" is null
 --- stderr
 --- exit 0

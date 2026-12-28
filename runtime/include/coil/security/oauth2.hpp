@@ -826,8 +826,7 @@ inline Nullable<ClientRegistrationRepository> from_properties(boot::detail::Stat
         String id = key.substr(prefix.size(), key.find('.', prefix.size()) - prefix.size());
         if (std::find(ids.begin(), ids.end(), id) == ids.end()) ids.push_back(id);
     };
-    for (const auto &p : s.info->props) note(p.key);
-    for (const auto &a : s.args) note(a.first);
+    for (const String &key : s.keys()) note(key);
     if (ids.empty()) return null;
     util::List<ClientRegistration> all;
     for (const String &id : ids) {

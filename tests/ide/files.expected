@@ -1,0 +1,118 @@
+== complete @ entry |shop.Main
+replace 4
+6 class shop.Main
+== complete:sh @ module sh|op.util
+replace 4
+2 package shop.util
+== complete import |
+replace 0
+2 package shop
+2 package coil
+== complete import shop.|
+replace 0
+2 package util
+6 class Base : shop
+6 interface Shape : shop
+6 class Square : shop
+6 class Main : shop
+== complete import shop.util.|
+replace 0
+6 class Text : shop.util
+== complete import coil.|
+replace 0
+2 package lang
+2 package data
+2 package util
+2 package boot
+2 package http
+2 package web
+2 package validation
+2 package security
+2 package json
+2 package io
+(4 from coil)
+== complete:Li import coil.util.Li|
+replace 2
+6 class List : coil.util
+== complete @ class Square |extends
+replace 7
+5 keyword extends
+5 keyword implements
+== complete @ extends |Base
+replace 4
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Base : shop
+7 interface Shape : shop
+7 class Square : shop
+7 class Main : shop
+(369 from coil)
+shop/Square.cl:2:1 ''
+== complete @ implements |Shape
+replace 5
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Base : shop
+7 interface Shape : shop
+7 class Square : shop
+7 class Main : shop
+(369 from coil)
+shop/Square.cl:2:1 ''
+== complete @ abstract class Base {\n|
+replace 0
+5 keyword public
+5 keyword private
+5 keyword protected
+5 keyword static
+5 keyword final
+5 keyword abstract
+5 keyword synchronized
+5 keyword void
+5 keyword class
+5 keyword interface
+5 keyword enum
+5 keyword record
+9 class Text : shop.util  import=\nimport shop.util.Text;\n
+7 class Base : shop
+7 interface Shape : shop
+7 class Square : shop
+7 class Main : shop
+7 class Int
+7 class Float
+7 class Double
+7 class Boolean
+7 class Char
+7 class String
+(369 from coil)
+shop/Base.cl:2:1 ''
+== complete:Str @ String shout(Str|
+replace 6
+7 class StringIndexOutOfBoundsException : coil.lang
+9 interface StringKeyGenerator : coil.security  import=\nimport coil.security.StringKeyGenerator;\n
+9 interface StreamingResponseBody : coil.web  import=\nimport coil.web.StreamingResponseBody;\n
+7 class String
+shop/Base.cl:2:1 ''
+== complete @ String shout(String word|
+replace 4
+== complete @ protected Int hid|den
+replace 6
+== complete @ public class Te|xt
+replace 4
+== complete:hi public void f() { hi| }\n
+replace 2
+== complete @Get| 
+replace 3
+(100 from coil)
+== complete:Get @Get|
+replace 3
+1 annotation Getter : coil  import=\nimport coil.Getter;\n
+1 annotation Get : coil.web.httpMethod  import=\nimport coil.web.httpMethod.Get;\n
+shop/Square.cl:2:1 ''
+== complete:Get @Get|\nprivate Int y;
+replace 3
+1 annotation Getter : coil  import=\nimport coil.Getter;\n
+11 annotation Get : coil.web.httpMethod  import=\nimport coil.web.httpMethod.Get;\n
+shop/Square.cl:2:1 ''
+== complete:Aut @Aut|
+replace 3
+11 annotation Autowired : coil.boot  import=\nimport coil.boot.Autowired;\n
+11 annotation AuthenticationPrincipal : coil.security  import=\nimport coil.security.AuthenticationPrincipal;\n
+shop/Square.cl:2:1 ''

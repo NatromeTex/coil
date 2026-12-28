@@ -1,0 +1,31 @@
+== file shop/Bad.cl
+module shop;
+
+public class Bad {
+    public void broken( {
+        Int x = ;
+    }
+    public Int fine() { return 1; }
+    public Missing other(
+== file shop/Also.cl
+module shop;
+
+public class Also {
+    public void wrong() { Int y = "no"; }
+}
+== file shop/Main.cl
+entry shop.Main;
+
+public class Main {
+    static void main() {
+        Bad b = new Bad();
+        Also a = new Also();
+        $$
+    }
+}
+== check
+== complete b.|
+== complete a.|
+== hover b.fi|ne();
+== definition b.fi|ne();
+== signature b.fine(|

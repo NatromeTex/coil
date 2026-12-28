@@ -1,0 +1,3 @@
+module other;
+
+class WrongPackageTest {}

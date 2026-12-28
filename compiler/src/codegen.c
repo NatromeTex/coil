@@ -1133,6 +1133,17 @@ static void emit_expr(Gen *g, const Expr *e) {
 
 /* ---- Statements ----------------------------------------------------------- */
 
+/* The project's test files, numbered as they come up; see emit_test_files. */
+static const SourceFile **test_files;
+static size_t test_file_count;
+
+static unsigned test_file_number(const SourceFile *src) {
+    for (size_t i = 0; i < test_file_count; i++) {
+        if (test_files[i] == src) return (unsigned)i;
+    }
+    abort(); /* all are there before any body */
+}
+
 static void emit_stmt(Gen *g, const Stmt *s, int depth);
 
 /* A local declaration without the terminator. Without an initializer the
@@ -1150,11 +1161,23 @@ static void emit_var(Gen *g, const Stmt *s) {
     }
 }
 
+/* In test files: which statement runs, for the messages of failed tests. */
+static void emit_place(Gen *g, const Stmt *s, int depth) {
+    if (!g->cls || !g->cls->is_test || !g->src) return;
+    indent(g, depth);
+    sb_printf(g->out, "::coil::test::at(coil_test_file%u, %u);\n", test_file_number(g->src),
+              source_loc(g->src, s->span.offset).line);
+}
+
 static void emit_body(Gen *g, const Stmt *s, int depth) {
     sb_append(g->out, "{\n");
     if (s->kind == STMT_BLOCK) {
-        for (size_t i = 0; i < s->as.block.count; i++) emit_stmt(g, s->as.block.items[i], depth + 1);
+        for (size_t i = 0; i < s->as.block.count; i++) {
+            emit_place(g, s->as.block.items[i], depth + 1);
+            emit_stmt(g, s->as.block.items[i], depth + 1);
+        }
     } else {
+        emit_place(g, s, depth + 1);
         emit_stmt(g, s, depth + 1);
     }
     indent(g, depth);
@@ -1976,6 +1999,53 @@ static bool keeps_outer(const ClassSym *c) {
     return c->is_inner && !(c->superclass && c->superclass->cls->is_inner);
 }
 
+/* mocked<R>(this->coil_mock, "find(Int)", {arg(id)}): m as class c has it. */
+static void emit_mock_call(Gen *g, const MethodSym *m, const ClassSym *c, bool numbered) {
+    sb_append(g->out, "::coil::test::mocked<");
+    emit_storage_type(g, type_in_class(m->ret, m->owner, c));
+    sb_printf(g->out, ">(this->coil_mock, \"" SV_FMT "(", SV_ARG(m->name));
+    for (size_t k = 0; k < m->param_count; k++) {
+        sb_printf(g->out, "%s%s", k ? ", " : "", type_name(type_in_class(m->params[k], m->owner, c)));
+    }
+    sb_append(g->out, ")\", {");
+    for (size_t k = 0; k < m->param_count; k++) {
+        sb_append(g->out, k ? ", ::coil::test::arg(" : "::coil::test::arg(");
+        if (numbered) sb_printf(g->out, "coil_b%zu", k);
+        else emit_param_name(g, m, k);
+        sb_append(g->out, ")");
+    }
+    sb_append(g->out, "})");
+}
+
+/* A default method that c has from an interface: for a mock to answer it, c
+ * needs an override. */
+static void emit_mocked_default(Gen *g, const ClassSym *c, const MethodSym *m) {
+    sb_append(g->out, "    ");
+    emit_storage_type(g, type_in_class(m->ret, m->owner, c));
+    sb_append(g->out, " ");
+    emit_method_name(g, m);
+    sb_append(g->out, "(");
+    for (size_t k = 0; k < m->param_count; k++) {
+        if (k) sb_append(g->out, ", ");
+        emit_storage_type(g, type_in_class(m->params[k], m->owner, c));
+        sb_printf(g->out, " coil_b%zu", k);
+    }
+    sb_append(g->out, ") override {\n        if (this->coil_mock) return ");
+    emit_mock_call(g, m, c, true);
+    sb_append(g->out, ";\n        return this->");
+    emit_cls_ident(g, m->owner); /* found as a base class */
+    sb_append(g->out, "::");
+    emit_method_name(g, m);
+    sb_append(g->out, "(");
+    for (size_t k = 0; k < m->param_count; k++) sb_printf(g->out, "%scoil_b%zu", k ? ", " : "", k);
+    sb_append(g->out, ");\n    }\n");
+}
+
+/* Does c hold the state of mocks? The topmost class that has mocks below it does. */
+static bool holds_mock(const ClassSym *c) {
+    return c->mock_hooks && !(c->superclass && c->superclass->cls->mock_hooks);
+}
+
 static void emit_class_def(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
     emit_class_template(g, c);
@@ -2006,7 +2076,13 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         sb_append(g->out, ", public virtual ");
         emit_type(g, c->supers[i]);
     }
+    if (holds_mock(c)) sb_append(g->out, ", public ::coil::test::Mocked");
     sb_append(g->out, " {\npublic:\n");
+    if (c->mocked) {
+        sb_append(g->out, "    static ::coil::Nullable<");
+        emit_cls_ident(g, c);
+        sb_append(g->out, "> coil_mock_new();\n");
+    }
     if (c->logger) {
         sb_printf(g->out, "    static inline const ::coil::Logger log{\"%s\"};\n", c->qualified);
     }
@@ -2077,6 +2153,15 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
                           "    void coil_boot_inject(::coil::boot::Injector &coil_inject);\n"
                           "    void coil_boot_init(const ::coil::String &coil_bean);\n"
                           "    void coil_boot_destroy(const ::coil::String &coil_bean);\n");
+    }
+    if (c->binds) {
+        sb_printf(g->out, "    static constexpr bool coil_binds_new = %s;\n", c->is_record ? "true" : "false");
+        if (!c->is_record) sb_append(g->out, "    void coil_bind(::coil::boot::Binder &coil_b);\n");
+        if (c->is_record || (json_ctor(c) && !c->is_abstract)) {
+            sb_append(g->out, "    static ");
+            emit_cls_ident(g, c);
+            sb_append(g->out, " coil_bind_new(::coil::boot::Binder &coil_b);\n");
+        }
     }
     if (database_holder(c) == c) sb_append(g->out, "    std::shared_ptr<::coil::data::Database> coil_db;\n");
     if (monitor_holder(c) == c) sb_append(g->out, "    ::coil::rt::Monitor coil_monitor;\n");
@@ -2186,6 +2271,13 @@ static void emit_class_def(Gen *g, const ClassSym *c) {
         if (m->cpp_override) sb_append(g->out, " override");
         if (!has_body(m)) sb_append(g->out, " = 0");
         sb_append(g->out, ";\n");
+    }
+    for (size_t i = 0; c->mocked && !c->is_abstract && i < c->vis_count; i++) {
+        const MethodSym *m = c->vis[i];
+        if (m->owner->is_interface && m->owner->library == LIB_NONE && !m->is_abstract && !is_static(m->modifiers) &&
+            m->kind == MK_USER && !m->tparam_count && !(m->modifiers & MOD_PRIVATE)) {
+            emit_mocked_default(g, c, m);
+        }
     }
     if (c->has_inner && !c->is_interface) {
         /* Last, so that copying the object first copies its fields. */
@@ -2463,6 +2555,22 @@ static void emit_c_string(Gen *g, const char *s) {
     sb_append(g->out, "\"");
 }
 
+/* Where @Profile decides which bean it is: coil_inject.shared_of<D, A, B>(where, "T", name, {"a", "b"}). */
+static void emit_choice(Gen *g, const Wire *w, Type t, const char *where, StrView name, bool shared) {
+    sb_printf(g->out, "coil_inject.%s<", shared ? "shared_of" : "copy_of");
+    emit_type(g, t);
+    for (size_t i = 0; i < w->choice_count; i++) {
+        sb_append(g->out, ", ");
+        emit_type(g, w->choices[i].type);
+    }
+    sb_printf(g->out, ">(\"%s\", \"%s\", \"" SV_FMT "\", {", where, t.cls->qualified, SV_ARG(name));
+    for (size_t i = 0; i < w->choice_count; i++) {
+        if (i) sb_append(g->out, ", ");
+        emit_c_string(g, w->choices[i].name);
+    }
+    sb_append(g->out, "})");
+}
+
 /* The arguments the container passes to a bean's constructor or a @Bean
  * method: beans, or @Value properties. */
 static void emit_injected_args(Gen *g, const MethodSym *m) {
@@ -2484,6 +2592,8 @@ static void emit_injected_args(Gen *g, const MethodSym *m) {
             sb_printf(g->out, ">(\"%s\", ", where);
             emit_c_string(g, w->value);
             sb_append(g->out, ")");
+        } else if (w && w->choices) {
+            emit_choice(g, w, m->params[k], where, m->decl->params[k].name, m->shared_params && m->shared_params[k]);
         } else if (w && w->bean) {
             bool shared = m->shared_params && m->shared_params[k];
             sb_printf(g->out, "coil_inject.%s<", shared ? "shared" : "copy");
@@ -2500,6 +2610,13 @@ static void emit_injected_args(Gen *g, const MethodSym *m) {
     sb_append(g->out, ")");
 }
 
+/* Reads a @ConfigurationProperties bean's settings. */
+static void emit_binder(Gen *g, const ClassSym *c) {
+    sb_append(g->out, "    ::coil::boot::Binder coil_b(coil_inject.state(), ");
+    emit_c_string(g, c->config_prefix ? c->config_prefix : "");
+    sb_append(g->out, ", coil_inject.bean());\n");
+}
+
 /* coil.boot hooks of an @Application class: create the bean, inject its
  * @Value fields, call its @PostConstruct / @PreDestroy methods. */
 static void emit_boot_support(Gen *g, const ClassSym *c) {
@@ -2511,10 +2628,15 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
     emit_class_template(g, c);
     sb_printf(g->out, "%s ", cls.data);
     emit_self_type(g, c);
-    sb_printf(g->out, "::coil_boot_new([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n    return %s::coil_new%u",
-              cls.data, c->boot_ctor->overload);
-    emit_injected_args(g, c->boot_ctor);
-    sb_append(g->out, ";\n}\n\n");
+    sb_append(g->out, "::coil_boot_new([[maybe_unused]] ::coil::boot::Injector &coil_inject) {\n");
+    if (c->config_ann && c->is_record) {
+        emit_binder(g, c);
+        sb_printf(g->out, "    return %s::coil_bind_new(coil_b);\n}\n\n", cls.data);
+    } else {
+        sb_printf(g->out, "    return %s::coil_new%u", cls.data, c->boot_ctor->overload);
+        emit_injected_args(g, c->boot_ctor);
+        sb_append(g->out, ";\n}\n\n");
+    }
     sb_free(&cls);
 
     sb_append(g->out, "void ");
@@ -2538,6 +2660,17 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
                 sb_printf(g->out, ">(%s);\n", f->wire.builtin);
                 continue;
             }
+            if (f->wire.choices) {
+                StrBuf where = {0};
+                sb_printf(&where, "field '" SV_FMT "'", SV_ARG(f->name));
+                sb_append(g->out, "    this->");
+                emit_field_name(g, f);
+                sb_append(g->out, " = ");
+                emit_choice(g, &f->wire, f->type, where.data, f->name, true);
+                sb_append(g->out, ";\n");
+                sb_free(&where);
+                continue;
+            }
             if (!f->wire.bean) continue; /* in no application: never created */
             sb_append(g->out, "    coil_inject.autowire<");
             emit_type(g, f->wire.type);
@@ -2556,6 +2689,12 @@ static void emit_boot_support(Gen *g, const ClassSym *c) {
         sb_append(g->out, ", this->");
         emit_field_name(g, f);
         sb_append(g->out, ");\n");
+    }
+    bool checked = c->config_ann && c->validated_ann && has_checks(c);
+    if (c->config_ann && (!c->is_record || checked)) {
+        emit_binder(g, c);
+        if (!c->is_record) sb_append(g->out, "    this->coil_bind(coil_b);\n");
+        if (checked) sb_printf(g->out, "    coil_b.check(\"%s\", *this);\n", c->qualified);
     }
     sb_append(g->out, "}\n\n");
 
@@ -2927,6 +3066,14 @@ static void emit_entities(Gen *g, const ClassSym *app) {
  * handler methods of its controllers. */
 static void emit_cors_spec(Gen *g, const CorsSpec *spec);
 
+/* The statement that follows is for a bean with @Profile. */
+static void emit_if_profile(Gen *g, const char *profile) {
+    if (!profile) return;
+    sb_append(g->out, "    if (coil_ctx.accepts(");
+    emit_c_string(g, profile);
+    sb_append(g->out, "))\n    ");
+}
+
 static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) {
     open_namespace(g, app->package);
     sb_append(g->out, "void ");
@@ -2935,6 +3082,7 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
     if (data) emit_entities(g, app);
     for (size_t i = 0; i < app->bean_def_count; i++) {
         const BeanDef *d = &app->bean_defs[i];
+        emit_if_profile(g, d->profile);
         if (d->factory) {
             /* A @Bean method, called on its class's bean. */
             const MethodSym *m = d->factory;
@@ -2970,10 +3118,11 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
         }
         sb_append(g->out, repository ? ">(coil_ctx, " : ">(");
         emit_c_string(g, d->name);
-        sb_append(g->out, d->primary && !repository ? ", true);\n" : ");\n");
+        sb_append(g->out, d->primary && (!repository || d->profile) ? ", true);\n" : ");\n");
     }
     for (size_t i = 0; i < app->bean_count; i++) {
         if (!app->beans[i]->is_advice) continue;
+        emit_if_profile(g, app->beans[i]->profile);
         sb_append(g->out, "    coil_ctx.advice<");
         emit_class_name(g, app->beans[i]);
         sb_append(g->out, ">();\n");
@@ -2983,6 +3132,7 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
         for (size_t k = 0; b->is_controller && k < b->method_count; k++) {
             const MethodSym *m = b->methods[k];
             if (!m->route_path) continue;
+            emit_if_profile(g, b->profile);
             sb_append(g->out, "    coil_ctx.route<");
             emit_class_name(g, b);
             sb_printf(g->out, ">(%s%s%s, ", m->http_method ? "\"" : "", m->http_method ? m->http_method : "nullptr",
@@ -3013,6 +3163,7 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
         for (size_t k = 0; k < b->method_count; k++) {
             const MethodSym *m = b->methods[k];
             if (!m->schedule) continue;
+            emit_if_profile(g, b->profile);
             sb_append(g->out, "    coil_ctx.schedule<");
             emit_class_name(g, b);
             sb_printf(g->out, ">(\"%s." SV_FMT "\", {::coil::boot::ScheduleText::%s, ", b->qualified, SV_ARG(m->name),
@@ -3416,13 +3567,16 @@ static const MethodSym *canonical_ctor(const ClassSym *c) {
  * its checks), as Jackson creates records. */
 static void emit_record_json_read(Gen *g, const ClassSym *c) {
     open_namespace(g, c->package);
-    emit_cls_ident(g, c);
+    emit_class_template(g, c);
+    emit_self_type(g, c);
     sb_append(g->out, " ");
-    emit_cls_ident(g, c);
+    emit_self_type(g, c);
     sb_append(g->out, "::coil_json_new() {\n    return ");
-    emit_cls_ident(g, c);
-    sb_append(g->out, "();\n}\n\nvoid ");
-    emit_cls_ident(g, c);
+    emit_self_type(g, c);
+    sb_append(g->out, "();\n}\n\n");
+    emit_class_template(g, c);
+    sb_append(g->out, "void ");
+    emit_self_type(g, c);
     sb_append(g->out, "::coil_json_read([[maybe_unused]] const ::coil::web::JsonValue &coil_v) {\n");
     for (size_t i = 0; i < c->field_count; i++) {
         const FieldSym *f = c->fields[i];
@@ -3449,7 +3603,7 @@ static void emit_record_json_read(Gen *g, const ClassSym *c) {
         /* What the constructor throws is a bad request, as Jackson's
          * ValueInstantiationException is. */
         sb_append(g->out, "    try {\n        *this = ");
-        emit_cls_ident(g, c);
+        emit_self_type(g, c);
         sb_printf(g->out, "::coil_new%u(", ctor->overload);
         bool first = true;
         for (size_t i = 0; i < c->field_count; i++) {
@@ -3461,6 +3615,75 @@ static void emit_record_json_read(Gen *g, const ClassSym *c) {
                   "        throw ::coil::web::detail::cannot_construct(\"%s\", coil_e);\n    }\n", c->qualified);
     }
     sb_append(g->out, "}\n}\n\n");
+}
+
+/* maxPoolSize -> "max-pool-size", as Spring writes a property's name. */
+static void emit_setting_name(Gen *g, StrView name) {
+    sb_append(g->out, "\"");
+    for (size_t i = 0; i < name.len; i++) {
+        char c = name.ptr[i];
+        bool upper = c >= 'A' && c <= 'Z';
+        if (c == '_') c = '-';
+        if (upper) c = (char)(c - 'A' + 'a');
+        if (upper && i) sb_append(g->out, "-");
+        sb_append_n(g->out, &c, 1);
+    }
+    sb_append(g->out, "\"");
+}
+
+/* coil_bind: a class of settings, from those under the binder's prefix. A
+ * record is created from its components' settings. */
+static void emit_bind(Gen *g, const ClassSym *c) {
+    if (!c->binds) return;
+    open_namespace(g, c->package);
+    StrBuf cls = {0};
+    Gen cg = *g;
+    cg.out = &cls;
+    emit_cls_ident(&cg, c);
+    if (c->is_record) {
+        sb_printf(g->out, "%s %s::coil_bind_new([[maybe_unused]] ::coil::boot::Binder &coil_b) {\n", cls.data, cls.data);
+        for (size_t i = 0; i < c->field_count; i++) {
+            if (!sema_binds_field(c->fields[i])) continue;
+            sb_append(g->out, "    ");
+            emit_storage_type(g, c->fields[i]->type);
+            sb_printf(g->out, " coil_c%zu;\n    coil_b.bind(", i);
+            emit_setting_name(g, c->fields[i]->name);
+            sb_printf(g->out, ", coil_c%zu);\n", i);
+        }
+        const MethodSym *ctor = canonical_ctor(c);
+        sb_printf(g->out, "    return %s::coil_new%u(", cls.data, ctor ? ctor->overload : 1);
+        const char *sep = "";
+        for (size_t i = 0; i < c->field_count; i++) {
+            if (!sema_binds_field(c->fields[i])) continue;
+            sb_printf(g->out, "%sstd::move(coil_c%zu)", sep, i);
+            sep = ", ";
+        }
+        sb_append(g->out, ");\n}\n");
+    } else {
+        sb_printf(g->out, "void %s::coil_bind([[maybe_unused]] ::coil::boot::Binder &coil_b) {\n", cls.data);
+        if (c->superclass && c->superclass->cls->binds) {
+            sb_append(g->out, "    this->");
+            emit_type(g, *c->superclass);
+            sb_append(g->out, "::coil_bind(coil_b);\n");
+        }
+        for (size_t i = 0; i < c->field_count; i++) {
+            const FieldSym *f = c->fields[i];
+            if (!f->bound) continue;
+            sb_append(g->out, "    coil_b.bind(");
+            emit_setting_name(g, f->name);
+            sb_append(g->out, ", this->");
+            emit_field_name(g, f);
+            sb_append(g->out, ");\n");
+        }
+        sb_append(g->out, "}\n");
+        if (json_ctor(c) && !c->is_abstract) {
+            sb_printf(g->out, "\n%s %s::coil_bind_new(::coil::boot::Binder &coil_b) {\n    %s coil_o = %s::coil_new%u();\n"
+                              "    coil_o.coil_bind(coil_b);\n    return coil_o;\n}\n",
+                      cls.data, cls.data, cls.data, cls.data, json_ctor(c)->overload);
+        }
+    }
+    sb_append(g->out, "}\n\n");
+    sb_free(&cls);
 }
 
 static void emit_json_read(Gen *g, const ClassSym *c) {
@@ -3511,6 +3734,29 @@ static void emit_json_read(Gen *g, const ClassSym *c) {
     sb_append(g->out, "    }\n}\n}\n\n");
 }
 
+static void emit_props(Gen *g, const ConfigProp *props, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        sb_append(g->out, "        {");
+        emit_c_string(g, props[i].key);
+        sb_append(g->out, ", ");
+        emit_c_string(g, props[i].value);
+        sb_append(g->out, "},\n");
+    }
+}
+
+/* Is there a setting whose key starts so, in any of the files? */
+static bool has_setting(const CodegenApp *app, const char *start) {
+    size_t n = strlen(start);
+    bool found = false;
+    for (size_t i = 0; i < app->prop_count; i++) found = found || strncmp(app->props[i].key, start, n) == 0;
+    for (size_t k = 0; k < app->profile_count; k++) {
+        for (size_t i = 0; i < app->profiles[k].prop_count; i++) {
+            found = found || strncmp(app->profiles[k].props[i].key, start, n) == 0;
+        }
+    }
+    return found;
+}
+
 /* The application's settings (application.toml), for coil.boot. */
 static void emit_app_info(Gen *g, const CodegenApp *app) {
     sb_append(g->out, "namespace coil::boot {\nconst AppInfo &app_info() {\n    static const AppInfo info{");
@@ -3527,12 +3773,16 @@ static void emit_app_info(Gen *g, const CodegenApp *app) {
         emit_c_string(g, app->version);
         sb_append(g->out, "},\n");
     }
-    for (size_t i = 0; i < app->prop_count; i++) {
-        sb_append(g->out, "        {");
-        emit_c_string(g, app->props[i].key);
-        sb_append(g->out, ", ");
-        emit_c_string(g, app->props[i].value);
-        sb_append(g->out, "},\n");
+    emit_props(g, app->props, app->prop_count);
+    if (app->profile_count) {
+        sb_append(g->out, "    }, {\n");
+        for (size_t i = 0; i < app->profile_count; i++) {
+            sb_append(g->out, "        {");
+            emit_c_string(g, app->profiles[i].name);
+            sb_append(g->out, ", {\n");
+            emit_props(g, app->profiles[i].props, app->profiles[i].prop_count);
+            sb_append(g->out, "        }},\n");
+        }
     }
     sb_append(g->out, "    }};\n    return info;\n}\n}\n\n");
 }
@@ -3804,6 +4054,233 @@ static void emit_method_security(Gen *g, const MethodSym *m) {
     }
 }
 
+/* A method of a class with mocks that a mock answers itself. */
+static bool asks_mock(const MethodSym *m) {
+    if (!m->owner->mock_hooks || is_static(m->modifiers) || m->tparam_count) return false;
+    if (m->kind != MK_USER && m->kind != MK_GETTER && m->kind != MK_SETTER) return false;
+    /* As in Mockito, not these. */
+    return !(m->param_count == 0 && (sv_eq_cstr(m->name, "toString") || sv_eq_cstr(m->name, "hashCode"))) &&
+           !(m->param_count == 1 && sv_eq_cstr(m->name, "equals"));
+}
+
+/* X::coil_mock_new(), and for interfaces and abstract classes the class of
+ * its mocks, X_coil_mock. */
+static void emit_mock(Gen *g, const ClassSym *c) {
+    if (!c->mocked) return;
+    open_namespace(g, c->package);
+    StrBuf cls = {0};
+    Gen cg = *g;
+    cg.out = &cls;
+    emit_cls_ident(&cg, c);
+    const char *n = cls.data;
+    if (c->is_abstract) { /* interfaces too */
+        sb_printf(g->out, "class %s_coil_mock final : public ", n);
+        if (c->is_repository) {
+            sb_printf(g->out, "::coil::test::%sRepositoryMock<%s, ", c->is_jpa ? "Jpa" : "Crud", n);
+            emit_type(g, c->entity_type);
+            sb_append(g->out, ", ");
+            emit_type(g, c->id_type);
+            sb_append(g->out, ">");
+        } else if (c->is_interface) {
+            sb_printf(g->out, "::coil::test::MockBase<%s>", n);
+        } else {
+            sb_append(g->out, n);
+        }
+        sb_printf(g->out, " {\npublic:\n    %s_coil_mock *coil_clone() const override { return new %s_coil_mock(*this); }\n",
+                  n, n);
+        for (size_t i = 0; i < c->vis_count; i++) {
+            const MethodSym *m = c->vis[i];
+            const ClassSym *o = m->owner;
+            if (is_static(m->modifiers) || m->tparam_count || m->kind == MK_BRIDGE || (m->modifiers & MOD_PRIVATE)) continue;
+            if (!m->is_abstract && (!o->is_interface || o->library != LIB_NONE)) continue; /* it asks itself */
+            if (o->library != LIB_NONE && c->is_repository && strncmp(o->qualified, "coil.data.", 10) == 0) continue;
+            if ((m->param_count == 0 && (sv_eq_cstr(m->name, "toString") || sv_eq_cstr(m->name, "hashCode"))) ||
+                (m->param_count == 1 && sv_eq_cstr(m->name, "equals"))) {
+                continue;
+            }
+            sb_append(g->out, "    ");
+            emit_storage_type(g, type_in_class(m->ret, m->owner, c));
+            sb_append(g->out, " ");
+            emit_method_name(g, m);
+            sb_append(g->out, "(");
+            for (size_t k = 0; k < m->param_count; k++) {
+                if (k) sb_append(g->out, ", ");
+                emit_storage_type(g, type_in_class(m->params[k], m->owner, c));
+                sb_printf(g->out, " coil_b%zu", k);
+            }
+            sb_append(g->out, ") override { return ");
+            emit_mock_call(g, m, c, true);
+            sb_append(g->out, "; }\n");
+        }
+        sb_append(g->out, "};\n");
+    }
+    sb_printf(g->out, "::coil::Nullable<%s> %s::coil_mock_new() {\n    %s%s coil_o;\n", n, n, n,
+              c->is_abstract ? "_coil_mock" : "");
+    if (!c->is_interface) sb_printf(g->out, "    coil_o.coil_mock = std::make_shared<::coil::test::MockState>(%s::coil_simple);\n", n);
+    sb_printf(g->out, "    return ::coil::Nullable<%s>(coil_o);\n}\n}\n\n", n);
+    sb_free(&cls);
+}
+
+/* How the arguments of mocks compare objects without an equals(): by field. */
+static void emit_likes(Gen *g, const Program *prog) {
+    sb_append(g->out, "namespace {\n");
+    for (size_t i = 0; i < prog->class_count; i++) {
+        const ClassSym *c = prog->classes[i];
+        if (c->is_abstract || c->tparam_count || c->is_enum || c->prelude || c->is_anon || is_bean(c) || user_equals(c)) continue;
+        StrBuf cls = {0};
+        Gen cg = *g;
+        cg.out = &cls;
+        emit_class_name(&cg, c);
+        sb_printf(g->out, "[[maybe_unused]] const bool coil_like%zu = ::coil::test::like_as<%s>([](const ::coil::ObjView &a, const "
+                          "::coil::ObjView &b) {\n    [[maybe_unused]] const auto &x = *a.as<%s>();\n    [[maybe_unused]] const auto "
+                          "&y = *b.as<%s>();\n    return true", i, cls.data, cls.data, cls.data);
+        sb_free(&cls);
+        for (const ClassSym *s = c; s && s->library == LIB_NONE; s = s->superclass ? s->superclass->cls : NULL) {
+            for (size_t k = 0; k < s->field_count; k++) {
+                const FieldSym *f = s->fields[k];
+                if (is_static(f->modifiers) || is_shared_field(f) || f->is_logger) continue;
+                sb_append(g->out, " &&\n           ::coil::test::alike(x.");
+                emit_cls_ident(g, s); /* found as a base class, generic or not */
+                sb_append(g->out, "::");
+                emit_field_name(g, f);
+                sb_append(g->out, ", y.");
+                emit_cls_ident(g, s);
+                sb_append(g->out, "::");
+                emit_field_name(g, f);
+                sb_append(g->out, ")");
+            }
+        }
+        sb_append(g->out, ";\n});\n");
+    }
+    sb_append(g->out, "}\n\n");
+}
+
+/* The calls of a test class's methods with one role. */
+static void emit_test_steps(Gen *g, const ClassSym *c, TestRole role, const char *how) {
+    for (size_t i = 0; i < c->test_method_count; i++) {
+        size_t at = role == TEST_AFTER_EACH ? c->test_method_count - 1 - i : i; /* the subclass's first */
+        const MethodSym *m = c->test_methods[at];
+        if (m->test_role != role) continue;
+        sb_printf(g->out, "            coil_run.%s([&] { coil_t->", how);
+        emit_method_name(g, m);
+        sb_append(g->out, "(); });\n");
+    }
+}
+
+/* A test class, as ::coil::test::run() takes it. */
+static void emit_suite(Gen *g, const ClassSym *c) {
+    StrBuf cls = {0};
+    Gen cg = *g;
+    cg.out = &cls;
+    emit_class_name(&cg, c);
+    sb_append(g->out, "        {");
+    emit_c_string(g, c->qualified);
+    sb_append(g->out, ", ");
+    emit_c_string(g, c->test.name ? c->test.name : c->qualified);
+    sb_append(g->out, ", ");
+    if (c->test.disabled) emit_c_string(g, c->test.disabled);
+    else sb_append(g->out, "nullptr");
+    for (int pass = 0; pass < 2; pass++) {
+        sb_append(g->out, ", {");
+        const char *sep = "";
+        for (size_t i = 0; i < c->test_method_count; i++) {
+            const MethodSym *m = c->test_methods[pass ? c->test_method_count - 1 - i : i];
+            if (m->test_role != (pass ? TEST_AFTER_ALL : TEST_BEFORE_ALL)) continue;
+            sb_printf(g->out, "%s[] { ", sep);
+            emit_class_name(g, m->owner);
+            sb_append(g->out, "::");
+            emit_method_name(g, m);
+            sb_append(g->out, "(); }");
+            sep = ", ";
+        }
+        sb_append(g->out, "}");
+    }
+    sb_append(g->out, ", {\n");
+    for (size_t i = 0; i < c->test_method_count; i++) {
+        const MethodSym *m = c->test_methods[i];
+        if (m->test_role != TEST_CASE) continue;
+        StrBuf name = {0};
+        sb_append_sv(&name, m->name);
+        sb_append(g->out, "            {");
+        emit_c_string(g, name.data);
+        sb_append(g->out, ", ");
+        emit_c_string(g, m->test.name ? m->test.name : name.data);
+        sb_append(g->out, ", ");
+        if (m->test.disabled) emit_c_string(g, m->test.disabled);
+        else sb_append(g->out, "nullptr");
+        sb_append(g->out, ", [](::coil::test::Run &coil_run) {\n");
+        sb_free(&name);
+        sb_printf(g->out, "            std::unique_ptr<%s> coil_t;\n", cls.data);
+        if (c->boot_test_ann) {
+            sb_append(g->out, "            ::coil::boot::detail::State *coil_s = nullptr;\n"
+                              "            coil_run.step([&] { coil_s = &::coil::test::context<");
+            emit_class_name(g, c->test_app);
+            sb_append(g->out, ">({");
+            for (size_t k = 0; k < c->test_setting_count; k++) {
+                sb_append(g->out, k ? ", {" : "{");
+                emit_c_string(g, c->test_settings[2 * k]);
+                sb_append(g->out, ", ");
+                emit_c_string(g, c->test_settings[2 * k + 1]);
+                sb_append(g->out, "}");
+            }
+            sb_append(g->out, "}, {");
+            for (size_t k = 0; k < c->test_arg_count; k++) {
+                if (k) sb_append(g->out, ", ");
+                emit_c_string(g, c->test_args[k]);
+            }
+            sb_append(g->out, "}, {");
+            const char *sep = "";
+            for (size_t k = 0; k < c->field_count; k++) {
+                const FieldSym *f = c->fields[k];
+                if (!f->mock_ann) continue;
+                for (size_t n = 0; n < (f->wire.choices ? f->wire.choice_count : 1); n++) {
+                    const char *bean = f->wire.choices ? f->wire.choices[n].name : f->wire.bean;
+                    sb_printf(g->out, "%s::coil::test::mock_bean<", sep);
+                    emit_type(g, f->wire.choices ? f->wire.choices[n].type : f->wire.type);
+                    sb_append(g->out, ">(");
+                    emit_c_string(g, bean);
+                    sb_append(g->out, ")");
+                    sep = ", ";
+                }
+            }
+            sb_append(g->out, "}); });\n");
+            if (m->transactional_ann && uses_data) {
+                /* The test's own transaction, never committed, as in Spring. */
+                sb_append(g->out, "            std::shared_ptr<::coil::data::Database> coil_db;\n"
+                                  "            std::unique_ptr<::coil::data::Transaction> coil_tx;\n"
+                                  "            coil_run.step([&] {\n                coil_db = ::coil::boot::database_of(*coil_s);\n"
+                                  "                coil_tx = std::make_unique<::coil::data::Transaction>(*coil_db);\n            });\n");
+            }
+            sb_printf(g->out, "            coil_run.step([&] { coil_t = ::coil::test::create<%s>(*coil_s); });\n", cls.data);
+        } else {
+            for (size_t k = 0; k < c->ctor_count; k++) {
+                if (c->ctors[k]->param_count) continue;
+                sb_printf(g->out, "            coil_run.step([&] { coil_t.reset(new %s(%s::coil_new%u())); });\n", cls.data,
+                          cls.data, c->ctors[k]->overload);
+            }
+        }
+        sb_append(g->out, "            if (!coil_t) return;\n");
+        emit_test_steps(g, c, TEST_BEFORE_EACH, "step");
+        sb_append(g->out, "            coil_run.step([&] { coil_t->");
+        emit_method_name(g, m);
+        sb_append(g->out, "(); });\n");
+        emit_test_steps(g, c, TEST_AFTER_EACH, "always");
+        if (c->boot_test_ann) sb_append(g->out, "            ::coil::test::reset_bean_mocks();\n");
+        sb_append(g->out, "            }},\n");
+    }
+    sb_append(g->out, "        }},\n");
+    sb_free(&cls);
+}
+
+static void emit_test_main(Gen *g, const Program *prog, bool logs) {
+    sb_append(g->out, "int main(int argc, char **argv) {\n    return ::coil::rt::run_main([&]() -> int {\n");
+    if (logs) sb_printf(g->out, "        ::coil::boot::logs::install(%s);\n", prog->uses_boot ? "true" : "false");
+    sb_append(g->out, "        return ::coil::test::run({\n");
+    for (size_t i = 0; i < prog->test_count; i++) emit_suite(g, prog->tests[i]);
+    sb_printf(g->out, "        }, argc, argv, [] { %s});\n    });\n}\n",
+              prog->uses_boot_tests ? "::coil::test::close_contexts(); " : "");
+}
+
 static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     if (!has_cpp_method(m) || !has_body(m)) return;
     g->src = m->owner->src;
@@ -3818,6 +4295,14 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     emit_method_name(g, m);
     emit_params(g, m);
     sb_append(g->out, " ");
+    bool hooked = asks_mock(m);
+    if (hooked) {
+        sb_append(g->out, "{\n    if (this->coil_mock) {\n        return ");
+        emit_mock_call(g, m, m->owner, false);
+        sb_append(g->out, ";\n    }\n    ");
+    }
+    bool framed = m->owner->is_test && m->decl;
+    if (framed) sb_append(g->out, "{\n    ::coil::test::Frame coil_frame;\n    ");
     const char *monitor = m->kind == MK_BRIDGE ? NULL : locked_by(m);
     bool secured = m->kind != MK_BRIDGE && m->security_ann && (m->pre_authorize || m->secured_count);
     if (secured) emit_method_security(g, m);
@@ -3853,7 +4338,7 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         sb_append(g->out, ");\n}");
     } else if (emit_throwable_body(g, m)) {
         /* done */
-    } else if (m->transactional_ann && uses_data) {
+    } else if (m->transactional_ann && uses_data && !m->test_role) { /* a test's is rolled back: emit_suite */
         emit_transactional(g, m, prog);
     } else if (m->decl) {
         emit_body(g, m->decl->body, 0);
@@ -3872,6 +4357,8 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     if (secured) sb_append(g->out, "\n}");
     if (state_locks) sb_append(g->out, "\n}");
     if (async) sb_append(g->out, ");\n}");
+    if (framed) sb_append(g->out, "\n}");
+    if (hooked) sb_append(g->out, "\n}");
     sb_append(g->out, "\n}\n\n");
 }
 
@@ -3914,8 +4401,7 @@ static void emit_main(Gen *g, const Program *prog, bool logs) {
 }
 
 bool codegen_uses_data(const Program *prog, const CodegenApp *app) {
-    bool used = prog->uses_jdbc;
-    for (size_t i = 0; i < app->prop_count; i++) used = used || strcmp(app->props[i].key, "database.url") == 0;
+    bool used = prog->uses_jdbc || has_setting(app, "database.url");
     for (size_t i = 0; i < prog->class_count; i++) {
         const ClassSym *c = prog->classes[i];
         used = used || c->entity_count > 0 || c->is_repository || c->transactional;
@@ -3933,8 +4419,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     sb_append(out, "// Generated by coil " COIL_VERSION ". Do not edit.\n"
                    "#include <coil/runtime.hpp>\n");
     /* Applications can also get their [logs] settings when they start. */
-    bool logs = prog->uses_boot;
-    for (size_t i = 0; i < app->prop_count; i++) logs = logs || strncmp(app->props[i].key, "logs.", 5) == 0;
+    bool logs = prog->uses_boot || has_setting(app, "logs.");
     if (logs) sb_append(out, "#include <coil/boot/logs.hpp>\n");
     bool data = uses_data = codegen_uses_data(prog, app);
     if (data) sb_append(out, "#include <coil/boot/database.hpp>\n");
@@ -3944,6 +4429,30 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     if (prog->uses_tasks) sb_append(out, "#include <coil/boot/tasks.hpp>\n");
     if (prog->uses_client) sb_append(out, "#include <coil/web/client.hpp>\n");
     if (prog->uses_websocket) sb_append(out, "#include <coil/web/websocket.hpp>\n");
+    if (prog->uses_binding) sb_append(out, "#include <coil/boot/binder.hpp>\n");
+    test_file_count = 0;
+    if (prog->has_tests) {
+        sb_append(out, "#include <coil/test/test.hpp>\n");
+        if (prog->uses_boot_tests) sb_append(out, "#include <coil/test/boot.hpp>\n");
+        if (prog->uses_test_client) sb_append(out, "#include <coil/test/client.hpp>\n");
+        test_files = xcalloc(prog->class_count + 1, sizeof *test_files);
+        for (size_t i = 0; i < prog->class_count; i++) {
+            const ClassSym *c = prog->classes[i];
+            if (!c->is_test) continue;
+            bool have = false;
+            for (size_t k = 0; k < test_file_count; k++) have = have || test_files[k] == c->src;
+            if (have) continue;
+            /* From the project's directory: test/shop/CartTest.cl. */
+            const char *path = c->src->path;
+            for (const char *p = path; (p = strstr(p, "test/")) != NULL; p++) {
+                if (p == c->src->path || p[-1] == '/') path = p;
+            }
+            sb_printf(out, "%s[[maybe_unused]] static constexpr const char *coil_test_file%zu = ", test_file_count ? "" : "\n", test_file_count);
+            emit_c_string(&g, path);
+            sb_append(out, ";\n");
+            test_files[test_file_count++] = c->src;
+        }
+    }
     sb_append(out, "\n");
 
     for (size_t i = 0; i < prog->class_count; i++) {
@@ -4005,6 +4514,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
         emit_object_support(&g, c);
         for (size_t k = 0; k < c->method_count; k++) emit_method_def(&g, c->methods[k], prog);
         if (is_bean(c)) emit_boot_support(&g, c);
+        emit_bind(&g, c);
         if (c->is_application) emit_boot_context(&g, c, data, prog->uses_web || prog->mvc_configurer);
         if (g.web) {
             emit_json(&g, c);
@@ -4023,5 +4533,13 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     }
     for (size_t i = 0; i < prog->class_count; i++) emit_validate(&g, prog->classes[i]);
     if (logs) emit_app_info(&g, app);
-    emit_main(&g, prog, logs);
+    if (!prog->has_tests) {
+        emit_main(&g, prog, logs);
+        return;
+    }
+    for (size_t i = 0; i < prog->class_count; i++) emit_mock(&g, prog->classes[i]);
+    emit_likes(&g, prog);
+    emit_test_main(&g, prog, logs);
+    free(test_files);
+    test_files = NULL;
 }

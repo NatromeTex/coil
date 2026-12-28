@@ -1,0 +1,52 @@
+== file t/User.cl
+module t;
+
+import coil.data.Column;
+import coil.data.Entity;
+import coil.data.Id;
+import coil.data.Index;
+import coil.data.JoinColumn;
+import coil.data.JoinTable;
+import coil.data.ManyToMany;
+import coil.data.Table;
+import coil.data.JdbcTypeCode;
+import coil.data.SqlTypes;
+import coil.json.JsonProperty;
+import coil.web.CrossOrigin;
+import coil.web.RestController;
+import coil.web.RequestParam;
+import coil.web.httpMethod.Get;
+import coil.validation.Size;
+import coil.boot.Scheduled;
+import coil.util.List;
+
+@Entity
+public class User {
+    private static final Int WIDTH = 10;
+    @Id private Int id;
+    $$
+    private String name;
+}
+== complete @Column(|
+== complete @Column(name = "n", |
+== complete @Column(name = "n", le|
+== complete @Column(length = |
+== complete @Column(nullable = |
+== complete @Table(|
+== complete @Table(name = "x", in|
+== complete @Table(indexes = @Index(|
+== complete @Table(indexes = {@Index(columnList = "a"), @Index(|
+== complete:tr @Table(indexes = @Index(unique = |
+== complete @ManyToMany(|
+== complete @ManyToMany @JoinTable(joinColumns = @JoinColumn(|
+== complete @JoinColumn(|
+== complete @JdbcTypeCode(SqlTypes.|
+== complete @JsonProperty(|
+== complete @JsonProperty(access = JsonProperty.|
+== complete @JsonProperty(access = JsonProperty.Access.|
+== complete @CrossOrigin(or|
+== complete @Get(|
+== complete @Get(value = "/a", |
+== complete public void f(@RequestParam(|
+== complete @Size(min = 2, |
+== complete @Scheduled(fixedRate = 2 * WI|

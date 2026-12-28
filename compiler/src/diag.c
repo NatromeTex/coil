@@ -1,11 +1,15 @@
 #include "coil/diag.h"
 
 #include <stdarg.h>
+#include <string.h>
 
 void diag_init(Diag *diag, FILE *out) {
     diag->out = out;
     diag->errors = 0;
     diag->warnings = 0;
+    diag->sink = NULL;
+    diag->sink_ctx = NULL;
+    diag->warn_under = NULL;
 }
 
 static const char *level_name(DiagLevel level) {
@@ -22,8 +26,24 @@ static void count(Diag *diag, DiagLevel level) {
     if (level == DIAG_WARNING) diag->warnings++;
 }
 
+static void send(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
+                 const char *fmt, va_list ap) {
+    char message[1024];
+    vsnprintf(message, sizeof message, fmt, ap);
+    count(diag, level);
+    diag->sink(diag->sink_ctx, level, src, offset, length, message);
+}
+
 void diag_at(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
              const char *fmt, ...) {
+    if (diag->sink) {
+        va_list ap;
+        va_start(ap, fmt);
+        send(diag, level, src, offset, length, fmt, ap);
+        va_end(ap);
+        return;
+    }
+    if (level == DIAG_WARNING && diag->warn_under && strncmp(src->path, diag->warn_under, strlen(diag->warn_under)) != 0) return;
     FILE *out = diag->out;
     SrcLoc loc = source_loc(src, offset);
 
@@ -53,6 +73,13 @@ void diag_at(Diag *diag, DiagLevel level, const SourceFile *src, size_t offset, 
 }
 
 void diag_plain(Diag *diag, DiagLevel level, const char *fmt, ...) {
+    if (diag->sink) {
+        va_list args;
+        va_start(args, fmt);
+        send(diag, level, NULL, 0, 0, fmt, args);
+        va_end(args);
+        return;
+    }
     print_tag(diag->out, level == DIAG_ERROR ? TAG_ERROR : level == DIAG_WARNING ? TAG_WARNING : TAG_INFO);
     va_list ap;
     va_start(ap, fmt);

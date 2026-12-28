@@ -1,0 +1,2 @@
+[shop]
+from = "deploy, prod"

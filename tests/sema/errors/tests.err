@@ -1,0 +1,7 @@
+tests/sema/errors/tests/test/t/Main.cl:3:7: error: duplicate class 't.Main' (also declared in src/t/Main.cl)
+    3 | class Main {}
+      |       ^~~~
+tests/sema/errors/tests/test/t/WrongPackageTest.cl:1:8: error: package 'other' does not match the file's directory 'test/t'
+    1 | module other;
+      |        ^~~~~
+[ERROR] 2 errors

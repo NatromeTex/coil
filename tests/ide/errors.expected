@@ -1,0 +1,27 @@
+== check
+shop/Bad.cl:4:25: error: expected type name, found '{'
+shop/Bad.cl:9:1: error: expected type name, found end of file
+shop/Also.cl:4:35: error: cannot convert 'String' to 'Int'
+3 errors
+== complete b.|
+replace 0
+3 method broken(?) : void  insert=broken($0)
+3 method fine() : Int  insert=fine()
+3 method other(?) : ?  insert=other($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete a.|
+replace 0
+3 method wrong() : void  insert=wrong()
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== hover b.fi|ne();
+code: Int fine()
+note: in class shop.Bad
+at: shop/Main.cl:7:11 'fine'
+== definition b.fi|ne();
+shop/Bad.cl:7:16 'fine'
+== signature b.fine(|
+> Int fine()

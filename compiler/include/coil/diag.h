@@ -13,10 +13,17 @@ typedef enum {
     DIAG_NOTE,
 } DiagLevel;
 
+/* Takes a message instead of `out`. src is NULL if it has no location. */
+typedef void DiagSink(void *ctx, DiagLevel level, const SourceFile *src, size_t offset, size_t length,
+                      const char *message);
+
 typedef struct {
     FILE *out;
     size_t errors;
     size_t warnings;
+    DiagSink *sink; /* NULL: messages are printed */
+    void *sink_ctx;
+    const char *warn_under; /* NULL: warnings are for every file, else for those whose path starts so */
 } Diag;
 
 void diag_init(Diag *diag, FILE *out);

@@ -1,0 +1,19 @@
+tests/sema/errors/profile_file/application-dev.toml:1:1: error: 'name' cannot be in a profile's file; it belongs in application.toml
+    1 | name = "x"
+      | ^~~~
+tests/sema/errors/profile_file/application-dev.toml:4:1: error: 'compiler.standard' cannot be in a profile's file; it belongs in application.toml
+    4 | standard = "c++20"
+      | ^~~~~~~~
+tests/sema/errors/profile_file/application-dev.toml:7:1: error: 'coil.profiles.include' cannot be in a profile's file; it belongs in application.toml
+    7 | include = "x"
+      | ^~~~~~~
+tests/sema/errors/profile_file/application-dev.toml:9:1: error: malformed table header
+    9 | [[servers]
+      | ^~~~~~~~~~
+tests/sema/errors/profile_file/application-dev.toml:10:1: error: 'coil.profiles.host' cannot be in a profile's file; it belongs in application.toml
+   10 | host = "x"
+      | ^~~~
+tests/sema/errors/profile_file/application-dev.toml:17:1: error: duplicate key 'servers[1].host'
+   17 | host = "c"
+      | ^~~~
+[ERROR] 6 errors

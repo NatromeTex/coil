@@ -136,7 +136,12 @@ local without an initializer starts as `null`, not `0`.
 | `@Autowired`, constructor injection | The same | Fields and constructors. Library-typed parameters get a copy of the bean |
 | `@Configuration`, `@Bean`, `@Qualifier`, `@Primary` | The same names in `coil.boot` | Calling a `@Bean` method directly creates a new object |
 | `ctx.getBean(Type.class)` | The same | Also `getBean(name, Type.class)`; not `getBean(name)` |
-| `application.properties` | `application.toml` | Compiled into the executable |
+| `application.properties` | `application.toml` | Compiled into the executable, and [replaced by files beside it](applications.md#files-beside-the-program) |
+| `@Profile`, `application-dev.properties`, `spring.profiles.*`, `spring.config.*` | [The same](applications.md#profiles), `application-dev.toml`, `coil.profiles.*`, `coil.config.*` | No `spring.config.import` or `spring.config.name`, and no `@Profile` of your own |
+| `@ConfigurationProperties` | [The same](applications.md#settings-as-an-object) in `coil.boot` | Always a bean, on classes and records but not on `@Bean` methods. No `@DefaultValue` |
+| JUnit's `@Test`, `@BeforeEach`, `Assertions`, ... | The same names in [`coil.test`](testing.md) | `coil test` runs them |
+| `Mockito`, `ArgumentCaptor`, `ArgumentMatchers`, `@MockBean` | [The same names](testing.md#mocks) in `coil.test` | `argThat` takes the class too. No spies |
+| `@SpringBootTest`, `@ActiveProfiles`, `RestTestClient` | [`@CoilBootTest`](testing.md#testing-the-application), the same in `coil.test` | The server always runs, on a free port. No `MockMvc` |
 | `spring.application.name`, `spring.main.*` | `coil.application.name`, `coil.main.*` | |
 | `logging.file.name`, `logging.logback.rollingpolicy.*` | [`[logs]`](applications.md#log-files) | `%d` works as in Logback. Rotation is by time, not by size |
 | `@RequestMapping` | `@RouteMapping` | |
@@ -192,7 +197,7 @@ local without an initializer starts as `null`, not `0`.
 ### Not available yet
 
 - Injecting `List<T>` of all beans, `Optional` dependencies, `@Lazy`, scopes other than singleton, `@Bean(initMethod/destroyMethod)`
-- Profiles, `@ConfigurationProperties`, configuration files read at run time, SpEL
+- SpEL
 - Advice for some controllers only, validation groups, your own constraints, an injectable `Validator`
 - Byte arrays, `ClassPathResource`, `ResourceLoader`
 - Static content from `classpath:` (such as `src/main/resources/static`), `setCacheControl`, resource chains
@@ -201,5 +206,5 @@ local without an initializer starts as `null`, not `0`.
 - `@PreFilter` and `@PostFilter`, OAuth2 clients other than the login
 - Lazy loading, composite keys
 - JPQL, `@Version`, `NamedParameterJdbcTemplate`
-- AOP, testing support
+- AOP
 - `zone` and `timeUnit` of `@Scheduled`

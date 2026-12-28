@@ -1,0 +1,118 @@
+== complete users.|
+replace 0
+3 method findByEmail(String email) : List<User>  insert=findByEmail($0)
+3 method findFirstByIdGreaterThan(Int id) : Optional<User>  insert=findFirstByIdGreaterThan($0)
+3 method save(User) : User  insert=save($0)
+3 method saveAll(Iterable<User>) : List<User>  insert=saveAll($0)
+3 method findById(Int) : Optional<User>  insert=findById($0)
+3 method existsById(Int) : Boolean  insert=existsById($0)
+3 method findAll() : List<User>  insert=findAll()
+3 method findAllById(Iterable<Int>) : List<User>  insert=findAllById($0)
+3 method count() : Int  insert=count()
+3 method deleteById(Int) : void  insert=deleteById($0)
+3 method delete(User) : void  insert=delete($0)
+3 method deleteAllById(Iterable<Int>) : void  insert=deleteAllById($0)
+3 method deleteAll(Iterable<User>) : void  insert=deleteAll($0)
+3 method deleteAll() : void  insert=deleteAll()
+3 method findAll(Sort) : List<User>  insert=findAll($0)
+3 method findAll(Pageable) : Page<User>  insert=findAll($0)
+5 method toString() : String  insert=toString()
+5 method hashCode() : Int  insert=hashCode()
+5 method equals(Object) : Boolean  insert=equals($0)
+== complete users.findById(1).|
+replace 0
+5 method of(User) : Optional<User>  insert=of($0)
+5 method ofNullable(User) : Optional<User>  insert=ofNullable($0)
+5 method empty() : Optional<User>  insert=empty()
+3 method isPresent() : Boolean  insert=isPresent()
+3 method isEmpty() : Boolean  insert=isEmpty()
+3 method get() : User  insert=get()
+3 method orElse(User) : User  insert=orElse($0)
+3 method orElseGet(Supplier<User>) : User  insert=orElseGet($0)
+3 method orElseThrow() : User  insert=orElseThrow()
+3 method orElseThrow(Supplier<X>) : User  insert=orElseThrow($0)
+3 method ifPresent(Consumer<User>) : void  insert=ifPresent($0)
+3 method ifPresentOrElse(Consumer<User>, Runnable) : void  insert=ifPresentOrElse($0)
+3 method filter(Predicate<User>) : Optional<User>  insert=filter($0)
+3 method map(Function<User, U>) : Optional<U>  insert=map($0)
+3 method flatMap(Function<User, Optional<U>>) : Optional<U>  insert=flatMap($0)
+3 method toString() : String  insert=toString()
+3 method hashCode() : Int  insert=hashCode()
+3 method equals(Optional<User>) : Boolean  insert=equals($0)
+== complete users.findByEmail("x").get(0).|
+replace 0
+3 method getId() : Int  insert=getId()
+3 method setId(Int id) : void  insert=setId($0)
+3 method getEmail() : String  insert=getEmail()
+3 method setEmail(String email) : void  insert=setEmail($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete users.findAll().forEach(x -> x.getE|)
+replace 4
+3 method getId() : Int  insert=getId()
+3 method setId(Int id) : void  insert=setId($0)
+3 method getEmail() : String  insert=getEmail()
+3 method setEmail(String email) : void  insert=setEmail($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete users.findById(1).ifPresent(x -> x.setE|
+replace 4
+3 method getId() : Int  insert=getId()
+3 method setId(Int id) : void  insert=setId($0)
+3 method getEmail() : String  insert=getEmail()
+3 method setEmail(String email) : void  insert=setEmail($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== complete users.findById(1).map(x -> x.|
+replace 0
+3 method getId() : Int  insert=getId()
+3 method setId(Int id) : void  insert=setId($0)
+3 method getEmail() : String  insert=getEmail()
+3 method setEmail(String email) : void  insert=setEmail($0)
+3 method toString() : String  insert=toString()
+3 method equals(Object) : Boolean  insert=equals($0)
+3 method hashCode() : Int  insert=hashCode()
+== hover users.sa|ve(null);
+code: User save(User)
+note: in interface coil.data.JpaRepository
+at: shop/UserService.cl:11:15 'save'
+== hover users.sa|ve(new User());
+code: User save(User)
+note: in interface coil.data.JpaRepository
+at: shop/UserService.cl:11:15 'save'
+== hover users.findByI|d(1);
+code: Optional<User> findById(Int)
+note: in interface coil.data.JpaRepository
+at: shop/UserService.cl:11:15 'findById'
+== hover users.findAl|l();
+code: List<User> findAll()
+note: in interface coil.data.JpaRepository
+at: shop/UserService.cl:11:15 'findAll'
+== hover var found = users.findByEmai|l("a");
+code: List<User> findByEmail(String email)
+note: in interface shop.UserRepository
+at: shop/UserService.cl:11:27 'findByEmail'
+== definition users.findByEmai|l("a");
+shop/UserRepository.cl:8:16 'findByEmail'
+== definition use|rs.count();
+shop/UserService.cl:8:39 'users'
+== signature users.save(|
+> User save(User)
+  parameter 0: User
+== signature users.findByEmail(|
+> List<User> findByEmail(String email)
+  parameter 0: String email
+== signature new User(|
+> User()
+== complete:find users.find|
+replace 4
+3 method findByEmail(String email) : List<User>  insert=findByEmail($0)
+3 method findFirstByIdGreaterThan(Int id) : Optional<User>  insert=findFirstByIdGreaterThan($0)
+3 method findById(Int) : Optional<User>  insert=findById($0)
+3 method findAll() : List<User>  insert=findAll()
+3 method findAllById(Iterable<Int>) : List<User>  insert=findAllById($0)
+3 method findAll(Sort) : List<User>  insert=findAll($0)
+3 method findAll(Pageable) : Page<User>  insert=findAll($0)

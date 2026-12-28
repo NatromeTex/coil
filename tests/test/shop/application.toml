@@ -1,0 +1,11 @@
+name = "shop"
+version = "1.0"
+
+[logging.level]
+root = "WARN"
+
+[shop]
+greeting = "hello"
+
+[database]
+url = "jdbc:sqlite::memory:"

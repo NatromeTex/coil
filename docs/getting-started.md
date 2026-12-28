@@ -269,4 +269,5 @@ are made.
 
 - [Coming from Java and Spring](coming-from-spring.md): the differences in one place.
 - [Applications](applications.md) and [Web](web.md): everything the service above used.
+- [Testing](testing.md): `coil test`, mocks, and requests to the service from a test.
 - `examples/` in the repository: small programs, from `00_hello` to `example_coil_app`.

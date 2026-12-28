@@ -1,0 +1,114 @@
+== signature u.move(|
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature u.move(1|
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature u.move(1, |
+  void move(Int x)
+> void move(Int x, Int y)
+  parameter 1: Int y
+  void move(String to)
+== signature u.move(1, 2|);
+  void move(Int x)
+> void move(Int x, Int y)
+  parameter 1: Int y
+  void move(String to)
+== signature u.move("a|");
+  void move(Int x)
+  void move(Int x, Int y)
+> void move(String to)
+  parameter 0: String to
+== signature u.move(|)
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature new User(|
+> User()
+  User(String name, Int age)
+== signature new User("a", |
+  User()
+> User(String name, Int age)
+  parameter 1: Int age
+== signature new User("a,b", 1|)
+  User()
+> User(String name, Int age)
+  parameter 1: Int age
+== signature User.join(",", "a", "b", |
+> static String join(String sep, String... parts)
+  parameter 1: String... parts
+== signature User.join(|
+> static String join(String sep, String... parts)
+  parameter 0: String sep
+== signature u.pick("a", |
+> <T> T pick(T first, T second)
+  parameter 1: T second
+== signature ages.put("a", |
+> Int put(String, Int)
+  parameter 1: Int
+== signature users.add(|
+> Boolean add(User)
+  parameter 0: User
+  void add(Int, User)
+== signature users.forEach(x -> u.move(x.hashCode(), |
+  void move(Int x)
+> void move(Int x, Int y)
+  parameter 1: Int y
+  void move(String to)
+== signature users.forEach(x -> { u.move(|
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature u.move(u.pick(1, |
+> <T> T pick(T first, T second)
+  parameter 1: T second
+== signature u.move(u.pick(1, 2), |
+  void move(Int x)
+> void move(Int x, Int y)
+  parameter 1: Int y
+  void move(String to)
+== signature if (u.move(|
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature Int n = String.valueOf(|
+> static String valueOf(T)
+  parameter 0: T
+== signature System.out.println(|
+nothing
+== signature print(|
+nothing
+== signature u.move(new int[] {1, |
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature u.pick(new List<Map<String, Int>>(), |
+> <T> T pick(T first, T second)
+  parameter 1: T second
+== signature u.move((1 + |
+> void move(Int x)
+  parameter 0: Int x
+  void move(Int x, Int y)
+  void move(String to)
+== signature while (true) { |
+nothing
+== signature if (|
+nothing
+== signature new Color(|
+> Color(Int code)
+  parameter 0: Int code
+== signature Object o = new Runnable() { public void run(|
+nothing
+== signature u.move(x, |
+  void move(Int x)
+> void move(Int x, Int y)
+  parameter 1: Int y
+  void move(String to)

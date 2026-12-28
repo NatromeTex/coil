@@ -462,6 +462,7 @@ static Expr *parse_paren_lambda(Parser *p) {
                     lp.name = tok_text(p, advance(p));
                 } else {
                     error_expected(p, "lambda parameter name");
+                    lp.name = sv_from_cstr("");
                 }
             }
             lp.span = span_from(p, ps);
@@ -911,6 +912,8 @@ static Stmt *parse_var_decl(Parser *p) {
         if (match(p, TOK_ASSIGN)) s->as.var.init = at(p, TOK_LBRACE) ? parse_array_init(p) : parse_expr(p);
     } else {
         error_expected(p, "variable name");
+        s->as.var.name = sv_from_cstr("");
+        s->as.var.name_span = tok_span(peek(p));
     }
     s->span = span_from(p, start);
     return s;
@@ -1102,6 +1105,8 @@ static Stmt *parse_try(Parser *p) {
             c.name_span = tok_span(name);
         } else {
             error_expected(p, "exception variable name");
+            c.name = sv_from_cstr("");
+            c.name_span = tok_span(peek(p));
         }
         expect(p, TOK_RPAREN, "after 'catch' parameter");
         c.body = parse_block(p, "to begin 'catch' body");
@@ -1259,6 +1264,7 @@ static void parse_annotation_value(Parser *p, AnnotationArg *arg, bool in_list) 
         arg->value = new_expr(p, EXPR_ERROR);
         arg->nested = NEW_NODE(p, Annotation);
         *arg->nested = parse_annotation(p);
+        if (!arg->nested->name.count) arg->nested = NULL;
     } else if (at(p, TOK_LBRACE) && !in_list) {
         arg->value = new_expr(p, EXPR_ERROR);
         arg->is_list = true;
@@ -1336,7 +1342,8 @@ static void parse_prefix(Parser *p, Annotation **annots, size_t *annot_count, un
     *mods = 0;
     for (;;) {
         if (at(p, TOK_AT)) {
-            vec_push(&list, parse_annotation(p));
+            Annotation a = parse_annotation(p);
+            if (a.name.count) vec_push(&list, a); /* without a name: reported */
             continue;
         }
         unsigned bit = modifier_bit(peek(p)->kind);
@@ -1358,7 +1365,10 @@ static Param parse_param(Parser *p) {
     size_t start = p->pos;
     Param prm = {0};
     AnnotationVec annots = {0};
-    while (at(p, TOK_AT)) vec_push(&annots, parse_annotation(p));
+    while (at(p, TOK_AT)) {
+        Annotation a = parse_annotation(p);
+        if (a.name.count) vec_push(&annots, a);
+    }
     FINISH_LIST(p, annots, prm.annotations, prm.annotation_count);
     prm.is_final = match(p, TOK_KW_FINAL);
     prm.type = parse_type(p);
@@ -1367,6 +1377,7 @@ static Param parse_param(Parser *p) {
         prm.name = tok_text(p, advance(p));
     } else {
         error_expected(p, "parameter name");
+        prm.name = sv_from_cstr("");
     }
     prm.span = span_from(p, start);
     return prm;
@@ -1481,6 +1492,8 @@ static bool parse_member(Parser *p, Member *m, StrView class_name) {
         if (!m->type) {
             error_at(p, name->offset, name->length, "field '%.*s' cannot have type 'void'",
                      (int)name->length, p->src->text + name->offset);
+            m->type = NEW_NODE(p, TypeRef); /* an unknown type, for sema */
+            m->type->span = tok_span(name);
         }
         if (match(p, TOK_ASSIGN)) m->init = at(p, TOK_LBRACE) ? parse_array_init(p) : parse_expr(p);
         expect(p, TOK_SEMI, "after field declaration");
@@ -1558,6 +1571,8 @@ static void parse_class(Parser *p, ClassDecl *c, size_t start) {
         char want[32];
         snprintf(want, sizeof want, "%s name", what);
         error_expected(p, want);
+        c->name = sv_from_cstr(""); /* sema goes on: no NULL names */
+        c->name_span = tok_span(peek(p));
     }
     if (at(p, TOK_LT)) parse_type_params(p, &c->tparams, &c->tparam_count);
     if (c->kind == CLASS_RECORD) {

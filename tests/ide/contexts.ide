@@ -1,0 +1,71 @@
+== file shop/Color.cl
+module shop;
+
+public enum Color { RED, GREEN, BLUE; public String code() { return name(); } }
+== file shop/Point.cl
+module shop;
+
+public record Point(Int x, Int y) {
+    public static Point origin() { return new Point(0, 0); }
+}
+== file shop/util/Text.cl
+module shop.util;
+
+public class Text {
+    public static String trim(String s) { return s.trim(); }
+}
+== file shop/Outer.cl
+module shop;
+
+public class Outer {
+    private Int secret = 1;
+    public static String title = "t";
+
+    public class Inner {
+        public Int depth;
+        public void look() {
+            $$
+        }
+    }
+
+    public static class Nested {
+        public Int n;
+    }
+}
+== file shop/Main.cl
+entry shop.Main;
+
+public class Main {
+    static void main() {}
+}
+== complete |
+== complete depth.|
+== complete Outer.|
+== complete new Outer.|
+== complete Inner i = new Inner(); i.|
+== complete Point p = Point.origin(); p.|
+== complete Point.|
+== complete Point p = new |
+== complete Color c = Color.|
+== complete Color c = Color.RED; c.|
+== complete Color c = Color.RED; switch (c) { case |
+== complete Color c = Color.RED; switch (c) { case RED, |
+== complete Color c = Color.RED; switch (c) { case RED -> {} case |
+== complete Color c = Color.RED; String s = switch (c) { case | };
+== complete Color[] all = Color.values(); all.|
+== complete Object o = new Object(); if (o instanceof Point pt) { pt.|
+== complete Object o = new Object(); if (o instanceof | 
+== complete Object o = new Object(); if (o instanceof Poi|) {}
+== complete try { } catch (Exception e) { e.|
+== complete try { } catch (|
+== complete:Ex try { } catch (Exception e) {} finally { } Ex|
+== complete for (Int i = 0; i < 10; i++) { |
+== complete var v = new Point(1, 2); v.|
+== complete:Te Te|
+== complete:Te Te| x = null;
+== complete (|
+== complete Int[] a = new Int[3]; a.|
+== complete Map<String, |
+== complete:Str List<Str|
+== complete shop.util.|
+== complete shop.util.Text.|
