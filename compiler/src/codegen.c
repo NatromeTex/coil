@@ -1770,6 +1770,53 @@ static void emit_params(Gen *g, const MethodSym *m) {
     sb_append(g->out, ")");
 }
 
+/* The rest of retry::run() after the attempt: what is retried, and what
+ * happens once it gives up. */
+static void emit_retry_end(Gen *g, const MethodSym *m, const RetrySpec *r) {
+    sb_append(g->out, ",\n        []([[maybe_unused]] const ::coil::rt::Caught &coil_c) { return (");
+    for (size_t i = 0; i < r->retry_count; i++) {
+        sb_append(g->out, i ? " || coil_c.is<" : "coil_c.is<");
+        emit_type(g, r->retry_for[i]);
+        sb_append(g->out, ">()");
+    }
+    sb_append(g->out, ")");
+    for (size_t i = 0; i < r->no_retry_count; i++) {
+        sb_append(g->out, " && !coil_c.is<");
+        emit_type(g, r->no_retry_for[i]);
+        sb_append(g->out, ">()");
+    }
+    sb_append(g->out, "; },\n        [&]([[maybe_unused]] const ::coil::rt::Caught &coil_c) -> ");
+    emit_storage_type(g, m->ret);
+    sb_append(g->out, " {\n");
+    bool always = false;
+    for (size_t i = 0; i < r->recover_count && !always; i++) {
+        const MethodSym *rec = r->recovers[i];
+        bool takes = r->recover_types[i].kind != TY_VOID;
+        always = !takes;
+        sb_append(g->out, "            ");
+        if (takes) {
+            sb_append(g->out, "if (coil_c.is<");
+            emit_type(g, r->recover_types[i]);
+            sb_append(g->out, ">()) ");
+        }
+        sb_append(g->out, "return this->");
+        emit_method_name(g, rec);
+        sb_append(g->out, "(");
+        if (takes) {
+            sb_append(g->out, "coil_c.get<");
+            emit_type(g, r->recover_types[i]);
+            sb_append(g->out, ">()");
+        }
+        for (size_t k = 0; k < m->param_count; k++) {
+            if (takes || k) sb_append(g->out, ", ");
+            emit_param_name(g, m, k);
+        }
+        sb_append(g->out, ");\n");
+    }
+    if (!always) sb_append(g->out, "            throw;\n");
+    sb_append(g->out, "        });\n}");
+}
+
 /* Implicit equals() has no C++ method: calls compare identities in place. */
 static bool has_cpp_method(const MethodSym *m) { return m->kind != MK_EQUALS; }
 
@@ -4327,13 +4374,23 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         emit_storage_type(g, m->ret);
         sb_append(g->out, " ");
     }
+    bool validated = m->kind != MK_BRIDGE && m->validated;
+    /* @Retryable: each try takes its own locks and transaction. Arguments that
+     * don't pass validation are not tried again. */
+    const RetrySpec *retry = m->kind != MK_BRIDGE ? m->retry : NULL;
+    if (retry) {
+        if (validated) emit_method_validation(g, m); /* opens a block */
+        sb_printf(g->out, "{\n    return ::coil::boot::retry::run(::coil::boot::retry::Policy{%" PRId64 ", %" PRId64 ", %.6f, %" PRId64 "},\n"
+                          "        [=]() mutable -> ", retry->attempts, retry->delay, retry->multiplier, retry->max_delay);
+        emit_storage_type(g, m->ret);
+        sb_append(g->out, " ");
+    }
     bool state_locks = m->outer_uses.count > 0;
     if (state_locks) {
         sb_append(g->out, "{\n");
         emit_state_locks(g, &m->outer_uses, 1);
     }
-    bool validated = m->kind != MK_BRIDGE && m->validated;
-    if (validated) emit_method_validation(g, m);
+    if (validated && !retry) emit_method_validation(g, m);
     if (monitor) sb_printf(g->out, "{\n    ::coil::rt::Locked coil_locked(%s);\n    ", monitor);
     if (m->kind == MK_BRIDGE) {
         sb_append(g->out, "{\n    return this->");
@@ -4351,7 +4408,7 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
         emit_synthetic_body(g, m);
     }
     if (monitor) sb_append(g->out, "\n}");
-    if (validated) sb_append(g->out, "\n}");
+    if (validated && !retry) sb_append(g->out, "\n}");
     if (post) {
         sb_append(g->out, "\n    }();\n    ::coil::security::detail::authorize(");
         emit_c_string(g, m->post_authorize);
@@ -4361,6 +4418,10 @@ static void emit_method_def(Gen *g, const MethodSym *m, const Program *prog) {
     }
     if (secured) sb_append(g->out, "\n}");
     if (state_locks) sb_append(g->out, "\n}");
+    if (retry) {
+        emit_retry_end(g, m, retry);
+        if (validated) sb_append(g->out, "\n}");
+    }
     if (async) sb_append(g->out, ");\n}");
     if (framed) sb_append(g->out, "\n}");
     if (hooked) sb_append(g->out, "\n}");
@@ -4434,6 +4495,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     if (prog->uses_tasks) sb_append(out, "#include <coil/boot/tasks.hpp>\n");
     if (prog->uses_client) sb_append(out, "#include <coil/web/client.hpp>\n");
     if (prog->uses_ipc) sb_append(out, "#include <coil/ipc/ipc.hpp>\n");
+    if (prog->uses_retry) sb_append(out, "#include <coil/boot/retry.hpp>\n");
     if (prog->uses_websocket) sb_append(out, "#include <coil/web/websocket.hpp>\n");
     if (prog->uses_binding) sb_append(out, "#include <coil/boot/binder.hpp>\n");
     test_file_count = 0;

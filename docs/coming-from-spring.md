@@ -159,6 +159,7 @@ local without an initializer starts as `null`, not `0`.
 | `@Scheduled`, `spring.task.scheduling.pool.size` | [`@Scheduled`](applications.md#scheduled-methods) in `coil.boot`, `coil.task.scheduling.pool.size` | |
 | `RestClient`, `RestClient.Builder` | The same names in [`coil.web`](web.md#calling-other-services) | `toBodilessEntity()` is a `ResponseEntity<Object>`. No `exchange`, interceptors or `RestTemplate` |
 | `@Async`, `CompletableFuture` | [`@Async`](applications.md#asynchronous-methods) in `coil.boot`, `coil.util.concurrent` | No `@EnableAsync`, and no chaining but `thenAccept` |
+| `@Retryable`, `@Recover` | [The same names](applications.md#retrying) in `coil.boot` | No `@EnableRetry` or `@Backoff`: `delay` and `multiplier` are on `@Retryable`. On methods only |
 | `TaskScheduler`, `CronTrigger`, `ScheduledFuture` | [The same names](applications.md#timers) in `coil.boot` and `coil.util.concurrent` | |
 | `PasswordEncoder` and its encoders, `PasswordEncoderFactories`, `Encryptors`, `TextEncryptor`, `KeyGenerators` | The same names in [`coil.security`](standard-library.md#security) | No ldap, MD4, MD5 or SHA encoders. The stored passwords and encrypted texts are Spring Security's |
 | `JwtEncoder`, `JwtDecoder`, `NimbusJwtEncoder`, `NimbusJwtDecoder`, `JwtClaimsSet`, `JwsHeader`, `Jwt` | The same names in [`coil.security.jwt`](standard-library.md#jwt) | HMAC (HS256, HS384, HS512), where `withSecretKey` takes the secret as a `String`, and RSA, EC and ML-DSA keys with [`withKeyPair` and `withPublicKey`](standard-library.md#with-a-key-pair) |

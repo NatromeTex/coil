@@ -54,6 +54,8 @@ A redirect from an `http` or `https` address to an `ipc` one is refused, and so 
 reverse. Still, never build a URL from what a client sends: a whole URL taken from a request
 could name a service inside.
 
+To try again when a service is briefly away, use [`@Retryable`](applications.md#retrying).
+
 ## The orchestrator
 
 It is an ordinary application, without `@IpcService`, so it listens on `server.port`. Nothing

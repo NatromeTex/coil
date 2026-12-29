@@ -1,0 +1,28 @@
+tests/sema/errors/retry/src/r/Main.cl:24:5: error: @Retryable method 'onStatic' must not be static
+   24 |     @Retryable
+      |     ^~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:40:5: error: a method cannot be both @Retryable and @Recover
+   40 |     @Recover
+      |     ^~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:45:5: error: @Retryable is only supported in a component: an @Application, @Component, @Service, @Repository or @RestController class (as in Spring)
+   45 |     @Retryable
+      |     ^~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:15:16: error: @Retryable argument must be a constant from 1 to 100
+   15 |     @Retryable(maxAttempts = 0)
+      |                ^~~~~~~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:18:16: error: @Retryable takes exception classes, such as NoSuchOrder.class
+   18 |     @Retryable(retryFor = String.class)
+      |                ^~~~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:21:16: error: @Retryable argument 'multiplier' must be a number from 1 to 100
+   21 |     @Retryable(multiplier = 0.5, attempts = 2)
+      |                ^~~~~~~~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:21:34: error: @Retryable has no argument 'attempts': it takes retryFor, noRetryFor, maxAttempts, delay, multiplier and maxDelay
+   21 |     @Retryable(multiplier = 0.5, attempts = 2)
+      |                                  ^~~~~~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:30:5: error: @Recover method 'wrongParameters' recovers nothing: it needs the return type of a @Retryable method of this class, and its parameters, after the exception if it takes it
+   30 |     @Recover
+      |     ^~~~~~~~
+tests/sema/errors/retry/src/r/Main.cl:36:5: error: two @Recover methods take the same exception for 'one'
+   36 |     @Recover
+      |     ^~~~~~~~
+[ERROR] 9 errors

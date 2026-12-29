@@ -2563,6 +2563,8 @@ static unsigned annotation_targets(const ClassSym *k) {
     case LIB_PRE_DESTROY:
     case LIB_SCHEDULED:
     case LIB_ASYNC:
+    case LIB_RETRYABLE:
+    case LIB_RECOVER:
     case LIB_OVERRIDE:
     case LIB_QUERY:
     case LIB_MODIFYING:

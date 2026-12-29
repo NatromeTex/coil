@@ -8,6 +8,7 @@ components, connects them and gives them their settings. For HTTP, see [Web](web
 - [Scheduled methods](#scheduled-methods)
 - [Timers](#timers)
 - [Asynchronous methods](#asynchronous-methods)
+- [Retrying](#retrying)
 - [Configuration](#configuration)
 - [Logging](#logging)
 
@@ -518,6 +519,60 @@ public class Orders {
 - When the application closes, new calls are refused, and those that run or wait finish first,
   for up to 30 seconds (`coil.task.execution.shutdown.await-termination-period`).
 - An object that you made with `new` runs its `@Async` methods at once, as in Spring.
+
+## Retrying
+
+`@Retryable` from `coil.boot` calls a component's method again when it throws, as Spring
+Retry does. `@Recover` says what to do once it gives up.
+
+```java
+// src/shop/Stock.cl
+module shop;
+
+import coil.boot.Component;
+import coil.boot.Recover;
+import coil.boot.Retryable;
+import coil.web.RestClient;
+
+@Component
+public class Stock {
+
+    @Retryable(retryFor = ResourceAccessException.class, maxAttempts = 3, delay = 200, multiplier = 2)
+    public String find(String name) {
+        return RestClient.create("ipc://stock-service").get().uri("/items/{name}", name)
+            .retrieve().body(String.class);
+    }
+
+    @Recover
+    public String unknown(ResourceAccessException e, String name) {
+        return "no stock figure for " + name;
+    }
+}
+```
+
+| Argument | Meaning | Default |
+| --- | --- | --- |
+| `retryFor` | An exception class, or `{A.class, B.class}`: what is worth another try, with subclasses | `Exception.class` |
+| `noRetryFor` | What is not, even if `retryFor` covers it | none |
+| `maxAttempts` | How many calls in all, the first included (1 to 100) | 3 |
+| `delay` | Milliseconds between tries | 1000 |
+| `multiplier` | What the delay is multiplied by after each try | 1 |
+| `maxDelay` | Where the growing delay stops, in milliseconds | 30000 |
+
+**Only retry what is safe to repeat.** A request that failed may still have been carried out:
+retrying "create an order" can create two.
+
+- A `@Recover` method is in the same class, has the same return type, and takes the same
+  parameters, with the exception before them if it wants it. When several fit, the one for the
+  most specific exception runs. It also runs for an exception that isn't retried. One that fits
+  no `@Retryable` method is a compile error.
+- With no `@Recover` method for it, the last exception reaches the caller.
+- Every try gets the arguments as they were passed, and its own `@Transactional` transaction
+  and `synchronized` lock. Arguments that `@Validated` refuses aren't retried.
+- The thread waits during the delay. In a request handler that is one of
+  [`server.threads.max`](web.md#threads). With `@Async`, the retries run on the executor.
+- Unlike Spring, there is no `@EnableRetry`, a call from the same class is retried too, and
+  `@Retryable` goes on a method, not a class.
 
 ## Configuration
 

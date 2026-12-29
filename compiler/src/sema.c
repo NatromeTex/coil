@@ -82,7 +82,7 @@ typedef struct {
     bool uses_json; /* a column holds JSON, or coil.json is named */
     bool uses_mapper; /* a class of coil.json is named */
     bool uses_client, uses_tasks, uses_concurrent, uses_websocket; /* see Program */
-    bool uses_ipc;
+    bool uses_ipc, uses_retry;
     ClassSym *execution_exc_cls, *completion_exc_cls, *rejected_exc_cls, *interrupted_exc_cls, *timeout_exc_cls;
     bool uses_jdbc; /* a class of coil/data/jdbc.hpp is named */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
@@ -6233,6 +6233,8 @@ static const struct {
     {"coil.boot.Profile", LIB_PROFILE},
     {"coil.boot.ConfigurationProperties", LIB_CONFIG_PROPERTIES},
     {"coil.ipc.IpcService", LIB_IPC_SERVICE},
+    {"coil.boot.Retryable", LIB_RETRYABLE},
+    {"coil.boot.Recover", LIB_RECOVER},
     {"coil.test.Test", LIB_TEST},
     {"coil.test.BeforeEach", LIB_TEST},
     {"coil.test.AfterEach", LIB_TEST},
@@ -7481,7 +7483,7 @@ static LibraryKind resolve_annotation(Sema *S, const Annotation *a) {
                          : sv_eq_cstr(arg->name, "joinColumns") || sv_eq_cstr(arg->name, "inverseJoinColumns") ||
                                sv_eq_cstr(arg->name, "uniqueConstraints");
         if ((c->library == LIB_JSON_ALIAS || c->library == LIB_METHOD_SECURITY || c->library == LIB_CROSS_ORIGIN ||
-             c->library == LIB_EXCEPTION_HANDLER || c->library == LIB_PROFILE ||
+             c->library == LIB_EXCEPTION_HANDLER || c->library == LIB_PROFILE || c->library == LIB_RETRYABLE ||
              c->library == LIB_BOOT_TEST || c->library == LIB_ACTIVE_PROFILES) &&
             arg->is_list) {
             continue;
@@ -8087,6 +8089,17 @@ static bool check_async(Sema *S, const ClassSym *c, const MethodSym *m, const An
     return true;
 }
 
+/* @Retryable, @Recover: on a component's methods, as Spring has it. */
+static bool check_retry(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
+    if (!needs_component(S, c, a, "as in Spring")) return false;
+    if ((m->modifiers & MOD_STATIC) || m->is_abstract) {
+        error(S, a->span, "@%s method '" SV_FMT "' must not be %s", qualname_str(S, &a->name), SV_ARG(m->name),
+              m->is_abstract ? "abstract" : "static");
+        return false;
+    }
+    return true;
+}
+
 /* @Transactional on a class, or on its method m. Repository methods are
  * atomic without it; there it is accepted as in Spring, and does nothing. */
 static bool check_transactional(Sema *S, const ClassSym *c, const MethodSym *m, const Annotation *a) {
@@ -8614,7 +8627,8 @@ static void declare_members(Sema *S, ClassSym *c) {
                          *query = NULL, *modifying = NULL, *transactional = NULL, *relation = NULL,
                          *join_column = NULL, *join_table = NULL, *scheduled = NULL, *bean = NULL, *primary = NULL,
                          *qualifier = NULL, *ctor_autowired = NULL, *security = NULL, *post_security = NULL, *cross_origin = NULL,
-                         *handles = NULL, *status = NULL, *async = NULL, *profile = NULL, *mock_bean = NULL, *test = NULL;
+                         *handles = NULL, *status = NULL, *async = NULL, *profile = NULL, *mock_bean = NULL, *test = NULL,
+                         *retry = NULL, *recover = NULL;
         TestInfo test_info = {0};
         const Annotation *embedded = NULL, *json_type = NULL;
         Vec(const Annotation *) overrides = {0};
@@ -8649,6 +8663,13 @@ static void declare_members(Sema *S, ClassSym *c) {
                 if (async) error(S, a->span, "duplicate annotation '@%s'", an);
                 if (a->arg_count) error(S, a->span, "@Async takes no arguments");
                 async = a;
+            } else if (lk == LIB_RETRYABLE && m->kind == MEMBER_METHOD) {
+                if (retry) error(S, a->span, "duplicate annotation '@%s'", an);
+                retry = a;
+            } else if (lk == LIB_RECOVER && m->kind == MEMBER_METHOD) {
+                if (recover) error(S, a->span, "duplicate annotation '@%s'", an);
+                if (a->arg_count) error(S, a->span, "@Recover takes no arguments");
+                recover = a;
             } else if (lk == LIB_MOCK_BEAN && m->kind == MEMBER_FIELD) {
                 if (mock_bean) error(S, a->span, "duplicate annotation '@%s'", an);
                 if (a->arg_count) error(S, a->span, "@MockBean takes no arguments; use @Qualifier to name the bean");
@@ -8759,7 +8780,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN ||
                        lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS ||
                        lk == LIB_UNIQUE_CONSTRAINT || lk == LIB_INDEX || lk == LIB_PROFILE ||
-                       lk == LIB_CONFIG_PROPERTIES || lk == LIB_IPC_SERVICE || lk == LIB_TEST || lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED ||
+                       lk == LIB_CONFIG_PROPERTIES || lk == LIB_IPC_SERVICE || lk == LIB_RETRYABLE || lk == LIB_RECOVER || lk == LIB_TEST || lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED ||
                        lk == LIB_BOOT_TEST || lk == LIB_ACTIVE_PROFILES || lk == LIB_MOCK_BEAN) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
@@ -8906,6 +8927,15 @@ static void declare_members(Sema *S, ClassSym *c) {
                 c->has_async = true;
                 S->uses_tasks = true;
                 mark_used(S, S->rejected_exc_cls);
+            }
+            if (retry && check_retry(S, c, ms, retry)) {
+                ms->retry_ann = retry;
+                S->uses_retry = true;
+                mark_used(S, S->exception_cls); /* what is retried by default */
+            }
+            if (recover) {
+                if (retry) error(S, recover->span, "a method cannot be both @Retryable and @Recover");
+                else if (check_retry(S, c, ms, recover)) ms->recover_ann = recover;
             }
             if (test) check_test_method(S, c, ms, test);
             ms->test = test_info;
@@ -11454,6 +11484,133 @@ static void fold_scheduled(Sema *S, MethodSym *m) {
     m->schedule = text;
 }
 
+/* A class, or a list of them: retryFor = {A.class, B.class}. */
+static bool fold_exception_classes(Sema *S, const Annotation *a, const AnnotationArg *arg, Type **out, size_t *count) {
+    size_t n = arg->is_list ? arg->list_count : 1;
+    *out = zalloc(S, (n + 1) * sizeof **out);
+    *count = 0;
+    bool ok = true;
+    for (size_t k = 0; k < n; k++) {
+        const AnnotationArg *one = arg->is_list ? &arg->list[k] : arg;
+        Type t = one->nested || one->is_list ? ty(TY_VOID) : check_value(S, one->value);
+        if (t.kind == TY_ERROR) {
+            ok = false;
+        } else if (t.kind != TY_OBJECT || t.cls != S->class_cls || one->value->kind != EXPR_CLASS_LIT ||
+                   t.args[0].kind != TY_OBJECT || !t.args[0].cls->is_throwable) {
+            error(S, one->span, "@%s takes exception classes, such as NoSuchOrder.class", qualname_str(S, &a->name));
+            ok = false;
+        } else {
+            (*out)[(*count)++] = t.args[0];
+        }
+    }
+    return ok;
+}
+
+static void fold_retry_count(Sema *S, const AnnotationArg *arg, int64_t least, int64_t most, int64_t *out) {
+    Expr *e = arg->value;
+    if (!e || check_value(S, e).kind == TY_ERROR) return;
+    int64_t n;
+    if (e->type.kind != TY_INT || !const_int(e, &n, 0) || n < least || n > most) {
+        error(S, arg->span, "@Retryable argument must be a constant from %" PRId64 " to %" PRId64, least, most);
+        return;
+    }
+    *out = n;
+}
+
+/* The @Retryable methods of c, and the @Recover method that each falls back on. */
+static void fold_retries(Sema *S, ClassSym *c) {
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *m = c->methods[i];
+        const Annotation *a = m->retry_ann;
+        if (!a || m->owner != c) continue;
+        RetrySpec *r = zalloc(S, sizeof *r);
+        r->attempts = 3;
+        r->delay = 1000;
+        r->max_delay = 30000;
+        r->multiplier = 1;
+        for (size_t k = 0; k < a->arg_count; k++) {
+            const AnnotationArg *arg = &a->args[k];
+            if (!arg->name.len || sv_eq_cstr(arg->name, "value") || sv_eq_cstr(arg->name, "retryFor")) {
+                fold_exception_classes(S, a, arg, &r->retry_for, &r->retry_count);
+            } else if (sv_eq_cstr(arg->name, "noRetryFor")) {
+                fold_exception_classes(S, a, arg, &r->no_retry_for, &r->no_retry_count);
+            } else if (sv_eq_cstr(arg->name, "maxAttempts")) {
+                fold_retry_count(S, arg, 1, 100, &r->attempts);
+            } else if (sv_eq_cstr(arg->name, "delay")) {
+                fold_retry_count(S, arg, 0, 3600000, &r->delay);
+            } else if (sv_eq_cstr(arg->name, "maxDelay")) {
+                fold_retry_count(S, arg, 0, 3600000, &r->max_delay);
+            } else if (sv_eq_cstr(arg->name, "multiplier")) {
+                Expr *e = arg->value;
+                if (!e || check_value(S, e).kind == TY_ERROR) continue;
+                int64_t n = 0;
+                double d = 0;
+                if (e->kind == EXPR_FLOAT) {
+                    char buf[64];
+                    snprintf(buf, sizeof buf, SV_FMT, SV_ARG(e->as.literal));
+                    d = strtod(buf, NULL);
+                } else if (e->type.kind == TY_INT && const_int(e, &n, 0)) {
+                    d = (double)n;
+                }
+                if (d >= 1 && d <= 100) r->multiplier = d;
+                else error(S, arg->span, "@Retryable argument 'multiplier' must be a number from 1 to 100");
+            } else {
+                error(S, arg->span, "@Retryable has no argument '" SV_FMT "': it takes retryFor, noRetryFor, "
+                      "maxAttempts, delay, multiplier and maxDelay", SV_ARG(arg->name));
+            }
+        }
+        if (!r->retry_count) {
+            r->retry_for = zalloc(S, sizeof *r->retry_for);
+            r->retry_for[0] = ty_cls(TY_OBJECT, S->exception_cls);
+            r->retry_count = 1;
+        }
+        r->recovers = zalloc(S, (c->method_count + 1) * sizeof *r->recovers);
+        r->recover_types = zalloc(S, (c->method_count + 1) * sizeof *r->recover_types);
+        m->retry = r;
+    }
+    for (size_t i = 0; i < c->method_count; i++) {
+        MethodSym *rec = c->methods[i];
+        if (!rec->recover_ann || rec->owner != c) continue;
+        bool used = false;
+        for (size_t j = 0; j < c->method_count; j++) {
+            MethodSym *m = c->methods[j];
+            RetrySpec *r = m->owner == c ? m->retry : NULL;
+            if (!r || !type_eq(m->ret, rec->ret)) continue;
+            /* The retried method's parameters, after the exception if it takes it. */
+            size_t skip = rec->param_count == m->param_count + 1 && rec->params[0].kind == TY_OBJECT &&
+                                  rec->params[0].cls->is_throwable
+                              ? 1 : 0;
+            bool fits = rec->param_count == m->param_count + skip;
+            for (size_t k = 0; fits && k < m->param_count; k++) fits = type_eq(m->params[k], rec->params[k + skip]);
+            if (!fits) continue;
+            used = true;
+            Type mine = skip ? rec->params[0] : ty(TY_VOID);
+            size_t at = 0;
+            for (; at < r->recover_count; at++) {
+                Type other = r->recover_types[at];
+                if (other.kind == mine.kind && (mine.kind == TY_VOID || type_eq(other, mine))) {
+                    error(S, rec->recover_ann->span, "two @Recover methods take the same exception for '" SV_FMT "'",
+                          SV_ARG(m->name));
+                    break;
+                }
+                if (mine.kind != TY_VOID && (other.kind == TY_VOID || below(mine.cls, other.cls))) break;
+            }
+            for (size_t k = r->recover_count; k > at; k--) {
+                r->recovers[k] = r->recovers[k - 1];
+                r->recover_types[k] = r->recover_types[k - 1];
+            }
+            r->recovers[at] = rec;
+            r->recover_types[at] = mine;
+            r->recover_count++;
+        }
+        if (!used) {
+            error(S, rec->recover_ann->span, "@Recover method '" SV_FMT "' recovers nothing: it needs the return type "
+                  "of a @Retryable method of this class, and its parameters, after the exception if it takes it",
+                  SV_ARG(rec->name));
+        }
+    }
+}
+
 static const char *fold_qualifier(Sema *S, const Annotation *a) {
     ArgSpec spec[] = {{"value", NULL, NULL}};
     if (!annotation_args(S, a, spec, 1)) return NULL;
@@ -12303,6 +12460,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
     if (is_bean_class(c)) c->bean_name = decapitalize(S, c->name);
     fold_status(S, &c->status);
     fold_error_handlers(S, c);
+    fold_retries(S, c);
     fold_validation(S, c);
     if (c->component_ann && !c->is_advice) {
         ArgSpec spec[] = {{"value", NULL, NULL}};
@@ -13682,6 +13840,7 @@ bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *di
         out->uses_mapper = S.uses_mapper;
         out->uses_client = S.uses_client;
         out->uses_ipc = S.uses_ipc;
+        out->uses_retry = S.uses_retry;
         out->uses_tasks = S.uses_tasks;
         out->uses_websocket = S.uses_websocket;
         out->uses_concurrent = S.uses_concurrent;

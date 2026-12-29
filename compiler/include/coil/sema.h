@@ -184,6 +184,8 @@ typedef enum {
     LIB_PROFILE,      /* coil.boot.Profile */
     LIB_CONFIG_PROPERTIES, /* coil.boot.ConfigurationProperties */
     LIB_IPC_SERVICE,       /* coil.ipc.IpcService */
+    LIB_RETRYABLE,         /* coil.boot.Retryable */
+    LIB_RECOVER,           /* coil.boot.Recover */
     LIB_TEST,         /* coil.test.Test / BeforeEach / AfterEach / BeforeAll / AfterAll (TestRole) */
     LIB_DISPLAY_NAME, /* coil.test.DisplayName */
     LIB_DISABLED,     /* coil.test.Disabled */
@@ -322,6 +324,19 @@ struct LambdaInfo {
     Type inferred;          /* then: the type its body returns */
 };
 
+/* An @Retryable method's policy, folded. */
+typedef struct {
+    Type *retry_for; /* at least one: Exception if the annotation names none */
+    size_t retry_count;
+    Type *no_retry_for;
+    size_t no_retry_count;
+    int64_t attempts, delay, max_delay;
+    double multiplier;
+    MethodSym **recovers; /* its @Recover methods, subclasses before superclasses */
+    Type *recover_types;  /* the exception each takes; TY_VOID: none, so any */
+    size_t recover_count;
+} RetrySpec;
+
 struct MethodSym {
     StrView name;       /* constructors: the class name */
     MethodKind kind;
@@ -363,6 +378,9 @@ struct MethodSym {
     bool pre_destroy;    /* @PreDestroy */
     const Annotation *scheduled_ann; /* @Scheduled */
     const Annotation *async_ann;     /* @Async */
+    const Annotation *retry_ann;     /* @Retryable */
+    const Annotation *recover_ann;   /* @Recover */
+    RetrySpec *retry;                /* folded from retry_ann */
     FieldUses outer_uses;            /* fields of the objects around an inner class's */
     const char *schedule_kind;       /* a ::coil::boot::ScheduleText::Kind; NULL: none */
     const char *schedule, *schedule_initial; /* its texts; the delay may be NULL */
@@ -657,6 +675,7 @@ typedef struct {
     bool uses_mapper; /* names a class of coil.json */
     bool uses_client;     /* names RestClient */
     bool uses_ipc;        /* has an @IpcService */
+    bool uses_retry;      /* has an @Retryable method */
     bool uses_websocket;  /* names a class of coil.web.socket */
     bool uses_tasks;      /* has @Async methods, or names TaskScheduler or CronTrigger */
     bool uses_concurrent; /* names CompletableFuture */

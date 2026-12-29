@@ -1,0 +1,30 @@
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Flaky : succeedsOnThird try 1
+ INFO t.Flaky : succeedsOnThird try 2
+ INFO t.Flaky : succeedsOnThird try 3
+ INFO t.Main : ok a
+ INFO t.Flaky : givesUp try
+ INFO t.Flaky : givesUp try
+ INFO t.Main : recovered b 7 from never
+ INFO t.Flaky : noRecovery try
+ INFO t.Flaky : noRecovery try
+ INFO t.Main : thrown: still failing
+ INFO t.Flaky : notListed try
+ INFO t.Main : thrown: not listed
+ INFO t.Flaky : excluded try
+ INFO t.Main : thrown: excluded
+ INFO t.Flaky : nothing to retry
+ INFO t.Main : 1
+ INFO t.Main : 2
+ INFO t.Flaky : calling
+ INFO t.Flaky : calling
+ INFO t.Flaky : calling
+ INFO t.Main : unavailable: http://127.0.0.1:<port>
+ INFO t.Main : later, on try 2
+ INFO t.Main : not saved
+ INFO t.Checked : save try 1
+ INFO t.Checked : save try 2
+ INFO t.Main : saved note
+--- stderr
+--- exit 0
