@@ -4496,6 +4496,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     if (prog->uses_client) sb_append(out, "#include <coil/web/client.hpp>\n");
     if (prog->uses_ipc) sb_append(out, "#include <coil/ipc/ipc.hpp>\n");
     if (prog->uses_retry) sb_append(out, "#include <coil/boot/retry.hpp>\n");
+    if (prog->uses_relay) sb_append(out, "#include <coil/relay/relay.hpp>\n");
     if (prog->uses_websocket) sb_append(out, "#include <coil/web/websocket.hpp>\n");
     if (prog->uses_binding) sb_append(out, "#include <coil/boot/binder.hpp>\n");
     test_file_count = 0;

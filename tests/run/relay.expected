@@ -1,0 +1,28 @@
+ INFO t.inner.AuthService : Starting AuthService with PID <pid>
+ INFO t.inner.AuthService : Started AuthService in <t> seconds (process running for <t>)
+ INFO t.Main : Starting Main with PID <pid>
+ INFO t.Main : Started Main in <t> seconds (process running for <t>)
+ INFO t.Main : -> GET traced
+ INFO t.Main : <- 200
+ INFO t.Main : 200 true hello ada traced
+ INFO t.Main : text/plain;charset=UTF-8
+ INFO t.Main : -> POST traced
+ INFO t.Main : <- 200
+ INFO t.Main : application/json | {"a":1}
+ INFO t.Main : -> POST traced
+ INFO t.Main : <- 200
+ INFO t.Main : application/x-www-form-urlencoded | name=a+b%26c&n=1
+ INFO t.Main : -> DELETE traced
+ INFO t.Main : <- 200
+ INFO t.Main : removed
+ INFO t.Main : -> GET traced
+ INFO t.Main : <- 404
+ INFO t.Main : 404 false
+ INFO t.Main : pong over ipc
+ INFO t.Main : -> GET traced
+ INFO t.Main : <- 200
+ INFO t.Main : Already Executed
+ INFO t.Main : no answer
+ INFO t.Main : not an http, https or ipc URL: "ftp://x"
+--- stderr
+--- exit 0

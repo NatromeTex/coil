@@ -11,6 +11,7 @@ has one, it starts a web server, which is part of the runtime.
 - [Errors](#errors)
 - [CORS](#cors)
 - [Calling other services](#calling-other-services)
+- [RelayClient](#relayclient)
 - [WebSockets](#websockets)
 - [The server](#the-server)
 
@@ -1036,6 +1037,69 @@ public class Stock {
   to another origin.
 - HTTPS needs TLS 1.3. The system's certificate authorities are trusted, or those in the file
   that `SSL_CERT_FILE` names.
+
+## RelayClient
+
+`coil.relay` has a second client, `RelayClient`, for code that works with requests and answers
+as they are. It works as [OkHttp](https://square.github.io/okhttp/)'s client does. It uses the same connections, TLS and
+`ipc://` as `RestClient`.
+
+```java
+// src/shop/Rates.cl
+module shop;
+
+import coil.boot.Component;
+import coil.relay.RelayClient;
+import coil.relay.Request;
+import coil.relay.RequestBody;
+import coil.relay.Response;
+import coil.util.Duration;
+
+@Component
+public class Rates {
+    private final RelayClient client = new RelayClient.Builder()
+        .readTimeout(Duration.ofSeconds(5))
+        .addInterceptor(chain -> chain.proceed(
+            chain.request().newBuilder().header("X-Shop", "north").build()))
+        .build();
+
+    public String send(String json) throws IOException {
+        Request request = new Request.Builder()
+            .url("https://rates.example.com/api/rates")
+            .post(RequestBody.create(json, "application/json"))
+            .build();
+        try (Response response = client.newCall(request).execute()) {
+            if (!response.isSuccessful()) {
+                throw new IOException("rates answered " + response.code());
+            }
+            return response.body().string();
+        }
+    }
+}
+```
+
+| Class | What it has |
+| --- | --- |
+| `RelayClient` | `new RelayClient()`, `newCall(request)`, `newBuilder()` |
+| `RelayClient.Builder` | `connectTimeout`, `readTimeout`, `followRedirects`, `maxResponseSize`, `addInterceptor`, `build` |
+| `Request.Builder` | `url`, `header`, `addHeader`, `removeHeader`, `get`, `head`, `post`, `put`, `patch`, `delete`, `method`, `build` |
+| `RequestBody` | `RequestBody.create(content, contentType)` |
+| `FormBody.Builder` | `add(name, value)`, `build()`: a `RequestBody` |
+| `Call` | `execute()`, once; `request()` |
+| `Response` | `code`, `message`, `isSuccessful`, `header`, `headers`, `body`, `request`, `close` |
+| `ResponseBody` | `string`, `contentType`, `contentLength`, `close` |
+| `Interceptor` | `intercept(chain)`, with `chain.request()` and `chain.proceed(request)`; a class or a lambda |
+
+- **Every status is an answer.** A 404 or 500 doesn't throw: check `isSuccessful()` or
+  `code()`. `execute()` throws `IOException` when there is no answer at all, which
+  [`@Retryable`](applications.md#retrying) can retry with `retryFor = IOException.class`.
+- **Timeouts** for connecting and reading are 10 seconds, as in OkHttp. Redirects are followed
+  for `GET`, never from `https` to `http` or between `ipc://` and the network.
+- `Request` and `Response` share their names with [`coil.http`](#request)'s: a file imports
+  one or the other.
+- **Not there:** `enqueue` and `Callback` (use [`@Async`](applications.md#asynchronous-methods)
+  with `execute()`), streaming bodies, `MediaType` and `HttpUrl` (content types and URLs are
+  `String`s), multipart, caching and cookies.
 
 ## WebSockets
 

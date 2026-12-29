@@ -563,6 +563,7 @@ struct ClassSym {
     bool needs_data;            /* library: a class of coil/data/jdbc.hpp */
     bool needs_json;            /* library: a class of coil/json/mapper.hpp */
     bool needs_client;          /* library: a class of coil/web/client.hpp */
+    bool needs_relay;          /* library: a class of coil/relay/relay.hpp */
     bool needs_tasks;           /* library: a class of coil/boot/tasks.hpp */
     bool needs_websocket;       /* library: a class of coil/web/websocket.hpp */
     bool websocket;             /* @Application: it has WebSocketConfigurer beans */
@@ -676,6 +677,7 @@ typedef struct {
     bool uses_client;     /* names RestClient */
     bool uses_ipc;        /* has an @IpcService */
     bool uses_retry;      /* has an @Retryable method */
+    bool uses_relay;     /* names a class of coil.relay */
     bool uses_websocket;  /* names a class of coil.web.socket */
     bool uses_tasks;      /* has @Async methods, or names TaskScheduler or CronTrigger */
     bool uses_concurrent; /* names CompletableFuture */

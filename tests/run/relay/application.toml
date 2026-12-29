@@ -1,0 +1,11 @@
+name = "relay"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"
+
+[logging.level]
+root = "OFF"
+"t" = "INFO"

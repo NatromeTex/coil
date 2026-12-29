@@ -118,9 +118,18 @@ static bool sv_same(StrView a, StrView b) { return a.len == b.len && (!a.len || 
 
 static char *dup_sv(Arena *arena, StrView s) { return arena_strndup(arena, s.len ? s.ptr : "", s.len); }
 
+/* A library's member class, Map.Entry. coil.relay's "relay.Request" is not
+ * one: that prefix only tells it from coil.http's. */
+static bool is_member_display(const ClassSym *c) {
+    const char *name = c->display;
+    if (!name) return false;
+    if (c->needs_relay && strncmp(name, "relay.", 6) == 0) name += 6;
+    return strchr(name, '.') != NULL;
+}
+
 /* The package of a class: "shop", "coil.util". */
 static const char *package_of(Analysis *a, const ClassSym *c) {
-    if (c->library == LIB_NONE) return c->package;
+    if (c->library == LIB_NONE || c->needs_relay) return c->package;
     size_t n = strlen(c->qualified);
     if (c->display && n > strlen(c->display)) return arena_strndup(&a->arena, c->qualified, n - strlen(c->display) - 1);
     const char *dot = strrchr(c->qualified, '.');
@@ -2227,7 +2236,7 @@ static bool only_for_tests(const Completer *c, const ClassSym *k) {
 static void add_class(Completer *c, ClassSym *k, IdeItemKind kind, const char *insert_suffix) {
     Analysis *a = c->an;
     if (k->is_anon || !k->name.len || only_for_tests(c, k)) return;
-    if (k->display && strchr(k->display, '.')) return; /* Map.Entry: through Map */
+    if (is_member_display(k)) return; /* Map.Entry: through Map */
     const char *label = dup_sv(&a->arena, k->name);
     ClassSym *meant = find_simple(a, c->file, c->cls, k->name);
     const char *pkg = package_of(a, k);
@@ -2386,7 +2395,7 @@ static bool add_package(Completer *c, const char *prefix, bool importing) {
     for (size_t i = 0; i < w->class_count + w->lib_count; i++) {
         ClassSym *k = i < w->class_count ? w->classes[i] : w->libs[i - w->class_count];
         if (k->is_anon || k->outer || (k->library == LIB_NONE && !k->is_public)) continue;
-        if (k->library == LIB_BUILTIN || (k->display && strchr(k->display, '.')) || only_for_tests(c, k)) continue;
+        if (k->library == LIB_BUILTIN || is_member_display(k) || only_for_tests(c, k)) continue;
         const char *pkg = package_of(a, k);
         if (strncmp(pkg, prefix, plen) != 0 || (plen && pkg[plen] != '\0' && pkg[plen] != '.')) continue;
         any = true;

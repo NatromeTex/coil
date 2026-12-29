@@ -79,6 +79,7 @@ struct HttpReply {
 struct HttpOptions {
     int connect_ms = 30000, read_ms = 30000;
     std::size_t max_size = 16 * 1024 * 1024; // of the answer's body
+    bool redirects = true;                   // whether a GET follows them
 };
 
 namespace detail {
@@ -330,7 +331,7 @@ inline HttpReply send_request(const String &method, const String &url, std::vect
         }
         HttpReply r = detail::exchange(u, method, request + "\r\n" + body, options);
         const String *to = r.header("location");
-        if (method != "GET" || !to || (r.status != 301 && r.status != 302 && r.status != 303 && r.status != 307 && r.status != 308)) return r;
+        if (!options.redirects || method != "GET" || !to || (r.status != 301 && r.status != 302 && r.status != 303 && r.status != 307 && r.status != 308)) return r;
         if (hops == 5) throw IoError("too many redirects");
         String next = *to;
         if (!next.empty() && next[0] == '/' && next.compare(0, 2, "//") != 0) next = u.origin() + next;

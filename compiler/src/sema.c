@@ -82,7 +82,7 @@ typedef struct {
     bool uses_json; /* a column holds JSON, or coil.json is named */
     bool uses_mapper; /* a class of coil.json is named */
     bool uses_client, uses_tasks, uses_concurrent, uses_websocket; /* see Program */
-    bool uses_ipc, uses_retry;
+    bool uses_ipc, uses_retry, uses_relay;
     ClassSym *execution_exc_cls, *completion_exc_cls, *rejected_exc_cls, *interrupted_exc_cls, *timeout_exc_cls;
     bool uses_jdbc; /* a class of coil/data/jdbc.hpp is named */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
@@ -415,6 +415,10 @@ static ClassSym *note_class(Sema *S, ClassSym *c) {
         mark_used(S, S->json_exc_cls); /* the runtime throws it */
     }
     if (c->needs_client && !S->file->prelude) S->uses_client = S->uses_json = true;
+    if (c->needs_relay && !S->file->prelude) {
+        S->uses_relay = true; /* and what execute() throws */
+        mark_used(S, S->io_exc_cls);
+    }
     if (c->needs_client && !strncmp(c->qualified, "coil.test.", 10)) S->uses_test_client = true;
     if (c->needs_tasks && !S->file->prelude) {
         S->uses_tasks = true;
@@ -5151,6 +5155,83 @@ static const LibDef client_defs[] = {
 #undef SPEC_MEMBERS
 #undef CLIENT
 
+/* coil.relay (runtime/include/coil/relay/relay.hpp), after OkHttp's. Their
+ * display names tell Request and Response apart from coil.http's. */
+#define RELAY_MEMBERS(T) "String toString()", "Int hashCode()", "Boolean equals(" T ")"
+static const char *const relay_client_members[] = {
+    "RelayClient()", "Call newCall(relay.Request)", "RelayClient.Builder newBuilder()", RELAY_MEMBERS("RelayClient"), NULL,
+};
+static const char *const relay_client_builder_members[] = {
+    "Builder()", "RelayClient.Builder connectTimeout(Duration)", "RelayClient.Builder readTimeout(Duration)",
+    "RelayClient.Builder followRedirects(Boolean)", "RelayClient.Builder maxResponseSize(Int)",
+    "RelayClient.Builder addInterceptor(Interceptor)", "RelayClient build()", RELAY_MEMBERS("RelayClient.Builder"), NULL,
+};
+static const char *const relay_request_members[] = {
+    "String url()", "String method()", "String header(String)", "List<String> headers(String)",
+    "relay.RequestBody body()", "relay.Request.Builder newBuilder()", RELAY_MEMBERS("relay.Request"), NULL,
+};
+#define RELAY_RB "relay.Request.Builder"
+static const char *const relay_request_builder_members[] = {
+    "Builder()", RELAY_RB " url(String)", RELAY_RB " header(String, String)", RELAY_RB " addHeader(String, String)",
+    RELAY_RB " removeHeader(String)", RELAY_RB " get()", RELAY_RB " head()", RELAY_RB " delete()",
+    RELAY_RB " post(relay.RequestBody)", RELAY_RB " put(relay.RequestBody)", RELAY_RB " patch(relay.RequestBody)",
+    RELAY_RB " method(String, relay.RequestBody)", "relay.Request build()", RELAY_MEMBERS(RELAY_RB), NULL,
+};
+static const char *const relay_request_body_members[] = {
+    "static relay.RequestBody create(String, String)", "String contentType()", "Int contentLength()",
+    RELAY_MEMBERS("relay.RequestBody"), NULL,
+};
+static const char *const relay_form_members[] = {NULL};
+static const char *const relay_form_builder_members[] = {
+    "Builder()", "FormBody.Builder add(String, String)", "relay.RequestBody build()", RELAY_MEMBERS("FormBody.Builder"), NULL,
+};
+static const char *const relay_response_members[] = {
+    "Int code()", "String message()", "Boolean isSuccessful()", "String header(String)", "List<String> headers(String)",
+    "ResponseBody body()", "relay.Request request()", "void close()", RELAY_MEMBERS("relay.Response"), NULL,
+};
+static const char *const relay_response_body_members[] = {
+    "String string()", "String contentType()", "Int contentLength()", "void close()", RELAY_MEMBERS("ResponseBody"), NULL,
+};
+static const char *const relay_call_members[] = {
+    "relay.Response execute() throws IOException", "relay.Request request()", RELAY_MEMBERS("Call"), NULL,
+};
+static const char *const relay_interceptor_members[] = {
+    "abstract relay.Response intercept(Interceptor.Chain) throws IOException", NULL,
+};
+static const char *const relay_chain_members[] = {
+    "relay.Request request()", "relay.Response proceed(relay.Request) throws IOException",
+    RELAY_MEMBERS("Interceptor.Chain"), NULL,
+};
+#define RELAY_CLASS(display, name, path, members, is_interface)                                        \
+    {display, name, "coil.relay." path, "::coil::relay::" name, {0}, 0, NULL, is_interface, members, \
+     false, NULL, is_interface}
+#define RELAY_CLOSEABLE(display, name, members)                                                     \
+    {display, name, "coil.relay." name, "::coil::relay::" name, {0}, 0, "AutoCloseable", false, members, false, \
+     NULL, false}
+#define RELAY_NESTED(outer, name, members)                                                                  \
+    {outer "." name, name, "coil.relay." outer "." name, "::coil::relay::" outer "::" name, {0}, 0, NULL, \
+     false, members, false, NULL, false}
+static const LibDef relay_defs[] = {
+    RELAY_CLASS("RelayClient", "RelayClient", "RelayClient", relay_client_members, false),
+    RELAY_NESTED("RelayClient", "Builder", relay_client_builder_members),
+    RELAY_CLASS("relay.Request", "Request", "Request", relay_request_members, false),
+    {RELAY_RB, "Builder", "coil." RELAY_RB, "::coil::relay::Request::Builder", {0}, 0, NULL, false,
+     relay_request_builder_members, false, NULL, false},
+    RELAY_CLASS("relay.RequestBody", "RequestBody", "RequestBody", relay_request_body_members, false),
+    RELAY_CLASS("FormBody", "FormBody", "FormBody", relay_form_members, false),
+    RELAY_NESTED("FormBody", "Builder", relay_form_builder_members),
+    RELAY_CLOSEABLE("relay.Response", "Response", relay_response_members),
+    RELAY_CLOSEABLE("ResponseBody", "ResponseBody", relay_response_body_members),
+    RELAY_CLASS("Call", "Call", "Call", relay_call_members, false),
+    RELAY_CLASS("Interceptor", "Interceptor", "Interceptor", relay_interceptor_members, true),
+    RELAY_NESTED("Interceptor", "Chain", relay_chain_members),
+};
+#undef RELAY_NESTED
+#undef RELAY_CLOSEABLE
+#undef RELAY_CLASS
+#undef RELAY_RB
+#undef RELAY_MEMBERS
+
 /* coil.test (runtime/include/coil/test/): JUnit's assertions, Mockito, and
  * Spring's RestTestClient. */
 #define TEST_CLASS(NAME, MEMBERS) \
@@ -6618,6 +6699,8 @@ static void make_lib_classes(Sema *S, const LibDef *defs, size_t n, LibraryKind 
                                               strcmp(d->display, "ResultSet") == 0);
         c->needs_json = defs == json_defs;
         c->needs_client = defs == client_defs || defs == test_client_defs;
+        c->needs_relay = defs == relay_defs;
+        if (defs == relay_defs) c->package = "coil.relay";
         c->needs_tasks = defs == task_defs;
         c->needs_websocket = defs == socket_defs;
         c->needs_concurrent = defs == concurrent_defs && strcmp(d->display, "CompletableFuture") == 0;
@@ -13685,6 +13768,7 @@ bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *di
     make_lib_classes(&S, concurrent_defs, sizeof concurrent_defs / sizeof concurrent_defs[0], LIB_UTIL);
     make_lib_classes(&S, task_defs, sizeof task_defs / sizeof task_defs[0], LIB_UTIL);
     make_lib_classes(&S, client_defs, sizeof client_defs / sizeof client_defs[0], LIB_UTIL);
+    make_lib_classes(&S, relay_defs, sizeof relay_defs / sizeof relay_defs[0], LIB_UTIL);
     make_lib_classes(&S, test_defs, sizeof test_defs / sizeof test_defs[0], LIB_UTIL);
     make_lib_classes(&S, test_client_defs, sizeof test_client_defs / sizeof test_client_defs[0], LIB_UTIL);
     make_lib_classes(&S, socket_defs, sizeof socket_defs / sizeof socket_defs[0], LIB_UTIL);
@@ -13841,6 +13925,7 @@ bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *di
         out->uses_client = S.uses_client;
         out->uses_ipc = S.uses_ipc;
         out->uses_retry = S.uses_retry;
+        out->uses_relay = S.uses_relay;
         out->uses_tasks = S.uses_tasks;
         out->uses_websocket = S.uses_websocket;
         out->uses_concurrent = S.uses_concurrent;

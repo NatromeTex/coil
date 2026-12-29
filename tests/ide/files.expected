@@ -31,6 +31,7 @@ replace 0
 2 package ipc
 2 package json
 2 package io
+2 package relay
 (4 from coil)
 == complete:Li import coil.util.Li|
 replace 2
@@ -46,7 +47,7 @@ replace 4
 7 interface Shape : shop
 7 class Square : shop
 7 class Main : shop
-(369 from coil)
+(377 from coil)
 shop/Square.cl:2:1 ''
 == complete @ implements |Shape
 replace 5
@@ -55,7 +56,7 @@ replace 5
 7 interface Shape : shop
 7 class Square : shop
 7 class Main : shop
-(369 from coil)
+(377 from coil)
 shop/Square.cl:2:1 ''
 == complete @ abstract class Base {\n|
 replace 0
@@ -82,7 +83,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 shop/Base.cl:2:1 ''
 == complete:Str @ String shout(Str|
 replace 6

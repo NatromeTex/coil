@@ -35,7 +35,7 @@ replace 0
 5 keyword throw
 5 keyword var
 5 keyword final
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete depth.|
 replace 0
@@ -90,7 +90,7 @@ replace 0
 7 class Boolean  insert=Boolean[$0]
 7 class Char  insert=Char[$0]
 7 class String  insert=String[$0]
-(237 from coil)
+(239 from coil)
 shop/Outer.cl:2:1 ''
 == complete Color c = Color.|
 replace 0
@@ -161,7 +161,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete Object o = new Object(); if (o instanceof Poi|) {}
 replace 3
@@ -178,7 +178,7 @@ replace 3
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete try { } catch (Exception e) { e.|
 replace 0
@@ -203,7 +203,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete:Ex try { } catch (Exception e) {} finally { } Ex|
 replace 2
@@ -252,7 +252,7 @@ replace 0
 5 keyword final
 5 keyword break
 5 keyword continue
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete var v = new Point(1, 2); v.|
 replace 0
@@ -304,7 +304,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete Int[] a = new Int[3]; a.|
 replace 0
@@ -328,7 +328,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 shop/Outer.cl:2:1 ''
 == complete:Str List<Str|
 replace 3

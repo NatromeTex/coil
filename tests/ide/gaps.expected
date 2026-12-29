@@ -38,7 +38,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(369 from coil)
+(377 from coil)
 == complete if (count |
 replace 0
 5 keyword instanceof
@@ -76,7 +76,7 @@ replace 2
 7 class Boolean  insert=Boolean[$0]
 7 class Char  insert=Char[$0]
 7 class String  insert=String[$0]
-(237 from coil)
+(239 from coil)
 == complete Function<Int, Int> f = Int::|
 replace 0
 3 method parseInt(String) : Int
@@ -136,6 +136,6 @@ replace 5
 5 keyword switch
 5 keyword this
 5 keyword super
-(369 from coil)
+(377 from coil)
 == complete:su su|
 replace 2

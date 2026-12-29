@@ -49,6 +49,7 @@ replace 2
 9 class InMemoryUserDetailsManager : coil.security  import=import coil.security.InMemoryUserDetailsManager;\n
 9 class InMemoryClientRegistrationRepository : coil.security.oauth2  import=import coil.security.oauth2.InMemoryClientRegistrationRepository;\n
 9 class InputStream : coil.io  import=import coil.io.InputStream;\n
+9 interface Interceptor : coil.relay  import=import coil.relay.Interceptor;\n
 7 class Int
 t/Main.cl:4:1 ''
 == complete:St record R(Int x, St|
@@ -82,7 +83,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete class A { void f() |
 replace 0
 5 keyword throws
@@ -122,7 +123,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete:pr class A { @Base(x = 1)\n pr|
 replace 2
 5 keyword private
@@ -148,7 +149,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete class A implements CrudRepository<Base, |
 replace 0
 7 interface Shape : t
@@ -161,7 +162,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete class Box<|
 replace 0
 7 interface Shape : t
@@ -174,4 +175,4 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)

@@ -242,7 +242,7 @@ replace 2
 5 keyword throw
 5 keyword var
 5 keyword final
-(368 from coil)
+(376 from coil)
 == complete |
 replace 0
 1 variable user : User
@@ -280,7 +280,7 @@ replace 0
 5 keyword throw
 5 keyword var
 5 keyword final
-(368 from coil)
+(376 from coil)
 == complete Int n = |
 replace 0
 1 variable user : User
@@ -309,7 +309,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(368 from coil)
+(376 from coil)
 == complete String s = |
 replace 0
 1 variable user : User
@@ -338,7 +338,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(368 from coil)
+(376 from coil)
 == complete User u = new |
 replace 0
 6 class User : shop  insert=User($0)
@@ -349,7 +349,7 @@ replace 0
 7 class Boolean  insert=Boolean[$0]
 7 class Char  insert=Char[$0]
 7 class String  insert=String[$0]
-(236 from coil)
+(238 from coil)
 == complete current = new |
 replace 0
 6 class User : shop  insert=User($0)
@@ -360,7 +360,7 @@ replace 0
 7 class Boolean  insert=Boolean[$0]
 7 class Char  insert=Char[$0]
 7 class String  insert=String[$0]
-(236 from coil)
+(238 from coil)
 == complete:Li Li|
 replace 2
 7 class List : coil.util
@@ -398,7 +398,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(368 from coil)
+(376 from coil)
 == complete "text user.|"
 replace 0
 == complete // user.|
@@ -435,7 +435,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(368 from coil)
+(376 from coil)
 == complete for (User u : users) { u.|
 replace 0
 5 field MAX : Int
@@ -556,7 +556,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(368 from coil)
+(376 from coil)
 == complete user.getAge().|
 replace 0
 5 field MAX_VALUE : Int

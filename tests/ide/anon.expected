@@ -34,7 +34,7 @@ replace 0
 5 keyword throw
 5 keyword var
 5 keyword final
-(369 from coil)
+(377 from coil)
 == complete own.|
 replace 0
 5 field MAX_VALUE : Int
@@ -81,7 +81,7 @@ replace 4
 5 keyword throw
 5 keyword var
 5 keyword final
-(369 from coil)
+(377 from coil)
 == complete names.get(0).to|
 replace 2
 3 method length() : Int  insert=length()

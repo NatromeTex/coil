@@ -20,7 +20,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete pri|
 replace 3
 5 keyword public
@@ -43,7 +43,7 @@ replace 3
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete private |
 replace 0
 5 keyword public
@@ -66,7 +66,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete private Str|
 replace 3
 5 keyword public
@@ -89,7 +89,7 @@ replace 3
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete private String |
 replace 0
 == complete private List<|
@@ -102,7 +102,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete public void go(|
 replace 0
 7 class Base : shop
@@ -113,7 +113,7 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete public void go(String a, Str|
 replace 3
 7 class Base : shop
@@ -124,7 +124,7 @@ replace 3
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
 == complete public void go() { hidden = |
 replace 0
 2 field hidden : Int
@@ -147,7 +147,7 @@ replace 0
 5 keyword null
 5 keyword switch
 5 keyword this
-(369 from coil)
+(377 from coil)
 == complete public static void go() { |
 replace 0
 3 field made : Int
@@ -174,7 +174,7 @@ replace 0
 5 keyword throw
 5 keyword var
 5 keyword final
-(369 from coil)
+(377 from coil)
 == complete @Ov|
 replace 2
 (103 from coil)
@@ -201,4 +201,4 @@ replace 0
 7 class Boolean
 7 class Char
 7 class String
-(369 from coil)
+(377 from coil)
