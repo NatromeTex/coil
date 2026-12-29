@@ -2623,6 +2623,20 @@ public:
         net::set_nonblocking(listen_fd_);
     }
 
+    // Instead of bind(): answers on a socket that already listens (coil.ipc).
+    // `held` is released when it is closed.
+    void listen_on(net::socket_t fd, std::shared_ptr<void> held) {
+        listen_fd_ = fd;
+        held_ = std::move(held);
+        if (!net::wake_pair(wake_)) {
+            int err = net::last_error();
+            close_listener();
+            throw fail("Could not create a pipe: " + net::error_string(err));
+        }
+        net::set_cloexec(listen_fd_);
+        net::set_nonblocking(listen_fd_);
+    }
+
     Int port() const { return port_; }
 
     // Starts answering on the port that bind() took.
@@ -2980,6 +2994,7 @@ private:
     void close_listener() {
         net::close(listen_fd_);
         listen_fd_ = net::invalid;
+        held_.reset();
     }
 
     void loop() {
@@ -3257,7 +3272,7 @@ private:
                 } else {
                     ::inet_ntop(AF_INET6, &a->sin6_addr, host, sizeof host);
                 }
-            } else {
+            } else if (ss.ss_family == AF_INET) { // a local socket has no address
                 ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in *>(&ss)->sin_addr, host, sizeof host);
             }
             auto c = std::make_shared<Conn>();
@@ -3763,6 +3778,7 @@ private:
     ErrorHandling errors_;
     net::socket_t listen_fd_ = net::invalid;
     net::socket_t wake_[2] = {net::invalid, net::invalid};
+    std::shared_ptr<void> held_; // listen_on()'s
     Int port_ = 0;
     std::thread thread_;
     std::unique_ptr<Workers> workers_;

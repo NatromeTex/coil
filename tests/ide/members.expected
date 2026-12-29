@@ -177,7 +177,7 @@ replace 0
 (369 from coil)
 == complete @Ov|
 replace 2
-(100 from coil)
+(101 from coil)
 == complete class In { |
 replace 0
 5 keyword public

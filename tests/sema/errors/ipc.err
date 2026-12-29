@@ -1,0 +1,19 @@
+tests/sema/errors/ipc/src/ipc/Bad.cl:24:1: error: @IpcService is only supported on an @Application class
+   24 | @IpcService("worker")
+      | ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/ipc/src/ipc/Bad.cl:29:5: error: annotation '@IpcService' cannot be used on a method
+   29 |     @IpcService("member")
+      |     ^~~~~~~~~~~~~~~~~~~~~
+tests/sema/errors/ipc/src/ipc/Bad.cl:12:13: error: @IpcService needs the service's name: up to 63 lower-case letters, digits and '-', starting with a letter: @IpcService("auth-service")
+   12 | @IpcService("Auth_Service")
+      |             ^~~~~~~~~~~~~~
+tests/sema/errors/ipc/src/ipc/Bad.cl:16:13: error: @IpcService needs the service's name: up to 63 lower-case letters, digits and '-', starting with a letter: @IpcService("auth-service")
+   16 | @IpcService("../escape")
+      |             ^~~~~~~~~~~
+tests/sema/errors/ipc/src/ipc/Bad.cl:20:1: error: @IpcService needs the service's name: up to 63 lower-case letters, digits and '-', starting with a letter: @IpcService("auth-service")
+   20 | @IpcService
+      | ^~~~~~~~~~~
+tests/sema/errors/ipc/src/ipc/Main.cl:8:13: error: the service name 'auth-service' is already taken by 'ipc.Taken'
+    8 | @IpcService("auth-service")
+      |             ^~~~~~~~~~~~~~
+[ERROR] 6 errors

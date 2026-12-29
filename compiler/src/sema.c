@@ -82,6 +82,7 @@ typedef struct {
     bool uses_json; /* a column holds JSON, or coil.json is named */
     bool uses_mapper; /* a class of coil.json is named */
     bool uses_client, uses_tasks, uses_concurrent, uses_websocket; /* see Program */
+    bool uses_ipc;
     ClassSym *execution_exc_cls, *completion_exc_cls, *rejected_exc_cls, *interrupted_exc_cls, *timeout_exc_cls;
     bool uses_jdbc; /* a class of coil/data/jdbc.hpp is named */
     ClassSym *builtin_cls[TY_PARAM + 1]; /* by TypeKind: String, Int, ... methods */
@@ -6231,6 +6232,7 @@ static const struct {
     {"coil.boot.Qualifier", LIB_QUALIFIER},
     {"coil.boot.Profile", LIB_PROFILE},
     {"coil.boot.ConfigurationProperties", LIB_CONFIG_PROPERTIES},
+    {"coil.ipc.IpcService", LIB_IPC_SERVICE},
     {"coil.test.Test", LIB_TEST},
     {"coil.test.BeforeEach", LIB_TEST},
     {"coil.test.AfterEach", LIB_TEST},
@@ -8389,6 +8391,11 @@ static void declare_members(Sema *S, ClassSym *c) {
             c->is_application = true;
             continue;
         }
+        if (k == LIB_IPC_SERVICE) {
+            if (c->ipc_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
+            c->ipc_ann = a;
+            continue;
+        }
         if (k == LIB_VALID && sv_eq_cstr(annotation_simple(a), "Validated")) {
             if (c->validated_ann) error(S, a->span, "duplicate annotation '@%s'", qualname_str(S, &a->name));
             if (a->arg_count) error(S, a->span, "@Validated takes no arguments: validation groups are not supported");
@@ -8563,6 +8570,10 @@ static void declare_members(Sema *S, ClassSym *c) {
         } else {
             c->is_component = true;
         }
+    }
+    if (c->ipc_ann && !c->is_application) {
+        error(S, c->ipc_ann->span, "@IpcService is only supported on an @Application class");
+        c->ipc_ann = NULL;
     }
     if (c->profile_ann && !c->is_component && !c->is_repository) {
         error(S, c->profile_ann->span, c->is_application
@@ -8748,7 +8759,7 @@ static void declare_members(Sema *S, ClassSym *c) {
                        lk == LIB_QUALIFIER || lk == LIB_METHOD_SECURITY || lk == LIB_CROSS_ORIGIN ||
                        lk == LIB_EMBEDDED || lk == LIB_OVERRIDES || lk == LIB_JDBC_TYPE || lk == LIB_ENTITY_CLASS ||
                        lk == LIB_UNIQUE_CONSTRAINT || lk == LIB_INDEX || lk == LIB_PROFILE ||
-                       lk == LIB_CONFIG_PROPERTIES || lk == LIB_TEST || lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED ||
+                       lk == LIB_CONFIG_PROPERTIES || lk == LIB_IPC_SERVICE || lk == LIB_TEST || lk == LIB_DISPLAY_NAME || lk == LIB_DISABLED ||
                        lk == LIB_BOOT_TEST || lk == LIB_ACTIVE_PROFILES || lk == LIB_MOCK_BEAN) {
                 error(S, a->span, "annotation '@%s' cannot be used on a %s", an,
                       m->kind == MEMBER_FIELD ? "field" : m->kind == MEMBER_METHOD ? "method" : "constructor");
@@ -12245,6 +12256,35 @@ static void fold_config_properties(Sema *S, ClassSym *c) {
     bind_class(S, c);
 }
 
+/* @IpcService("auth-service"): the name in ipc://auth-service. It becomes a
+ * file name at run time: net::valid_service_name() has the same rule. */
+static void fold_ipc_service(Sema *S, ClassSym *c) {
+    const Annotation *a = c->ipc_ann;
+    ArgSpec spec[] = {{"value", "name", NULL}};
+    if (!annotation_args(S, a, spec, 1)) return;
+    const char *name = spec[0].value ? fold_string(S, a, spec[0].value) : NULL;
+    if (spec[0].value && !name) return;
+    size_t n = name ? strlen(name) : 0;
+    bool ok = n > 0 && n <= 63 && name[0] >= 'a' && name[0] <= 'z' && name[n - 1] != '-';
+    for (const char *p = name; ok && *p; p++) {
+        ok = (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-';
+    }
+    if (!ok) {
+        error(S, spec[0].value ? spec[0].value->span : a->span, "@IpcService needs the service's name: up to 63 "
+              "lower-case letters, digits and '-', starting with a letter: @IpcService(\"auth-service\")");
+        return;
+    }
+    for (size_t i = 0; i < S->classes.len; i++) {
+        const ClassSym *other = S->classes.items[i];
+        if (other != c && other->ipc_service && strcmp(other->ipc_service, name) == 0) {
+            error(S, spec[0].value->span, "the service name '%s' is already taken by '%s'", name, other->qualified);
+            return;
+        }
+    }
+    c->ipc_service = name;
+    S->uses_ipc = true;
+}
+
 static void fold_annotations(Sema *S, ClassSym *c) {
     S->file = c->file;
     S->cls = c;
@@ -12279,6 +12319,7 @@ static void fold_annotations(Sema *S, ClassSym *c) {
         if (m->owner == c && m->profile_ann) m->profile = fold_profile(S, m->profile_ann);
     }
     if (c->config_ann) fold_config_properties(S, c);
+    if (c->ipc_ann) fold_ipc_service(S, c);
     if (c->cross_origin_ann && c->is_controller) c->cors = fold_cross_origin(S, c->cross_origin_ann);
     if (c->prefix_ann) {
         ArgSpec spec[] = {{"value", "path", NULL}};
@@ -13640,6 +13681,7 @@ bool sema_check_ide(const SemaInput *files, size_t count, Arena *arena, Diag *di
         out->uses_json = S.uses_json;
         out->uses_mapper = S.uses_mapper;
         out->uses_client = S.uses_client;
+        out->uses_ipc = S.uses_ipc;
         out->uses_tasks = S.uses_tasks;
         out->uses_websocket = S.uses_websocket;
         out->uses_concurrent = S.uses_concurrent;

@@ -49,6 +49,7 @@ the example above.
 | [Standard library](standard-library.md) | Strings and numbers, collections, dates and times, functional interfaces, helpers, passwords and hashes, signatures and key exchange, JWTs |
 | [Applications](applications.md) | `@Application`, configuration and profiles, components and dependency injection, lifecycle, `@Scheduled`, logging |
 | [Web](web.md) | Controllers, routes, parameters, JSON, responses, errors, the HTTP server |
+| [Services over IPC](ipc.md) | `coil.ipc`: services that talk over Unix domain sockets |
 | [Web security](security.md) | Logins by form, HTTP Basic, JWT or OAuth2, remember-me, access rules, CSRF, sessions, method security, filters |
 | [Databases](database.md) | Connecting to SQLite, PostgreSQL or MySQL, entities, relations, inheritance, repositories, `JdbcTemplate`, transactions, the connection pool |
 | [Testing](testing.md) | `coil test`, assertions, mocks, testing an application and its HTTP endpoints |

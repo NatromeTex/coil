@@ -130,6 +130,9 @@ struct State : std::enable_shared_from_this<State> {
     web::ErrorHandling errors;    // @RestControllerAdvice, server.error.*
     web::Server::Handler handler; // set by coil.security: wraps dispatch()
     std::unique_ptr<web::Server> server;
+    // Instead of a TCP port (coil.ipc): how the server listens, and where.
+    std::function<void(web::Server &)> listener;
+    String listener_url;
     std::shared_ptr<Scheduler> scheduler = std::make_shared<Scheduler>();
     // @Async: a TaskExecutor, made when first injected (see boot/tasks.hpp).
     mutable std::shared_ptr<void> executor;
@@ -1329,13 +1332,15 @@ inline ApplicationContext start(const std::vector<String> &argv, const std::func
         Nullable<Int> port = Int(8080);
         static const Logger server_log("coil.web.server.CoilWebServer");
         auto prepare_web = [&] {
-            convert(s->property_or("server.port", "8080"), port);
-            if (port.is_null() || port.unchecked() < 0 || port.unchecked() > 65535) {
-                throw fail("IllegalArgumentException", "Invalid value for 'server.port': " + rt::str(port));
+            if (!s->listener) {
+                convert(s->property_or("server.port", "8080"), port);
+                if (port.is_null() || port.unchecked() < 0 || port.unchecked() > 65535) {
+                    throw fail("IllegalArgumentException", "Invalid value for 'server.port': " + rt::str(port));
+                }
             }
             s->errors.message = error_include(*s, "server.error.include-message");
             s->errors.binding_errors = error_include(*s, "server.error.include-binding-errors");
-            server_log.info("Coil web server initialized with port {} (http)", port);
+            if (!s->listener) server_log.info("Coil web server initialized with port {} (http)", port);
         };
         if (web) prepare_web();
         auto scheduler_threads = static_cast<std::size_t>(positive(*s, "coil.task.scheduling.pool.size", 1));
@@ -1350,10 +1355,18 @@ inline ApplicationContext start(const std::vector<String> &argv, const std::func
                 s->server = std::make_unique<web::Server>(s->routes, s->handler, s->errors);
                 s->server->header_limit(header_size(*s));
                 s->server->upload_limits(upload_limits(*s));
-                s->server->bind(s->property_or("server.address", ""), port.unchecked());
-                s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
+                if (s->listener) {
+                    s->listener(*s->server);
+                } else {
+                    s->server->bind(s->property_or("server.address", ""), port.unchecked());
+                    s->server_props.emplace_back("local.server.port", rt::str(s->server->port()));
+                }
                 s->server->start(static_cast<std::size_t>(positive(*s, "server.threads.max", 200)));
-                server_log.info("Coil web server started on port {} (http) with context path '/'", s->server->port());
+                if (s->listener) {
+                    server_log.info("Coil web server started at {} with context path '/'", s->listener_url);
+                } else {
+                    server_log.info("Coil web server started on port {} (http) with context path '/'", s->server->port());
+                }
             }
         } catch (const std::exception &) {
             stop_tasks(*s);

@@ -2545,6 +2545,7 @@ static unsigned annotation_targets(const ClassSym *k) {
     case LIB_ENABLE_WEB_SECURITY:
     case LIB_ENABLE_METHOD_SECURITY:
     case LIB_CONFIG_PROPERTIES:
+    case LIB_IPC_SERVICE:
     case LIB_BOOT_TEST:
     case LIB_ACTIVE_PROFILES: return ON_CLASS;
     case LIB_TEST: return ON_METHOD;

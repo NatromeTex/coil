@@ -10,7 +10,7 @@ There are no release packages yet. Clone the repository and run one script:
 | --- | --- | --- |
 | Windows 10/11 (x86_64) | `setup.bat` | Git for Windows |
 | Linux, WSL | `./setup.sh` | git, cmake, ninja, python3, make, gcc, g++ |
-| macOS (untested) | `./setup.sh` | Xcode's command line tools, cmake, ninja |
+| macOS | `./setup.sh` | Xcode's command line tools, cmake, ninja |
 
 The first run compiles LLVM, which takes about 40 minutes on 12 cores. Later runs take
 seconds. When it finishes, add the repository's `bin/` directory to your `PATH` and check:

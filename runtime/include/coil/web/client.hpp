@@ -145,7 +145,7 @@ http::ResponseEntity<T> entity_of(const net::HttpReply &reply, const Nullable<T>
 inline net::HttpReply perform(Request &r) {
     String url = r.url;
     const String lower = net::x509::lower(url.substr(0, 8));
-    if (lower.compare(0, 7, "http://") != 0 && lower != "https://") {
+    if (lower.compare(0, 7, "http://") != 0 && lower != "https://" && lower.compare(0, 6, "ipc://") != 0) {
         String base = r.config->base;
         if (base.empty()) illegal("URI is not absolute: \"" + shown(url) + "\"");
         if (!url.empty() && url[0] == '/' && base.back() == '/') base.pop_back();

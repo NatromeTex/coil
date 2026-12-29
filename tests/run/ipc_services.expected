@@ -1,0 +1,8 @@
+ INFO shop.ShopApp : 2 orders; ada allowed, caller ''
+ INFO shop.ShopApp : 404
+ INFO shop.ShopApp : bob allowed, caller ''
+ INFO shop.ShopApp : again allowed, caller ''
+ INFO shop.ShopApp : not listening
+ INFO shop.ShopApp : closed
+--- stderr
+--- exit 0

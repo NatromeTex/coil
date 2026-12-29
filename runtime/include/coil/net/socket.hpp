@@ -391,6 +391,23 @@ private:
     std::size_t written_ = 0;
 };
 
+// A service's name, as in ipc://auth-service: it becomes a file name, so it
+// can't have anything else.
+inline bool valid_service_name(const std::string &name) {
+    if (name.empty() || name.size() > 63 || name[0] < 'a' || name[0] > 'z' || name.back() == '-') return false;
+    for (char c : name) {
+        if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')) return false;
+    }
+    return true;
+}
+
+// How to reach a service by name. coil.ipc sets it; null without it.
+using LocalConnector = Stream (*)(const std::string &service, int timeout_ms);
+inline LocalConnector &local_connector() {
+    static LocalConnector connector = nullptr;
+    return connector;
+}
+
 // Connects to host:port, trying each address getaddrinfo gives, waiting at
 // most timeout_ms for each (0: the system's own limit). Throws IoError with a
 // message like "Connection refused (localhost:5432)".

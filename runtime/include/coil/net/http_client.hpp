@@ -22,6 +22,7 @@ namespace net {
 
 struct Url {
     bool https = false;
+    bool ipc = false; // ipc://<service>: host is the service's name
     String host, path = "/"; // the path with its query
     int port = 80;
 
@@ -29,7 +30,8 @@ struct Url {
         Url u;
         std::size_t at = text.find("://");
         String scheme = x509::lower(text.substr(0, at == String::npos ? 0 : at));
-        if (scheme != "http" && scheme != "https") throw IoError("not an http or https URL: '" + text + "'");
+        u.ipc = scheme == "ipc";
+        if (scheme != "http" && scheme != "https" && !u.ipc) throw IoError("not an http, https or ipc URL: '" + text + "'");
         u.https = scheme == "https";
         u.port = u.https ? 443 : 80;
         std::size_t begin = at + 3, end = text.find_first_of("/?#", begin);
@@ -38,6 +40,7 @@ struct Url {
             u.path = text.substr(end, text.find('#', end) == String::npos ? String::npos : text.find('#', end) - end);
             if (u.path.empty() || u.path[0] != '/') u.path = "/" + u.path;
         }
+        if (u.ipc && !valid_service_name(authority)) throw IoError("a bad service name in '" + text + "'");
         std::size_t colon = authority.rfind(':'), bracket = authority.find(']');
         if (colon != String::npos && (bracket == String::npos || colon > bracket)) {
             String p = authority.substr(colon + 1);
@@ -56,7 +59,7 @@ struct Url {
         String h = host.find(':') == String::npos ? host : "[" + host + "]";
         return port == (https ? 443 : 80) ? h : h + ":" + std::to_string(port);
     }
-    String origin() const { return (https ? "https://" : "http://") + origin_host(); }
+    String origin() const { return (ipc ? "ipc://" : https ? "https://" : "http://") + origin_host(); }
 };
 
 struct HttpReply {
@@ -83,7 +86,8 @@ namespace detail {
 class Connection {
 public:
     Connection(const Url &u, int connect_ms, int read_ms) {
-        Stream s = connect(u.host, u.port, connect_ms);
+        if (u.ipc && !local_connector()) throw IoError("ipc:// URLs need coil.ipc: the program has no @IpcService");
+        Stream s = u.ipc ? local_connector()(u.host, connect_ms) : connect(u.host, u.port, connect_ms);
         s.timeout(read_ms);
         if (u.https) tls_ = std::make_unique<tls::Client>(std::move(s), u.host);
         else plain_ = std::move(s);
@@ -331,6 +335,8 @@ inline HttpReply send_request(const String &method, const String &url, std::vect
         String next = *to;
         if (!next.empty() && next[0] == '/' && next.compare(0, 2, "//") != 0) next = u.origin() + next;
         Url target = Url::parse(next);
+        // Or a server outside could send requests to the services inside.
+        if (u.ipc != target.ipc) throw IoError("a redirect between ipc and the network");
         if (u.https && !target.https) throw IoError("a redirect from https to http");
         if (target.host != u.host || target.port != u.port) headers.clear(); // they may hold a token
         u = target;

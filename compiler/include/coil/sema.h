@@ -183,6 +183,7 @@ typedef enum {
     LIB_QUALIFIER,    /* coil.boot.Qualifier */
     LIB_PROFILE,      /* coil.boot.Profile */
     LIB_CONFIG_PROPERTIES, /* coil.boot.ConfigurationProperties */
+    LIB_IPC_SERVICE,       /* coil.ipc.IpcService */
     LIB_TEST,         /* coil.test.Test / BeforeEach / AfterEach / BeforeAll / AfterAll (TestRole) */
     LIB_DISPLAY_NAME, /* coil.test.DisplayName */
     LIB_DISABLED,     /* coil.test.Disabled */
@@ -515,6 +516,8 @@ struct ClassSym {
     int visit;            /* containment ordering state */
     bool is_application;  /* @Application: CoilApplication.run can start it */
     bool class_lit_used;  /* appears in `X.class` */
+    const Annotation *ipc_ann; /* @IpcService on an @Application class */
+    const char *ipc_service;   /* its name, folded */
     MethodSym *boot_ctor; /* beans: the constructor the container calls */
     /* Components (@Component, @Service, @Repository, @RestController). */
     bool is_component;
@@ -653,6 +656,7 @@ typedef struct {
     bool uses_json; /* a column holds JSON: classes get JSON writers */
     bool uses_mapper; /* names a class of coil.json */
     bool uses_client;     /* names RestClient */
+    bool uses_ipc;        /* has an @IpcService */
     bool uses_websocket;  /* names a class of coil.web.socket */
     bool uses_tasks;      /* has @Async methods, or names TaskScheduler or CronTrigger */
     bool uses_concurrent; /* names CompletableFuture */

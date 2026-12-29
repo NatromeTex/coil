@@ -1,0 +1,11 @@
+name = "ipc_services"
+
+[server]
+port = 0
+
+[coil.main]
+banner-mode = "off"
+
+[logging.level]
+root = "OFF"
+"shop.ShopApp" = "INFO"

@@ -30,7 +30,7 @@ There are no release packages yet. Clone the repository and run one script:
 | --- | --- | --- |
 | Windows 10/11 (x86_64) | `setup.bat` | Git for Windows; the script downloads the rest into `~/.cache/coil` |
 | Linux, WSL | `./setup.sh` | git, cmake, ninja, python3, make, gcc and g++; the script says how to install what is missing |
-| macOS (untested) | `./setup.sh` | Xcode's command line tools, cmake, ninja |
+| macOS | `./setup.sh` | Xcode's command line tools, cmake, ninja |
 
 The first run compiles LLVM: about 40 minutes on 12 cores, longer on smaller machines. The result is `bin/coil`, with Clang
 built in. It needs `lib/` and `runtime/` beside `bin/`, and no C++ compiler. Add `bin/` to

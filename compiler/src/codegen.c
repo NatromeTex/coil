@@ -3079,6 +3079,11 @@ static void emit_boot_context(Gen *g, const ClassSym *app, bool data, bool web) 
     sb_append(g->out, "void ");
     emit_ident(g, app->name);
     sb_append(g->out, "::coil_boot_context(::coil::boot::Context &coil_ctx) {\n");
+    if (app->ipc_service) {
+        sb_append(g->out, "    ::coil::ipc::serve(coil_ctx, ");
+        emit_c_string(g, app->ipc_service);
+        sb_append(g->out, ");\n");
+    }
     if (data) emit_entities(g, app);
     for (size_t i = 0; i < app->bean_def_count; i++) {
         const BeanDef *d = &app->bean_defs[i];
@@ -4428,6 +4433,7 @@ void codegen_cpp(const Program *prog, const CodegenApp *app, StrBuf *out) {
     if (prog->uses_concurrent) sb_append(out, "#include <coil/util/concurrent.hpp>\n");
     if (prog->uses_tasks) sb_append(out, "#include <coil/boot/tasks.hpp>\n");
     if (prog->uses_client) sb_append(out, "#include <coil/web/client.hpp>\n");
+    if (prog->uses_ipc) sb_append(out, "#include <coil/ipc/ipc.hpp>\n");
     if (prog->uses_websocket) sb_append(out, "#include <coil/web/websocket.hpp>\n");
     if (prog->uses_binding) sb_append(out, "#include <coil/boot/binder.hpp>\n");
     test_file_count = 0;

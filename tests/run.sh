@@ -298,7 +298,7 @@ mask() {
         -e 's/"timestamp":"[^"]*"/"timestamp":"<t>"/g' \
         -e 's/127\.0\.0\.1:[0-9]+/127.0.0.1:<port>/g' \
         -e 's/([?&](state|nonce|code_challenge))=[A-Za-z0-9_-]{43}/\1=<\2>/g' \
-        -e 's/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{342,}/<token>/g' \
+        -e 's/eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{255}[A-Za-z0-9_-]{87,}/<token>/g' \
         -e 's/JSESSIONID=[0-9A-F]{32}/JSESSIONID=<session>/g' \
         -e 's/XSRF-TOKEN=[0-9a-f-]{36}/XSRF-TOKEN=<token>/g' \
         -e 's/^(Set-Cookie: remember-me=)[A-Za-z0-9+/]{60,}/\1<token>/' \
